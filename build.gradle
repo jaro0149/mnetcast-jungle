@@ -1,0 +1,65 @@
+plugins {
+    id 'org.jetbrains.kotlin.jvm' version '2.4.21'
+    id 'org.jlleitschuh.gradle.ktlint' version '15.0.1'
+    id 'jacoco'
+}
+
+group = 'sk.open'
+version = '1.0-SNAPSHOT'
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    testImplementation 'org.jetbrains.kotlin:kotlin-test'
+}
+
+kotlin {
+    jvmToolchain(25)
+}
+
+test {
+    useJUnitPlatform()
+}
+
+jacocoTestReport {
+    dependsOn test
+    reports {
+        xml.required = true
+        html.required = true
+    }
+    classDirectories.setFrom(files(classDirectories.files.collect { directory ->
+        fileTree(dir: directory, includes: [
+            'sk/open/topology/builder/**',
+            'sk/open/topology/model/**',
+            'sk/open/topology/runtime/**',
+        ])
+    }))
+}
+
+jacocoTestCoverageVerification {
+    dependsOn test
+    violationRules {
+        rule {
+            element = 'BUNDLE'
+            limit {
+                counter = 'LINE'
+                value = 'COVEREDRATIO'
+                minimum = 0.80
+            }
+        }
+    }
+    classDirectories.setFrom(files(classDirectories.files.collect { directory ->
+        fileTree(dir: directory, includes: [
+            'sk/open/topology/**',
+        ])
+    }))
+}
+
+check.dependsOn jacocoTestCoverageVerification
+
+// Adds ktlintCheck (part of `check`) and ktlintFormat. Rules are configured in .editorconfig.
+ktlint {
+    version = '2.0.0'
+}
