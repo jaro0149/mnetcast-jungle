@@ -1,15 +1,22 @@
 package sk.open.topology.generator
 
+import sk.open.topology.model.DedicatedBuffer
 import sk.open.topology.model.Defaults
 import sk.open.topology.model.FreeSpaceOptics
 import sk.open.topology.model.HybridBuffer
+import sk.open.topology.model.InterfaceRef
 import sk.open.topology.model.MultiModeFibre
 import sk.open.topology.model.MultiModeGrade
+import sk.open.topology.model.MulticastQueueing
+import sk.open.topology.model.QosPolicy
 import sk.open.topology.model.RadioRelay
+import sk.open.topology.model.SchedulerAlgorithm
+import sk.open.topology.model.SharedBuffer
 import sk.open.topology.model.SingleModeFibre
 import sk.open.topology.model.Topology
 import sk.open.topology.model.TwistedPair
 import sk.open.topology.model.TwistedPairCategory
+import sk.open.topology.model.VoqBuffer
 import sk.open.topology.units.Bandwidth
 import sk.open.topology.units.DataSize
 import sk.open.topology.units.PacketRate
@@ -25,7 +32,7 @@ import kotlin.test.assertTrue
 /** Tests emitted link compatibility and router hardware capacity. */
 class TopologyEmitterTest {
     @Test
-    fun `retains default hardware capacities for isolated and small routers`() {
+    fun `emits valid hardware for isolated and small routers`() {
         val isolated =
             TopologyEmitter(Random(1L)).emit(
                 "isolated",
@@ -47,21 +54,13 @@ class TopologyEmitterTest {
                 ),
             )
 
-        listOf(isolated, small).forEach { topology ->
-            assertHardwareMatchesInterfaces(topology)
-            topology.routers.forEach { router ->
-                assertEquals(Defaults.SWITCH_FABRIC_BANDWIDTH, router.hardware.switchFabricBandwidth)
-                assertEquals(Defaults.FORWARDING_RATE, router.hardware.forwardingRate)
-                assertEquals(Defaults.REPLICATION_THROUGHPUT, router.hardware.replication.throughput)
-                assertEquals(Defaults.REPLICATION_RATE, router.hardware.replication.rate)
-                assertEquals(
-                    HybridBuffer(),
-                    router.hardware.forwardingEngines
-                        .single()
-                        .buffer,
-                )
-            }
-        }
+        listOf(isolated, small).forEach(::assertHardwareMatchesInterfaces)
+        assertTrue(
+            isolated.routers
+                .single()
+                .hardware.forwardingEngines.size == 1,
+        )
+        assertTrue(small.routers.all { it.hardware.forwardingEngines.size == 1 })
     }
 
     @Test
@@ -74,6 +73,51 @@ class TopologyEmitterTest {
         assertTrue(topology.links.any { it.medium is TwistedPair })
         assertTrue(topology.links.any { it.medium is RadioRelay })
         assertTrue(topology.links.any { it.medium is FreeSpaceOptics })
+    }
+
+    @Test
+    fun `emits unconnected endpoint ports and includes them in hardware sizing`() {
+        val topology =
+            TopologyEmitter(Random(67L)).emit(
+                "endpoint-ports",
+                TopologyPlan(
+                    routers = listOf(PlannedRouter("access", RouterTierRole.ACCESS, edgePortCount = 60)),
+                    links = emptyList(),
+                ),
+            )
+        val router = topology.routers.single()
+        val edgePorts = router.interfaces.filter { it.description.startsWith("Endpoint-facing edge port") }
+
+        assertEquals(60, edgePorts.size)
+        assertEquals(60, router.interfaces.size)
+        assertEquals(2, router.slots.size)
+        assertEquals(2, router.hardware.forwardingEngines.size)
+        assertTrue(edgePorts.all { topology.linkAt(InterfaceRef(router.id, it.name)) == null })
+        assertTrue(edgePorts.all { it.shapingRate == null || it.shapingRate <= it.speed })
+        assertTrue(edgePorts.any { it.qos != null })
+        assertTrue(
+            edgePorts
+                .filter { it.qos != null }
+                .flatMap { iface -> iface.qos!!.queues.mapNotNull { it.shapingRate?.let { rate -> rate to iface.speed } } }
+                .all { (rate, speed) -> rate <= speed },
+        )
+        assertHardwareMatchesInterfaces(topology)
+    }
+
+    @Test
+    fun `matches link mtu and encapsulation while varying interface profiles`() {
+        val topology = createTopology("interface-profiles", 150, LinkRegion.INTER_CLUSTER, 71L)
+
+        topology.links.forEach { link ->
+            val first = topology.interfaceAt(link.a)
+            val second = topology.interfaceAt(link.b)
+            assertEquals(first.mtu, second.mtu, link.id)
+            assertEquals(first.l2Overhead, second.l2Overhead, link.id)
+        }
+        assertTrue(topology.routers.flatMap { it.interfaces }.any { it.mtu != Defaults.MTU })
+        assertTrue(topology.routers.flatMap { it.interfaces }.any { it.l2Overhead != Defaults.L2_OVERHEAD })
+        assertTrue(topology.routers.flatMap { it.interfaces }.any { it.shapingRate != null })
+        assertHardwareMatchesInterfaces(topology)
     }
 
     @Test
@@ -99,6 +143,171 @@ class TopologyEmitterTest {
             assertTrue(router.crossesFabric(router.interfaces.first(), router.interfaces.last()))
         }
 
+        assertHardwareMatchesInterfaces(topology)
+    }
+
+    @Test
+    fun `samples default modal hardware buffer and qos settings with gaussian alternatives`() {
+        val routers = List(500) { PlannedRouter("router-$it", RouterTierRole.CORE) }
+        val plan = TopologyPlan(routers, links = emptyList())
+        val topology = TopologyEmitter(Random(53L)).emit("setting-variance", plan)
+        val hardware = topology.routers.map { it.hardware }
+        val buffers = hardware.flatMap { it.forwardingEngines }.map { it.buffer }
+        val hybridBuffers = buffers.filterIsInstance<HybridBuffer>()
+        val qosPolicies = topology.routers.map { it.qos }
+
+        assertEquals(Defaults.SWITCH_FABRIC_BANDWIDTH, mostCommon(hardware.map { it.switchFabricBandwidth }))
+        assertEquals(Defaults.FORWARDING_RATE, mostCommon(hardware.map { it.forwardingRate }))
+        assertEquals(Defaults.REPLICATION_THROUGHPUT, mostCommon(hardware.map { it.replication.throughput }))
+        assertEquals(Defaults.REPLICATION_RATE, mostCommon(hardware.map { it.replication.rate }))
+        assertEquals(Defaults.SWITCHING_MODE, mostCommon(hardware.map { it.switchingMode }))
+        assertEquals(Defaults.HARDWARE_MODEL, mostCommon(hardware.map { it.model }))
+        assertEquals(HybridBuffer::class, mostCommon(buffers.map { it::class }))
+        assertEquals(Defaults.SHARED_BUFFER_CAPACITY, mostCommon(hybridBuffers.map { it.capacity }))
+        assertEquals(Defaults.HYBRID_PER_PORT_GUARANTEED, mostCommon(hybridBuffers.map { it.perPortGuaranteed }))
+        assertEquals(DataSize.ZERO, mostCommon(hybridBuffers.map { it.perQueueGuaranteed }))
+        assertEquals(DataSize.ZERO, mostCommon(hybridBuffers.map { it.headroom }))
+        assertEquals(Defaults.BUFFER_ALPHA, mostCommon(hybridBuffers.map { it.alpha }))
+        assertEquals(DataSize.ZERO, mostCommon(hybridBuffers.map { it.multicastReserved }))
+        assertEquals(QosPolicy.DEFAULT.scheduler, mostCommon(qosPolicies.map { it.scheduler }))
+        assertEquals(
+            QosPolicy.DEFAULT.queues
+                .first()
+                .congestion,
+            mostCommon(qosPolicies.map { it.queues.first().congestion }),
+        )
+        assertEquals(
+            QosPolicy.DEFAULT.queues
+                .first()
+                .weight,
+            mostCommon(qosPolicies.map { it.queues.first().weight }),
+        )
+
+        assertTrue(hardware.map { it.switchFabricBandwidth }.toSet().size > 3)
+        assertTrue(hardware.map { it.forwardingRate }.toSet().size > 3)
+        assertTrue(hardware.map { it.baselineLatency }.toSet().size > 3)
+        assertTrue(hardware.map { it.switchingMode }.toSet().size > 1)
+        assertTrue(buffers.map { it::class }.toSet().size >= 3)
+        assertTrue(buffers.any { it is SharedBuffer })
+        assertTrue(buffers.any { it is DedicatedBuffer })
+        assertTrue(buffers.any { it is VoqBuffer })
+        assertTrue(
+            buffers
+                .filterIsInstance<HybridBuffer>()
+                .map { it.alpha }
+                .toSet()
+                .size > 1,
+        )
+        assertTrue(
+            buffers
+                .filterIsInstance<VoqBuffer>()
+                .map { it.multicastQueueing }
+                .toSet()
+                .size > 1,
+        )
+        assertTrue(qosPolicies.map { it.scheduler }.toSet().size > 1)
+        assertTrue(qosPolicies.map { it.queues.first().weight }.toSet().size > 2)
+        val defaultClassification =
+            QosPolicy.DEFAULT.queues
+                .flatMap { it.dscp }
+                .toSet()
+        assertEquals(
+            defaultClassification,
+            mostCommon(qosPolicies.map { policy -> policy.queues.flatMap { it.dscp }.toSet() }),
+        )
+        assertTrue(qosPolicies.any { it.scheduler == SchedulerAlgorithm.STRICT_PRIORITY })
+
+        val repeated = TopologyEmitter(Random(53L)).emit("setting-variance", plan)
+        assertEquals(topology, repeated)
+    }
+
+    @Test
+    fun `samples role-aware qos classification and priority variants`() {
+        val roles = listOf(RouterTierRole.ACCESS, RouterTierRole.TRANSPORT, RouterTierRole.CORE)
+        val routers = roles.flatMap { role -> List(500) { PlannedRouter("${role.label}-$it", role) } }
+        val topology = TopologyEmitter(Random(73L)).emit("role-qos", TopologyPlan(routers, links = emptyList()))
+
+        roles.forEach { role ->
+            val policies = topology.routers.filter { it.id.startsWith("${role.label}-") }.map { it.qos }
+            val defaultClassification =
+                QosPolicy.DEFAULT.queues
+                    .flatMap { it.dscp }
+                    .toSet()
+            assertEquals(
+                defaultClassification,
+                mostCommon(policies.map { policy -> policy.queues.flatMap { it.dscp }.toSet() }),
+            )
+            assertTrue(policies.any { it.name.startsWith("${role.label}-") })
+            assertTrue(
+                policies.all { policy ->
+                    policy.queues
+                        .map { it.id }
+                        .toSet()
+                        .size == policy.queues.size
+                },
+            )
+            assertTrue(
+                policies.all { policy ->
+                    policy.queues
+                        .flatMap { it.dscp }
+                        .toSet()
+                        .size == policy.queues.sumOf { it.dscp.size }
+                },
+            )
+        }
+        assertTrue(
+            topology.routers
+                .filter { it.id.startsWith("access-") }
+                .any { it.qos.queue(GalaxyGeneratorSettings.ACCESS_VIDEO_QUEUE_ID).strictPriority },
+        )
+        assertTrue(
+            topology.routers
+                .filter { it.id.startsWith("transport-") }
+                .any { it.qos.queue(GalaxyGeneratorSettings.ACCESS_VIDEO_QUEUE_ID).strictPriority },
+        )
+    }
+
+    @Test
+    fun `varies multi-engine fabric and replication settings without oversubscribing ports`() {
+        val routers = List(64) { PlannedRouter("router-$it", RouterTierRole.CORE) }
+        val links =
+            routers.chunked(2).flatMap { pair ->
+                List(50) { PlannedLink(pair[0].id, pair[1].id, LinkRegion.ISLAND) }
+            }
+        val topology = TopologyEmitter(Random(59L)).emit("fabric-variance", TopologyPlan(routers, links))
+
+        topology.routers.forEach { router ->
+            assertEquals(2, router.hardware.forwardingEngines.size)
+            assertTrue(router.hardware.fabricSpeedup >= Defaults.FABRIC_SPEEDUP)
+            assertTrue(router.hardware.fabricLatency > Defaults.FABRIC_LATENCY)
+        }
+        assertEquals(Defaults.FABRIC_SPEEDUP, mostCommon(topology.routers.map { it.hardware.fabricSpeedup }))
+        assertEquals(
+            Defaults.REPLICATION_ARCHITECTURE,
+            mostCommon(topology.routers.map { it.hardware.replication.architecture }),
+        )
+        assertEquals(
+            Defaults.MULTICAST_FABRIC_PRIORITY,
+            mostCommon(topology.routers.map { it.hardware.multicastFabricPriority }),
+        )
+        assertTrue(
+            topology.routers
+                .map { it.hardware.fabricSpeedup }
+                .toSet()
+                .size > 1,
+        )
+        assertTrue(
+            topology.routers
+                .map { it.hardware.replication.architecture }
+                .toSet()
+                .size > 1,
+        )
+        assertTrue(
+            topology.routers
+                .map { it.hardware.multicastFabricPriority }
+                .toSet()
+                .size > 1,
+        )
         assertHardwareMatchesInterfaces(topology)
     }
 
@@ -192,31 +401,32 @@ class TopologyEmitterTest {
         topology.routers.forEach { router ->
             val bandwidth = aggregateBandwidth(router.interfaces.map { it.speed })
             val minimumFramePacketRate = totalMinimumFramePacketRate(router.interfaces.map { it.speed })
-            val expectedFabric = maxOf(Defaults.SWITCH_FABRIC_BANDWIDTH, bandwidth)
-            val expectedForwardingRate = maxOf(Defaults.FORWARDING_RATE, minimumFramePacketRate)
-            val expectedReplicationThroughput = maxOf(Defaults.REPLICATION_THROUGHPUT, bandwidth)
-            val expectedReplicationRate = maxOf(Defaults.REPLICATION_RATE, minimumFramePacketRate)
-
-            assertEquals(expectedFabric, router.hardware.switchFabricBandwidth, router.id)
-            assertEquals(expectedForwardingRate, router.hardware.forwardingRate, router.id)
-            assertEquals(expectedReplicationThroughput, router.hardware.replication.throughput, router.id)
-            assertEquals(expectedReplicationRate, router.hardware.replication.rate, router.id)
+            assertTrue(router.hardware.switchFabricBandwidth >= bandwidth, router.id)
+            assertTrue(router.hardware.forwardingRate >= minimumFramePacketRate, router.id)
+            assertTrue(router.hardware.replication.throughput >= bandwidth, router.id)
+            assertTrue(router.hardware.replication.rate >= minimumFramePacketRate, router.id)
             assertTrue(router.packetRateOversubscription <= 1.0, router.id)
 
             router.hardware.forwardingEngines.forEach { engine ->
                 val portCount = router.interfacesOn(engine.id).size
-                val minimumBufferCapacity =
-                    Defaults.HYBRID_PER_PORT_GUARANTEED.bytes * portCount *
-                        GalaxyGeneratorSettings.HYBRID_BUFFER_CAPACITY_PER_GUARANTEE_MULTIPLIER
-                val buffer = engine.buffer as HybridBuffer
-                val expectedBuffer = DataSize(maxOf(Defaults.SHARED_BUFFER_CAPACITY.bytes, minimumBufferCapacity))
-
-                assertEquals(expectedBuffer, buffer.capacity, "${router.id} engine ${engine.id}")
-                assertTrue(buffer.sharedPool(portCount, 0).bytes * 2 >= buffer.capacity.bytes, router.id)
+                val queueCount = portCount * router.qos.queues.size
+                assertTrue(engine.buffer.totalCapacity(portCount) > DataSize.ZERO, router.id)
+                assertTrue(engine.buffer.reserved(portCount, queueCount) <= engine.buffer.totalCapacity(portCount), router.id)
+                if (engine.buffer is HybridBuffer) {
+                    val buffer = engine.buffer
+                    assertTrue(buffer.sharedPool(portCount, queueCount).bytes * 2 >= buffer.capacity.bytes, router.id)
+                }
                 assertTrue(router.fabricUplinkOf(engine.id) >= aggregateBandwidth(router.interfacesOn(engine.id).map { it.speed }))
             }
         }
     }
+
+    private fun <T> mostCommon(values: List<T>): T =
+        values
+            .groupingBy { it }
+            .eachCount()
+            .maxBy { it.value }
+            .key
 
     private fun aggregateBandwidth(speeds: List<Bandwidth>): Bandwidth =
         Bandwidth(

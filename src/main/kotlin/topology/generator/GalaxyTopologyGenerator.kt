@@ -15,7 +15,12 @@ import java.util.Random
  * OM4, 10GBASE-T over Cat6A, 1 Gbps wireless, and short-/long-reach single-mode fibre speeds.
  * Routers place at most 48 interfaces on each slot/forwarding engine; router fabric, forwarding,
  * replication and per-engine buffers support the generated physical interfaces, including every
- * physical member of a bundle.
+ * physical member of a bundle. Hardware, buffer, forwarding, fabric and QoS settings are sampled
+ * around the model defaults with bounded Gaussian variation; the defaults remain the most common
+ * values, and buffer reservations are kept within each engine's sampled capacity. Access routers
+ * (and core-only singleton galaxies) receive unconnected endpoint-facing ports suitable for source
+ * and receiver interfaces. Link endpoints share MTU and encapsulation settings; edge ports and
+ * router roles receive varied, bounded interface shaping and QoS profiles.
  *
  * Example:
  * ```
@@ -34,7 +39,8 @@ import java.util.Random
  *
  * @param clusterCount exact number of clusters to create; must be positive.
  * @param meanGalaxySize mean number of routers in a galaxy; must be finite and positive. Sampling is
- * rounded to a positive whole number, so tiny galaxies may contain only a core and an access router.
+ * rounded to a positive whole number, so tiny galaxies may contain only a core and an access router;
+ * a one-router galaxy puts endpoint-facing ports on its core.
  * @param meanClusterSize mean number of galaxies in each cluster; must be finite and positive. Each
  * cluster's sampled size is rounded to a positive whole number.
  * @param seed optional seed for repeatable output.

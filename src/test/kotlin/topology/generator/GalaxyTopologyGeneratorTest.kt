@@ -30,10 +30,23 @@ class GalaxyTopologyGeneratorTest {
     @Test
     fun `supports a singleton cluster and creates one galaxy per unit-sized cluster`() {
         val singleton = GalaxyTopologyGenerator(1, 1.0, 1.0, seed = 12L).generate()
-        assertTrue(singleton.routers.any { it.id == "g001-core-01" })
+        val singletonCore = singleton.routers.single { it.id == "g001-core-01" }
+        val singletonEdgePorts = singletonCore.interfaces.filter { it.description.startsWith("Endpoint-facing edge port") }
+        assertTrue(singletonEdgePorts.isNotEmpty())
+        assertTrue(singletonEdgePorts.all { singleton.linkAt(InterfaceRef(singletonCore.id, it.name)) == null })
 
         val universe = GalaxyTopologyGenerator(7, 3.0, 1.0, seed = 45L).generate()
         assertEquals(8, galaxyCount(universe))
+        val accessRouters = universe.routers.filter { "-access-" in it.id }
+        assertTrue(accessRouters.isNotEmpty())
+        assertTrue(
+            accessRouters.all { router ->
+                router.interfaces
+                    .filter { it.description.startsWith("Endpoint-facing edge port") }
+                    .also { ports -> assertTrue(ports.isNotEmpty(), router.id) }
+                    .all { universe.linkAt(InterfaceRef(router.id, it.name)) == null }
+            },
+        )
         assertValidEndpoints(universe)
     }
 

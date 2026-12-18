@@ -119,6 +119,20 @@ internal class GalaxyPlanner(
                     PlannedRouter(
                         "g$id-$roleName-$routerNumber",
                         role,
+                        edgePortCount =
+                            if (role == RouterTierRole.ACCESS ||
+                                (role == RouterTierRole.CORE && size == GalaxyGeneratorSettings.CORE_ONLY_GALAXY_SIZE)
+                            ) {
+                                sampleSize(
+                                    GalaxyGeneratorSettings.EDGE_PORT_COUNT_MEAN,
+                                    GalaxyGeneratorSettings.EDGE_PORT_COUNT_STANDARD_DEVIATION,
+                                ).coerceIn(
+                                    GalaxyGeneratorSettings.MINIMUM_EDGE_PORT_COUNT,
+                                    GalaxyGeneratorSettings.MAXIMUM_EDGE_PORT_COUNT,
+                                )
+                            } else {
+                                GalaxyGeneratorSettings.NO_EDGE_PORTS
+                            },
                     )
                 }
             routers += nodes

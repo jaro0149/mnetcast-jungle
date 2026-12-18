@@ -16,6 +16,8 @@ internal data class PlannedRouter(
     val id: RouterId,
     /** Hierarchical function of this router. */
     val role: RouterTierRole,
+    /** Number of unconnected endpoint-facing interfaces to emit on this router. */
+    val edgePortCount: Int = 0,
 )
 
 /** One logical router connection, before physical links or bundle members are emitted. */

@@ -4,10 +4,10 @@ import sk.open.topology.builder.TopologyBuilder
 import sk.open.topology.builder.topology
 import sk.open.topology.model.Defaults
 import sk.open.topology.model.FreeSpaceOptics
-import sk.open.topology.model.HybridBuffer
 import sk.open.topology.model.LinkMedium
 import sk.open.topology.model.MultiModeFibre
 import sk.open.topology.model.MultiModeGrade
+import sk.open.topology.model.QosPolicy
 import sk.open.topology.model.RadioRelay
 import sk.open.topology.model.RouterId
 import sk.open.topology.model.SingleModeFibre
@@ -17,7 +17,6 @@ import sk.open.topology.model.TwistedPairCategory
 import sk.open.topology.units.Bandwidth
 import sk.open.topology.units.DataSize
 import sk.open.topology.units.Length
-import sk.open.topology.units.PacketRate
 import sk.open.topology.units.bytes
 import sk.open.topology.units.gbps
 import sk.open.topology.units.kilometers
@@ -36,7 +35,7 @@ internal class TopologyEmitter(
         plan: TopologyPlan,
     ): Topology {
         val linkGroups = plan.links.mapIndexed(::createLinkGroup)
-        val portSpeedsByRouter = collectPortSpeeds(linkGroups)
+        val portProfilesByRouter = collectPortProfiles(plan.routers, linkGroups)
         var linkNumber = GalaxyGeneratorSettings.FIRST_LINK_NUMBER
 
         fun nextLinkId(): String {
@@ -51,74 +50,111 @@ internal class TopologyEmitter(
             defaultLinkLength = Defaults.LINK_LENGTH
             defaultLinkMedium = Defaults.LINK_MEDIUM
 
-            val portsByRouter = emitRouters(plan.routers, portSpeedsByRouter)
+            val portsByRouter = emitRouters(plan.routers, portProfilesByRouter)
             emitLinkGroups(linkGroups, portsByRouter, ::nextLinkId)
         }
     }
 
-    private fun collectPortSpeeds(linkGroups: List<EmittedLinkGroup>): Map<RouterId, List<Bandwidth>> {
-        val portSpeedsByRouter = mutableMapOf<RouterId, MutableList<Bandwidth>>()
+    private fun collectPortProfiles(
+        routers: List<PlannedRouter>,
+        linkGroups: List<EmittedLinkGroup>,
+    ): Map<RouterId, List<EmittedPortProfile>> {
+        val routerById = routers.associateBy { it.id }
+        val profilesByRouter = routers.associate { it.id to mutableListOf<EmittedPortProfile>() }
         linkGroups.forEach { group ->
             group.members.forEach { member ->
-                portSpeedsByRouter.getOrPut(group.link.firstRouter) { mutableListOf() } += member.firstSpeed
-                portSpeedsByRouter.getOrPut(group.link.secondRouter) { mutableListOf() } += member.secondSpeed
+                val link = group.link
+                profilesByRouter.getValue(link.firstRouter) +=
+                    samplePortProfile(
+                        member.firstSpeed,
+                        routerById.getValue(link.firstRouter).role,
+                        isEdge = false,
+                        linkProfile = group.interfaceProfile,
+                        description = "${link.region.bundleLabel} link",
+                    )
+                profilesByRouter.getValue(link.secondRouter) +=
+                    samplePortProfile(
+                        member.secondSpeed,
+                        routerById.getValue(link.secondRouter).role,
+                        isEdge = false,
+                        linkProfile = group.interfaceProfile,
+                        description = "${link.region.bundleLabel} link",
+                    )
             }
         }
-        return portSpeedsByRouter
+        routers.forEach { router ->
+            repeat(router.edgePortCount) { index ->
+                profilesByRouter.getValue(router.id) +=
+                    samplePortProfile(
+                        sampleEdgePortSpeed(),
+                        router.role,
+                        isEdge = true,
+                        linkProfile = sampleInterfaceProfile(GalaxyGeneratorSettings.EDGE_INTERFACE_PROFILE_VARIATION_PROBABILITY),
+                        description = "Endpoint-facing edge port ${index + 1}",
+                        edgeName =
+                            "edge-${(index + 1).toString().padStart(GalaxyGeneratorSettings.EDGE_PORT_ID_WIDTH, '0')}",
+                    )
+            }
+        }
+        return profilesByRouter
     }
 
     private fun TopologyBuilder.emitRouters(
         routers: List<PlannedRouter>,
-        portSpeedsByRouter: Map<RouterId, List<Bandwidth>>,
+        portProfilesByRouter: Map<RouterId, List<EmittedPortProfile>>,
     ): MutableMap<RouterId, MutableList<String>> {
         val portsByRouter = mutableMapOf<RouterId, MutableList<String>>()
         routers.forEach { node ->
-            val portSpeeds = portSpeedsByRouter[node.id].orEmpty()
-            val aggregatePortBandwidth = totalPortBandwidth(portSpeeds)
-            val minimumPacketRate = totalMinimumFramePacketRate(portSpeeds)
-            val switchFabricBandwidth = maxOf(Defaults.SWITCH_FABRIC_BANDWIDTH, aggregatePortBandwidth)
-            val forwardingRate = maxOf(Defaults.FORWARDING_RATE, minimumPacketRate)
-            val replicationThroughput = maxOf(Defaults.REPLICATION_THROUGHPUT, aggregatePortBandwidth)
-            val replicationRate = maxOf(Defaults.REPLICATION_RATE, minimumPacketRate)
-            val engineCount =
-                (portSpeeds.size + GalaxyGeneratorSettings.MAXIMUM_PORTS_PER_SLOT - 1) /
-                    GalaxyGeneratorSettings.MAXIMUM_PORTS_PER_SLOT
-            val bufferCapacity =
-                minimumHybridBufferCapacity(minOf(portSpeeds.size, GalaxyGeneratorSettings.MAXIMUM_PORTS_PER_SLOT))
+            val portProfiles = portProfilesByRouter[node.id].orEmpty()
+            val settings = RouterSettingsSampler(random).sample(node.role, portProfiles.map { it.speed })
             router(node.id) {
+                qos = settings.qos
                 hardware {
-                    if (node.role != RouterTierRole.CORE && random.nextDouble() < GalaxyGeneratorSettings.ROUTER_OVERRIDE_PROBABILITY) {
-                        model = node.role.hardwareModel
-                        baselineLatency =
-                            sampleGaussian(
-                                GalaxyGeneratorSettings.ROUTER_LATENCY_MEAN_NANOSECONDS,
-                                GalaxyGeneratorSettings.ROUTER_LATENCY_STANDARD_DEVIATION_NANOSECONDS,
-                            ).coerceIn(
-                                GalaxyGeneratorSettings.MINIMUM_ROUTER_LATENCY_NANOSECONDS,
-                                GalaxyGeneratorSettings.MAXIMUM_ROUTER_LATENCY_NANOSECONDS,
-                            ).nanoseconds
-                    }
-
-                    this.switchFabricBandwidth = switchFabricBandwidth
-                    this.forwardingRate = forwardingRate
-                    if (engineCount > 1) {
-                        fabricLatency = GalaxyGeneratorSettings.MULTI_ENGINE_FABRIC_LATENCY_NANOSECONDS.nanoseconds
-                    }
-                    replication {
-                        throughput = replicationThroughput
-                        rate = replicationRate
-                    }
-                    buffer = HybridBuffer(capacity = bufferCapacity)
-                }
-                if (portSpeeds.isNotEmpty()) {
-                    portsByRouter[node.id] = mutableListOf()
-                    portSpeeds.chunked(GalaxyGeneratorSettings.MAXIMUM_PORTS_PER_SLOT).forEachIndexed { slotNumber, speeds ->
-                        slot(slotNumber, engine = slotNumber) {
-                            speeds.forEach { speed ->
-                                portsByRouter.getValue(node.id) += port(speed = speed)
-                            }
+                    model = settings.model
+                    switchFabricBandwidth = settings.switchFabricBandwidth
+                    fabricSpeedup = settings.fabricSpeedup
+                    multicastFabricPriority = settings.multicastFabricPriority
+                    forwardingRate = settings.forwardingRate
+                    baselineLatency = settings.baselineLatency
+                    switchingMode = settings.switchingMode
+                    fabricLatency = settings.fabricLatency
+                    buffer = settings.buffers.first()
+                    settings.buffers.forEachIndexed { engineId, engineBuffer ->
+                        engine(engineId) {
+                            buffer = engineBuffer
                         }
                     }
+                    replication {
+                        throughput = settings.replication.throughput
+                        rate = settings.replication.rate
+                        architecture = settings.replication.architecture
+                        hardwareAccelerated = settings.replication.hardwareAccelerated
+                    }
+                }
+                if (portProfiles.isNotEmpty()) {
+                    portsByRouter[node.id] = mutableListOf()
+                    portProfiles
+                        .chunked(GalaxyGeneratorSettings.MAXIMUM_PORTS_PER_SLOT)
+                        .forEachIndexed { slotNumber, profiles ->
+                            slot(slotNumber, engine = slotNumber) {
+                                profiles.forEachIndexed { portNumber, profile ->
+                                    val interfaceQos =
+                                        profile.isEdge &&
+                                            random.nextDouble() < GalaxyGeneratorSettings.EDGE_QOS_OVERRIDE_PROBABILITY
+                                    portsByRouter.getValue(node.id) +=
+                                        port(
+                                            speed = profile.speed,
+                                            name = profile.edgeName,
+                                        ) {
+                                            mtu = profile.mtu
+                                            l2Overhead = profile.l2Overhead
+                                            description = profile.description
+                                            shapingRate = profile.shapingRate
+                                            if (interfaceQos) qos = edgeQosOverride(settings.qos, profile.speed, portNumber)
+                                        }
+                                }
+                            }
+                        }
                 }
             }
         }
@@ -156,30 +192,6 @@ internal class TopologyEmitter(
         }
     }
 
-    private fun totalPortBandwidth(portSpeeds: List<Bandwidth>): Bandwidth =
-        Bandwidth(
-            portSpeeds.fold(0L) { total, speed ->
-                Math.addExact(total, speed.bitsPerSecond)
-            },
-        )
-
-    private fun totalMinimumFramePacketRate(portSpeeds: List<Bandwidth>): PacketRate =
-        PacketRate(
-            portSpeeds.fold(0L) { total, speed ->
-                Math.addExact(
-                    total,
-                    speed.wireRatePacketRate(GalaxyGeneratorSettings.MINIMUM_ETHERNET_FRAME_SIZE_BYTES.bytes).packetsPerSecond,
-                )
-            },
-        )
-
-    private fun minimumHybridBufferCapacity(portCount: Int): DataSize {
-        val guarantees = Math.multiplyExact(Defaults.HYBRID_PER_PORT_GUARANTEED.bytes, portCount.toLong())
-        val capacityForSharedPool =
-            Math.multiplyExact(guarantees, GalaxyGeneratorSettings.HYBRID_BUFFER_CAPACITY_PER_GUARANTEE_MULTIPLIER)
-        return DataSize(maxOf(Defaults.SHARED_BUFFER_CAPACITY.bytes, capacityForSharedPool))
-    }
-
     private fun createLinkGroup(
         index: Int,
         plannedLink: PlannedLink,
@@ -188,6 +200,7 @@ internal class TopologyEmitter(
         val (length, medium) = sampleLink(plannedLink.region)
         val sharedSpeed = samplePortSpeed(medium, length)
         val members = List(memberCount) { EmittedLinkMember(sharedSpeed, sharedSpeed) }
+        val interfaceProfile = sampleInterfaceProfile(GalaxyGeneratorSettings.LINK_INTERFACE_PROFILE_VARIATION_PROBABILITY)
         val bundleId =
             if (memberCount > GalaxyGeneratorSettings.SINGLE_LINK_MEMBER_COUNT) {
                 val bundleNumber =
@@ -198,8 +211,96 @@ internal class TopologyEmitter(
             } else {
                 null
             }
-        return EmittedLinkGroup(plannedLink, members, bundleId, length, medium)
+        return EmittedLinkGroup(plannedLink, members, bundleId, length, medium, interfaceProfile)
     }
+
+    private fun samplePortProfile(
+        speed: Bandwidth,
+        role: RouterTierRole,
+        isEdge: Boolean,
+        linkProfile: LinkInterfaceProfile,
+        description: String,
+        edgeName: String? = null,
+    ): EmittedPortProfile {
+        val shaperProbability =
+            if (isEdge || role == RouterTierRole.ACCESS) {
+                GalaxyGeneratorSettings.INTERFACE_SHAPER_PROBABILITY
+            } else {
+                GalaxyGeneratorSettings.INTERFACE_SHAPER_PROBABILITY / GalaxyGeneratorSettings.TWO_ACCESS_LAYERS
+            }
+        val shapingRate =
+            if (random.nextDouble() < shaperProbability) {
+                val fraction =
+                    sampleGaussian(
+                        GalaxyGeneratorSettings.INTERFACE_SHAPER_MEAN_FRACTION,
+                        GalaxyGeneratorSettings.INTERFACE_SHAPER_STANDARD_DEVIATION,
+                    ).coerceIn(
+                        GalaxyGeneratorSettings.INTERFACE_SHAPER_MINIMUM_FRACTION,
+                        GalaxyGeneratorSettings.INTERFACE_SHAPER_MAXIMUM_FRACTION,
+                    )
+                speed * fraction
+            } else {
+                null
+            }
+        return EmittedPortProfile(
+            speed = speed,
+            mtu = linkProfile.mtu,
+            l2Overhead = linkProfile.l2Overhead,
+            shapingRate = shapingRate,
+            description = description,
+            isEdge = isEdge,
+            edgeName = edgeName,
+        )
+    }
+
+    private fun sampleInterfaceProfile(variationProbability: Double): LinkInterfaceProfile {
+        if (random.nextDouble() >= variationProbability) {
+            return LinkInterfaceProfile(Defaults.MTU, Defaults.L2_OVERHEAD)
+        }
+        val alternatives =
+            listOf(
+                LinkInterfaceProfile(GalaxyGeneratorSettings.VLAN_MTU, GalaxyGeneratorSettings.VLAN_L2_OVERHEAD_BYTES.bytes),
+                LinkInterfaceProfile(GalaxyGeneratorSettings.JUMBO_MTU, Defaults.L2_OVERHEAD),
+                LinkInterfaceProfile(GalaxyGeneratorSettings.JUMBO_MTU, GalaxyGeneratorSettings.QINQ_L2_OVERHEAD_BYTES.bytes),
+                LinkInterfaceProfile(GalaxyGeneratorSettings.VXLAN_MTU, GalaxyGeneratorSettings.VXLAN_L2_OVERHEAD_BYTES.bytes),
+            )
+        val index =
+            sampleGaussian(
+                GalaxyGeneratorSettings.INTERFACE_PROFILE_ALTERNATIVE_MEAN,
+                GalaxyGeneratorSettings.INTERFACE_PROFILE_ALTERNATIVE_STANDARD_DEVIATION,
+            ).roundToInt().coerceIn(GalaxyGeneratorSettings.ZERO_BASED_FIRST_GALAXY_INDEX, alternatives.lastIndex)
+        return alternatives[index]
+    }
+
+    private fun sampleEdgePortSpeed(): Bandwidth =
+        if (random.nextDouble() >= GalaxyGeneratorSettings.EDGE_PORT_SPEED_ALTERNATIVE_PROBABILITY) {
+            Defaults.PORT_SPEED
+        } else {
+            val alternatives = listOf(1.gbps, 25.gbps, 40.gbps)
+            alternatives[
+                sampleGaussian(
+                    GalaxyGeneratorSettings.EDGE_PORT_SPEED_ALTERNATIVE_MEAN,
+                    GalaxyGeneratorSettings.EDGE_PORT_SPEED_ALTERNATIVE_STANDARD_DEVIATION,
+                ).roundToInt().coerceIn(GalaxyGeneratorSettings.ZERO_BASED_FIRST_GALAXY_INDEX, alternatives.lastIndex),
+            ]
+        }
+
+    private fun edgeQosOverride(
+        routerQos: QosPolicy,
+        portSpeed: Bandwidth,
+        portNumber: Int,
+    ): QosPolicy =
+        routerQos.copy(
+            name = "${routerQos.name}-edge-$portNumber",
+            queues =
+                routerQos.queues.mapIndexed { index, queue ->
+                    if (index == routerQos.queues.lastIndex) {
+                        queue.copy(shapingRate = portSpeed * GalaxyGeneratorSettings.EDGE_QOS_QUEUE_SHAPER_FRACTION)
+                    } else {
+                        queue
+                    }
+                },
+        )
 
     private fun sampleBundleMemberCount(region: LinkRegion): Int =
         when (region) {
@@ -349,6 +450,24 @@ private data class EmittedLinkGroup(
     val bundleId: String?,
     val length: Length,
     val medium: LinkMedium,
+    val interfaceProfile: LinkInterfaceProfile,
+)
+
+/** Matching MTU and encapsulation settings used on both ends of a physical link group. */
+private data class LinkInterfaceProfile(
+    val mtu: Int,
+    val l2Overhead: DataSize,
+)
+
+/** Settings for one physical router interface, either linked or reserved for an endpoint. */
+private data class EmittedPortProfile(
+    val speed: Bandwidth,
+    val mtu: Int,
+    val l2Overhead: DataSize,
+    val shapingRate: Bandwidth?,
+    val description: String,
+    val isEdge: Boolean,
+    val edgeName: String?,
 )
 
 /** Speeds assigned to the two interface ends of one emitted physical link. */
