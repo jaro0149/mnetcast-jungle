@@ -10,8 +10,12 @@ import java.util.Random
  * grouped into clusters and connected sparsely; inter-galaxy and inter-cluster paths use link
  * bundles with larger cardinalities at the cluster level, while a minority of intra-galaxy links
  * have small bundles. Bridges and occasional island chains between galaxies add less regular
- * structures. Router, link and size variation is Gaussian, while the model defaults remain the
- * most common configuration.
+ * structures. Router, link-length and size variation is Gaussian, while the model defaults remain
+ * the most common configuration. Link speeds use compatible discrete profiles: 10GBASE-SR over
+ * OM4, 10GBASE-T over Cat6A, 1 Gbps wireless, and short-/long-reach single-mode fibre speeds.
+ * Routers place at most 48 interfaces on each slot/forwarding engine; router fabric, forwarding,
+ * replication and per-engine buffers support the generated physical interfaces, including every
+ * physical member of a bundle.
  *
  * Example:
  * ```
