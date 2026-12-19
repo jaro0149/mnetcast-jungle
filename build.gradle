@@ -32,6 +32,7 @@ jacocoTestReport {
     classDirectories.setFrom(files(classDirectories.files.collect { directory ->
         fileTree(dir: directory, includes: [
             'sk/open/topology/builder/**',
+            'sk/open/topology/generator/**',
             'sk/open/topology/model/**',
             'sk/open/topology/runtime/**',
         ])

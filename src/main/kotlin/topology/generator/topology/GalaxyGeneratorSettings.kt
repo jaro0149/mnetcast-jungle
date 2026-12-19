@@ -1,4 +1,4 @@
-package sk.open.topology.generator
+package sk.open.topology.generator.topology
 
 /** Named sampling and topology settings used by the galaxy planner and topology emitter. */
 internal object GalaxyGeneratorSettings {

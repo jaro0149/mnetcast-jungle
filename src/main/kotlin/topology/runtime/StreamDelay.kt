@@ -42,7 +42,7 @@ enum class Severity {
  * One problem found by [endToEndDelay].
  *
  * @property severity how serious it is.
- * @property at the interface where it happens: usually the egress port of a hop.
+ * @property at the interface where it happens: usually an ingress or egress port of a hop.
  * @property message human-readable description.
  */
 data class QosFinding(
@@ -164,6 +164,7 @@ data class StreamDelayReport(
  * | queue uses WRED (early drops) or ECN (UDP ignores marks)        | WARNING  |
  * | packet larger than the egress MTU                               | ERROR    |
  * | egress port overloaded ([NetworkState.egressUtilization] > 1)   | ERROR    |
+ * | ingress port overloaded ([NetworkState.ingressUtilization] > 1) | ERROR    |
  * | line card overloaded (its ports' demand > [sk.open.topology.model.Slot.lineCardBandwidth]) | ERROR |
  * | queue traffic above its guaranteed rate, or queue can be starved | ERROR   |
  * | queue's combined burst larger than its effective depth           | ERROR   |
@@ -206,6 +207,7 @@ private class StreamDelayAnalysis(
     private val fabricDemand = HashMap<RouterId, FabricDemand>()
     private val checkedFabricCores = HashSet<RouterId>()
     private val checkedLineCards = HashSet<Pair<RouterId, Int>>()
+    private val checkedIngressPorts = HashSet<InterfaceRef>()
 
     /** Routers where each stream enters its tree; the only place its peak rate holds. */
     private val entryRouters = HashMap<String, Set<RouterId>>()
@@ -233,6 +235,7 @@ private class StreamDelayAnalysis(
         val router = topology.router(entry.routerId)
         checkReplication(router, entry)
         val ingress = router.interfaceNamed(entry.incoming)
+        checkIngress(entry.incomingRef)
         val onPath = visited + router.id
         for (out in entry.outgoing.sorted()) {
             val hop = hop(router, ingress, router.interfaceNamed(out), burst)
@@ -265,6 +268,15 @@ private class StreamDelayAnalysis(
                     visit(nextEntry, grown, path, onPath)
                 }
             }
+        }
+    }
+
+    /** Reports offered receive traffic above the physical speed, once per visited ingress port. */
+    private fun checkIngress(ref: InterfaceRef) {
+        if (!checkedIngressPorts.add(ref)) return
+        val ingress = topology.interfaceAt(ref)
+        if (state.ingressUtilization(topology, ref) > 1.0) {
+            error(ref, "ingress overloaded: demand ${state.ingressDemand(ref)} exceeds receive capacity ${ingress.speed}")
         }
     }
 

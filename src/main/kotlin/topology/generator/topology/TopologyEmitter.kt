@@ -1,4 +1,4 @@
-package sk.open.topology.generator
+package sk.open.topology.generator.topology
 
 import sk.open.topology.builder.TopologyBuilder
 import sk.open.topology.builder.topology

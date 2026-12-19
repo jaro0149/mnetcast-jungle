@@ -209,11 +209,13 @@ fun Iterable<TrafficProfile>.sum(): TrafficProfile = fold(TrafficProfile.NONE, T
 
 /**
  * Offered load on one interface besides the modelled streams. Multicast load is derived from
- * [NetworkState.streams]; [backgroundTraffic] adds the competing non-multicast traffic, see
- * [NetworkState.egressDemand].
+ * [NetworkState.streams]; [backgroundTraffic] adds competing non-multicast egress traffic and
+ * [ingressBackgroundTraffic] adds non-multicast receive traffic.
  *
  * @property backgroundTraffic total non-stream egress traffic (unicast, unmodelled multicast, ...)
  * competing with the modelled multicast streams for this port. Not negative.
+ * @property ingressBackgroundTraffic total non-stream receive traffic on this port, besides the
+ * multicast streams arriving on it. Compared with physical port speed, independently of egress shaping. Not negative.
  * @property backgroundByQueue the part of [backgroundTraffic] in each egress queue, with its burst, keyed by
  * [sk.open.topology.model.QueueConfig.id]. The rates must not add up to more than [backgroundTraffic]; the
  * rest ([unassignedBackground]) is in the port's default queue
@@ -242,9 +244,11 @@ data class InterfaceLoad(
     val backgroundTraffic: Bandwidth = Bandwidth.ZERO,
     val backgroundByQueue: Map<Int, TrafficProfile> = emptyMap(),
     val backgroundPacketSize: DataSize? = null,
+    val ingressBackgroundTraffic: Bandwidth = Bandwidth.ZERO,
 ) {
     init {
         require(backgroundTraffic >= Bandwidth.ZERO) { "Background traffic must not be negative" }
+        require(ingressBackgroundTraffic >= Bandwidth.ZERO) { "Ingress background traffic must not be negative" }
         require(backgroundPacketSize == null || backgroundPacketSize > DataSize.ZERO) { "Background packet size must be positive" }
         val assigned = backgroundByQueue.values.map { it.rate }.sum()
         require(assigned <= backgroundTraffic) {
@@ -265,9 +269,10 @@ data class InterfaceLoad(
  * Besides holding the data it implements the per-resource demand formulas of
  * the forwarding model, which should be checked as **separate** constraints:
  *
- * | Constraint                  | Demand function                    | Compare with                                      |
- * |-----------------------------|------------------------------------|---------------------------------------------------|
- * | per-link bandwidth          | [egressDemand] / [egressUtilization] | [sk.open.topology.model.NetworkInterface.speed]  |
+ * | Constraint                  | Demand function                      | Compare with                                      |
+ * |-----------------------------|--------------------------------------|---------------------------------------------------|
+ * | egress port bandwidth       | [egressDemand] / [egressUtilization] | [sk.open.topology.model.NetworkInterface.egressRate] |
+ * | ingress port bandwidth      | [ingressDemand] / [ingressUtilization] | [sk.open.topology.model.NetworkInterface.speed] |
  * | replication packet rate     | [replicationDemand]                | [sk.open.topology.model.MulticastReplication.rate] |
  * | replication bandwidth       | [replicationThroughputDemand]      | [sk.open.topology.model.MulticastReplication.throughput] |
  * | engine fabric links, core   | [fabricDemand]                     | [sk.open.topology.model.Router.fabricUplinkOf], [sk.open.topology.model.RouterHardware.switchFabricBandwidth] |
@@ -293,11 +298,21 @@ data class NetworkState(
     fun streamsOut(ref: InterfaceRef): List<MulticastStream> =
         streams.filter { s -> s.entryAt(ref.routerId)?.outgoing?.contains(ref.interfaceName) == true }
 
+    /** Streams arriving on interface [ref] at their forwarding router. */
+    fun streamsIn(ref: InterfaceRef): List<MulticastStream> = streams.filter { s -> s.entryAt(ref.routerId)?.incoming == ref.interfaceName }
+
     /** Multicast egress load of interface j: `B_egress,j = sum of B_s over all streams s in S_j`. */
     fun multicastEgress(ref: InterfaceRef): Bandwidth = streamsOut(ref).map { it.bandwidth }.sum()
 
+    /** Multicast receive load of interface [ref]: the sum of streams whose forwarding entry arrives there. */
+    fun multicastIngress(ref: InterfaceRef): Bandwidth = streamsIn(ref).map { it.bandwidth }.sum()
+
     /** Total egress demand of [ref]: [multicastEgress] + [InterfaceLoad.backgroundTraffic]. */
     fun egressDemand(ref: InterfaceRef): Bandwidth = multicastEgress(ref) + (interfaceLoads[ref]?.backgroundTraffic ?: Bandwidth.ZERO)
+
+    /** Total receive demand of [ref]: [multicastIngress] + [InterfaceLoad.ingressBackgroundTraffic]. */
+    fun ingressDemand(ref: InterfaceRef): Bandwidth =
+        multicastIngress(ref) + (interfaceLoads[ref]?.ingressBackgroundTraffic ?: Bandwidth.ZERO)
 
     /**
      * [egressDemand] relative to the [sk.open.topology.model.NetworkInterface.egressRate] of [ref] in
@@ -310,6 +325,18 @@ data class NetworkState(
         topology: Topology,
         ref: InterfaceRef,
     ): Double = egressDemand(ref) / topology.interfaceAt(ref).egressRate
+
+    /**
+     * [ingressDemand] relative to the physical [sk.open.topology.model.NetworkInterface.speed] of [ref] in
+     * [topology]. Receive-side utilization is independent of egress shaping; values above 1.0 mean the
+     * offered traffic exceeds the interface's receive capacity.
+     *
+     * @throws NoSuchElementException if [ref] does not exist in [topology].
+     */
+    fun ingressUtilization(
+        topology: Topology,
+        ref: InterfaceRef,
+    ): Double = ingressDemand(ref) / topology.interfaceAt(ref).speed
 
     /**
      * Streams replicated out of [ref] that are classified into queue [queueId] of the port's effective

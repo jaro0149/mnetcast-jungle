@@ -72,6 +72,89 @@ class RuntimeTest {
     }
 
     @Test
+    fun `ingress demand sums arriving streams and background against physical speed`() {
+        val topo = simpleTopology()
+        val state =
+            networkState(topo) {
+                stream("video-a") {
+                    group = "239.1.1.1"
+                    bandwidth = 2.gbps
+                    forward("r1", "source", "uplink")
+                    forward("r2", "downlink", "receiver")
+                }
+                stream("video-b") {
+                    group = "239.1.1.2"
+                    bandwidth = 1.gbps
+                    forward("r1", "source", "uplink")
+                    forward("r2", "downlink", "receiver")
+                }
+                interfaceLoad("r2", "downlink") { ingressBackgroundTraffic = 7.gbps }
+            }
+        val transitIngress = InterfaceRef("r2", "downlink")
+        val sourceIngress = InterfaceRef("r1", "source")
+        val receiverEgress = InterfaceRef("r2", "receiver")
+
+        assertEquals(2, state.streamsIn(transitIngress).size)
+        assertEquals(3.gbps, state.multicastIngress(transitIngress))
+        assertEquals(10.gbps, state.ingressDemand(transitIngress))
+        assertEquals(1.0, state.ingressUtilization(topo, transitIngress))
+        assertEquals(3.gbps, state.multicastIngress(sourceIngress))
+        assertEquals(Bandwidth.ZERO, state.ingressDemand(receiverEgress))
+        assertEquals(Bandwidth.ZERO, state.ingressDemand(InterfaceRef("r1", "uplink")))
+    }
+
+    @Test
+    fun `ingress utilization uses physical speed rather than egress shaping`() {
+        val topo =
+            topology("shaped-ingress") {
+                router("r") {
+                    slot(0) {
+                        port(name = "source", speed = 10.gbps) { shapingRate = 1.gbps }
+                        port(name = "receiver", speed = 10.gbps)
+                    }
+                }
+            }
+        val state =
+            networkState(topo) {
+                stream("video") {
+                    group = "239.1.1.1"
+                    bandwidth = 2.gbps
+                    forward("r", "source", "receiver")
+                }
+            }
+        val source = InterfaceRef("r", "source")
+
+        assertEquals(1.gbps, topo.interfaceAt(source).egressRate)
+        assertEquals(10.gbps, topo.interfaceAt(source).speed)
+        assertEquals(0.2, state.ingressUtilization(topo, source))
+    }
+
+    @Test
+    fun `delay analysis reports receive-side overload at source and transit ingress`() {
+        val topo = simpleTopology()
+        val report =
+            networkState(topo) {
+                stream("video") {
+                    group = "239.1.1.1"
+                    bandwidth = 2.gbps
+                    forward("r1", "source", "uplink")
+                    forward("r2", "downlink", "receiver")
+                }
+                interfaceLoad("r1", "source") { ingressBackgroundTraffic = 9.gbps }
+                interfaceLoad("r2", "downlink") { ingressBackgroundTraffic = 9.gbps }
+            }.endToEndDelay(topo, "video")
+
+        assertEquals(
+            1,
+            report.errors.count { it.at == InterfaceRef("r1", "source") && it.message.contains("ingress overloaded") },
+        )
+        assertEquals(
+            1,
+            report.errors.count { it.at == InterfaceRef("r2", "downlink") && it.message.contains("ingress overloaded") },
+        )
+    }
+
+    @Test
     fun `fabric demand accounts for remote engines and replication architecture`() {
         val demands =
             ReplicationArchitecture.values().associateWith { architecture ->
@@ -151,6 +234,9 @@ class RuntimeTest {
         assertFailsWith<IllegalArgumentException> { unknownQueue.validateAgainst(topo) }
         assertFailsWith<IllegalArgumentException> {
             InterfaceLoad(backgroundTraffic = 1.gbps, backgroundByQueue = mapOf(2 to TrafficProfile(2.gbps)))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            InterfaceLoad(ingressBackgroundTraffic = Bandwidth(-1))
         }
         assertFailsWith<IllegalArgumentException> {
             MulticastForwardingEntry("r1", "in", emptySet())

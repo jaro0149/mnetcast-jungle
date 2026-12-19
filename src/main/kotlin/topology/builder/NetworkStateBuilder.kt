@@ -163,6 +163,9 @@ class InterfaceLoadBuilder internal constructor() {
      */
     var backgroundTraffic: Bandwidth? = null
 
+    /** Total non-stream receive traffic on this interface, besides multicast streams arriving on it. */
+    var ingressBackgroundTraffic: Bandwidth = Bandwidth.ZERO
+
     /** Background traffic per queue id ([InterfaceLoad.backgroundByQueue]). Assign a map, or add entries with [background]. */
     var backgroundByQueue: Map<Int, TrafficProfile> = emptyMap()
 
@@ -195,5 +198,6 @@ class InterfaceLoadBuilder internal constructor() {
             backgroundTraffic = backgroundTraffic ?: backgroundByQueue.values.map { it.rate }.sum(),
             backgroundByQueue = backgroundByQueue,
             backgroundPacketSize = backgroundPacketSize,
+            ingressBackgroundTraffic = ingressBackgroundTraffic,
         )
 }
