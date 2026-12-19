@@ -4,6 +4,12 @@ import sk.open.topology.builder.NetworkStateBuilder
 import sk.open.topology.model.Defaults
 import sk.open.topology.model.InterfaceRef
 import sk.open.topology.model.Topology
+import sk.open.topology.routing.EcmpTieBreak
+import sk.open.topology.routing.FlowKey
+import sk.open.topology.routing.MulticastControlPlane
+import sk.open.topology.routing.Routing
+import sk.open.topology.routing.route
+import sk.open.topology.runtime.MulticastForwardingEntry
 import sk.open.topology.runtime.NetworkState
 import sk.open.topology.units.Bandwidth
 import sk.open.topology.units.DataSize
@@ -14,16 +20,27 @@ import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.nanoseconds
+import kotlin.time.DurationUnit
 
 /**
  * Generates a Gaussian-varied runtime [NetworkState] for an existing [Topology].
  *
- * Each stream gets a connected source-to-receiver tree made from the topology's physical links and
- * unconnected endpoint ports. Stream bandwidths, subscriber and replication targets, packet profiles,
- * and interface utilization targets are sampled around the supplied means or the model defaults.
- * Egress background fills its sampled target after multicast; unlinked ingress background uses an
- * independent target, while linked ingress background mirrors the peer's egress background. Multicast
- * that alone exceeds a port's target remains visible as overload.
+ * Each stream gets a source and receivers among the unconnected endpoint ports, and the tree between them
+ * that native multicast would build over the topology's link metrics: the shortest-path tree
+ * ([sk.open.topology.routing.MulticastTreeBuilder.sourceTree]), or with
+ * [NetworkStateSettings.sharedTreeProbability] the shared tree through a rendezvous point sampled among the
+ * [Topology.rendezvousPointCandidates] ([sk.open.topology.routing.MulticastTreeBuilder.sharedTree]). Each
+ * stream records its [sk.open.topology.runtime.MulticastIntent], so its tree can be rebuilt by
+ * [sk.open.topology.routing.MulticastControlPlane]. Stream bandwidths, subscriber and replication targets,
+ * packet profiles and edge-port utilization targets are sampled around the supplied means or the model defaults.
+ *
+ * Background traffic is a unicast traffic matrix between the edge ports, sampled without looking at the streams
+ * (gravity model, see [NetworkStateSettings.maximumLinkUtilization]) and kept in [NetworkState.backgroundMatrix].
+ * It is routed over the unicast paths next to the multicast and backs off where multicast leaves too little
+ * capacity ([sk.open.topology.routing.route]); multicast itself does not back off and may overload ports, which
+ * stays visible. Edge ports carry about their sampled background, links what the routes put on them, and a
+ * linked port's ingress equals its peer's egress. [sk.open.topology.routing.MulticastControlPlane] re-routes the
+ * same matrix after every action, so moving a stream never meets background sized for the initial placement.
  *
  * Example:
  * ```
@@ -42,7 +59,8 @@ import kotlin.time.Duration.Companion.nanoseconds
  * reproducible.
  *
  * @param topology static network to populate; it is not modified.
- * @param meanInterfaceLoad target mean interface utilization as a fraction in `0.0..1.0`.
+ * @param meanInterfaceLoad mean background utilization of the edge ports (where background enters and
+ * leaves the network) as a fraction in `0.0..1.0`; links carry what the routed traffic matrix puts on them.
  * @param streamCount exact number of multicast streams to generate; must not be negative.
  * @param meanStreamBandwidth positive mean layer-3 bandwidth for each stream.
  * @param meanSubscribersPerStream positive mean receiver count target; actual counts are bounded by
@@ -50,6 +68,9 @@ import kotlin.time.Duration.Companion.nanoseconds
  * @param meanReplicationPointsPerStream mean replication-point target; must be at least one. The
  * resulting tree uses only replication points supported by the available topology.
  * @param seed optional seed for reproducible state snapshots.
+ * @param ecmpTieBreak how a stream's tree picks one of several equal-cost paths
+ * ([sk.open.topology.routing.Routing.tieBreak]).
+ * @param settings spreads and means of stream profiles and background load ([NetworkStateSettings]).
  */
 class NetworkStateGenerator(
     val topology: Topology,
@@ -59,69 +80,126 @@ class NetworkStateGenerator(
     val meanSubscribersPerStream: Double,
     val meanReplicationPointsPerStream: Double,
     val seed: Long? = null,
+    val ecmpTieBreak: EcmpTieBreak = EcmpTieBreak.HIGHEST_NEIGHBOR,
+    val settings: NetworkStateSettings = NetworkStateSettings(),
 ) {
     init {
-        require(
-            meanInterfaceLoad.isFinite() &&
-                meanInterfaceLoad >= NetworkStateGeneratorSettings.MINIMUM_INTERFACE_LOAD_FRACTION &&
-                meanInterfaceLoad <= NetworkStateGeneratorSettings.MAXIMUM_INTERFACE_LOAD_FRACTION,
-        ) {
-            "Mean interface load must be finite and in 0.0..1.0"
-        }
-        require(streamCount >= NetworkStateGeneratorSettings.MINIMUM_STREAM_COUNT) { "Stream count must not be negative" }
+        require(meanInterfaceLoad in 0.0..1.0) { "Mean interface load must be finite and in 0.0..1.0" }
+        require(streamCount >= 0) { "Stream count must not be negative" }
         require(meanStreamBandwidth > Bandwidth.ZERO) { "Mean stream bandwidth must be positive" }
-        require(meanSubscribersPerStream.isFinite() && meanSubscribersPerStream > NetworkStateGeneratorSettings.MINIMUM_SUBSCRIBER_MEAN) {
+        require(meanSubscribersPerStream.isFinite() && meanSubscribersPerStream > 0.0) {
             "Mean subscribers per stream must be finite and positive"
         }
-        require(
-            meanReplicationPointsPerStream.isFinite() &&
-                meanReplicationPointsPerStream >= NetworkStateGeneratorSettings.MINIMUM_REPLICATION_POINT_MEAN,
-        ) {
+        require(meanReplicationPointsPerStream.isFinite() && meanReplicationPointsPerStream >= 1.0) {
             "Mean replication points per stream must be finite and at least one"
         }
     }
 
     /**
-     * Builds and validates one runtime snapshot for [topology].
+     * Builds one runtime snapshot for [topology]. It is valid by construction, so the builder's reference
+     * validation is skipped ([sk.open.topology.builder.networkState]'s `validate`).
      *
      * A stream requires one source port and at least two reachable receiver ports, all of which
      * must be unconnected in the physical topology. No such topology is needed when [streamCount]
      * is zero.
      *
-     * @return the generated state, with queue-valid egress background and receive background on every interface.
+     * @return the generated state, with routed, queue-valid egress background and receive background on every interface.
      * @throws IllegalArgumentException if the topology cannot host a requested source and two receivers.
      */
     fun generate(): NetworkState {
         val random = seed?.let(::Random) ?: Random()
-        val planner = MulticastTreePlanner(topology, random)
+        val routing = Routing(topology, tieBreak = ecmpTieBreak)
+        val planner = MulticastTreePlanner(topology, random, routing, settings.sharedTreeProbability, settings.sourceSites)
         val streams = planStreams(planner, random)
         val builder = NetworkStateBuilder(topology)
         addStreamProfiles(builder, streams, random)
-        val multicastByInterface = multicastBandwidthByInterface(streams)
-        val egressLoads = generateEgressLoads(multicastByInterface, random)
-        val ingressBackgroundByInterface = generateIngressBackground(streams, egressLoads, random)
-        addInterfaceLoads(builder, egressLoads, ingressBackgroundByInterface)
-        return builder.build()
+        val hotSpots =
+            if (settings.hotSpotProbability >
+                0.0
+            ) {
+                topology.routers
+                    .filter { random.nextDouble() < settings.hotSpotProbability }
+                    .map { it.id }
+                    .toSet()
+            } else {
+                emptySet()
+            }
+        val matrix =
+            BackgroundTrafficPlanner(
+                routing,
+                settings.maximumLinkUtilization,
+                transitShare = settings.transitShare,
+                transitUpstreamRatio = settings.transitUpstreamRatio,
+                transitGateways = settings.transitGateways,
+                hotSpotFactor = { if (it in hotSpots) settings.hotSpotFactor else 1.0 },
+            ) { sampleInterfaceUtilization(random) }.plan()
+        val background =
+            routing.route(
+                matrix,
+                multicastEgress = multicastBy(streams) { entry -> entry.outgoingRefs },
+                multicastIngress = multicastBy(streams) { entry -> listOf(entry.incomingRef) },
+            )
+        val egressLoads = generateEgressLoads(background.egress, random)
+        addInterfaceLoads(builder, egressLoads, background.ingress)
+        builder.backgroundMatrix = matrix
+        // Background was routed around the offered multicast; give it the room multicast dropped upstream leaves.
+        return MulticastControlPlane(routing).rerouteBackground(builder.build(validate = false))
     }
 
     private fun planStreams(
         planner: MulticastTreePlanner,
         random: Random,
-    ): List<GeneratedStream> =
-        List(streamCount) { index ->
+    ): List<GeneratedStream> {
+        val classes = settings.streamClasses
+        val shareTotal = classes.sumOf { it.share }
+        // Tiers keep their ratios but are scaled so that the mix averages to the mean stream bandwidth.
+        val tierScale = meanStreamBandwidth.bitsPerSecond / (classes.sumOf { it.share * it.bandwidth.bitsPerSecond } / shareTotal)
+        val popularity = popularityWeights(random)
+        return List(streamCount) { index ->
+            val streamClass = sampleClass(classes, shareTotal, random)
             val bandwidth =
                 sampleBandwidth(
-                    meanStreamBandwidth.bitsPerSecond.toDouble(),
-                    NetworkStateGeneratorSettings.STREAM_BANDWIDTH_VARIATION,
+                    streamClass.bandwidth.bitsPerSecond * tierScale,
+                    settings.bandwidthDeviation,
                     random,
                 )
-            val subscriberTarget = sampleCount(meanSubscribersPerStream, random)
+            val subscriberTarget = sampleCount(meanSubscribersPerStream * popularity[index], random)
             val replicationTarget =
                 sampleCount(meanReplicationPointsPerStream, random)
-                    .coerceAtLeast(NetworkStateGeneratorSettings.MINIMUM_TARGET_COUNT)
-            val tree = planner.plan(subscriberTarget, replicationTarget)
-            GeneratedStream(index, bandwidth, tree)
+                    .coerceAtLeast(1)
+            val tree = planner.plan(subscriberTarget, replicationTarget, GeneratedStream.flowOf(index))
+            GeneratedStream(index, bandwidth, tree, streamClass)
         }
+    }
+
+    private fun sampleClass(
+        classes: List<StreamClass>,
+        shareTotal: Double,
+        random: Random,
+    ): StreamClass {
+        var draw = random.nextDouble() * shareTotal
+        for (streamClass in classes) {
+            draw -= streamClass.share
+            if (draw < 0.0) return streamClass
+        }
+        return classes.last()
+    }
+
+    /**
+     * Relative popularity of each stream, averaging 1: Zipf weights `1 / rank^s` over randomly assigned ranks.
+     * All 1 without a [NetworkStateSettings.popularityExponent] (no random draw is made then).
+     */
+    private fun popularityWeights(random: Random): List<Double> {
+        if (settings.popularityExponent == 0.0 || streamCount == 0) return List(streamCount) { 1.0 }
+        val ranks = (1..streamCount).toMutableList()
+        for (i in ranks.lastIndex downTo 1) {
+            val j = random.nextInt(i + 1)
+            ranks[i] = ranks[j].also { ranks[j] = ranks[i] }
+        }
+        val weights = ranks.map { 1.0 / Math.pow(it.toDouble(), settings.popularityExponent) }
+        val mean = weights.average()
+        return weights.map { it / mean }
+    }
 
     private fun addStreamProfiles(
         builder: NetworkStateBuilder,
@@ -137,48 +215,35 @@ class NetworkStateGenerator(
             val packetSize =
                 DataSize(
                     sampleGaussian(
-                        mean = Defaults.STREAM_PACKET_SIZE.bytes.toDouble(),
-                        standardDeviation =
-                            Defaults.STREAM_PACKET_SIZE.bytes * NetworkStateGeneratorSettings.STREAM_PACKET_VARIATION,
-                        minimum = NetworkStateGeneratorSettings.MINIMUM_PACKET_SIZE_BYTES,
+                        mean = settings.packetSize.bytes.toDouble(),
+                        standardDeviation = settings.packetSize.bytes * settings.packetSizeDeviation,
+                        minimum = MINIMUM_PACKET_SIZE.bytes.toDouble(),
                         maximum = maximumPacketBytes.toDouble(),
                         random = random,
                     ).roundToLong(),
                 )
-            val dscp =
-                sampleGaussian(
-                    Defaults.STREAM_DSCP.toDouble(),
-                    NetworkStateGeneratorSettings.DSCP_VARIATION,
-                    NetworkStateGeneratorSettings.MINIMUM_DSCP,
-                    NetworkStateGeneratorSettings.MAXIMUM_DSCP,
-                    random,
-                ).roundToInt()
-            val burstPackets =
-                sampleGaussian(
-                    NetworkStateGeneratorSettings.BURST_PACKET_MEAN,
-                    NetworkStateGeneratorSettings.BURST_PACKET_VARIATION,
-                    NetworkStateGeneratorSettings.MINIMUM_BURST_PACKETS,
-                    NetworkStateGeneratorSettings.MAXIMUM_BURST_PACKETS,
-                    random,
-                )
-            val burst = DataSize(max(packetSize.bytes, (packetSize.bytes * burstPackets).roundToLong()))
+            val streamClass = stream.streamClass
+            val burst = sampleBurst(stream.bandwidth, streamClass, packetSize, random)
             val peakRate =
                 sampleBandwidth(
-                    stream.bandwidth.bitsPerSecond * NetworkStateGeneratorSettings.PEAK_RATE_FACTOR,
-                    NetworkStateGeneratorSettings.PEAK_RATE_VARIATION,
+                    stream.bandwidth.bitsPerSecond * settings.peakRateFactor,
+                    settings.peakRateDeviation,
                     random,
                 )
-            val maxDelay = sampleDelay(random)
+            val maxDelay = sampleDelay(streamClass, random)
 
             builder.stream(stream.id) {
                 source = stream.sourceAddress
                 group = stream.groupAddress
                 bandwidth = stream.bandwidth
                 this.packetSize = packetSize
-                this.dscp = dscp
+                this.dscp = streamClass.dscp
                 this.burst = burst
                 this.peakRate = maxOf(stream.bandwidth, peakRate)
                 this.maxDelay = maxDelay
+                sourcePort = stream.tree.source
+                receivers(stream.tree.receivers)
+                rendezvousPoint = stream.tree.rendezvousPoint
                 stream.tree.forwarding.forEach { entry ->
                     forward(entry.routerId, entry.incoming, *entry.outgoing.toTypedArray())
                 }
@@ -186,65 +251,32 @@ class NetworkStateGenerator(
         }
     }
 
-    private fun multicastBandwidthByInterface(streams: List<GeneratedStream>): Map<InterfaceRef, Bandwidth> {
-        val multicastByInterface = mutableMapOf<InterfaceRef, Bandwidth>()
+    private fun multicastBy(
+        streams: List<GeneratedStream>,
+        refsOf: (MulticastForwardingEntry) -> List<InterfaceRef>,
+    ): Map<InterfaceRef, Bandwidth> {
+        val load = mutableMapOf<InterfaceRef, Bandwidth>()
         streams.forEach { stream ->
-            stream.tree.forwarding.forEach { entry ->
-                entry.outgoingRefs.forEach { ref ->
-                    multicastByInterface.merge(ref, stream.bandwidth, Bandwidth::plus)
-                }
-            }
+            stream.tree.forwarding.forEach { entry -> refsOf(entry).forEach { load.merge(it, stream.bandwidth, Bandwidth::plus) } }
         }
-        return multicastByInterface
+        return load
     }
 
     private fun generateEgressLoads(
-        multicastByInterface: Map<InterfaceRef, Bandwidth>,
+        background: Map<InterfaceRef, Bandwidth>,
         random: Random,
     ): Map<InterfaceRef, GeneratedInterfaceLoad> {
         val egressLoads = linkedMapOf<InterfaceRef, GeneratedInterfaceLoad>()
         topology.routers.forEach { router ->
             router.interfaces.forEach { iface ->
                 val ref = InterfaceRef(router.id, iface.name)
-                val targetUtilization = sampleInterfaceUtilization(random)
-                val target = scale(iface.egressRate, targetUtilization)
-                val background = maxOf(Bandwidth.ZERO, target - (multicastByInterface[ref] ?: Bandwidth.ZERO))
+                val rate = background.getValue(ref)
                 val packetSize = sampleBackgroundPacketSize(iface.mtu, random)
-                val queueTraffic = allocateBackground(background, router.qosOf(iface).queues.map { it.id }, packetSize, random)
-                egressLoads[ref] = GeneratedInterfaceLoad(background, packetSize, queueTraffic)
+                val queueTraffic = allocateBackground(rate, router.qosOf(iface).queues.map { it.id }, packetSize, random)
+                egressLoads[ref] = GeneratedInterfaceLoad(rate, packetSize, queueTraffic)
             }
         }
         return egressLoads
-    }
-
-    private fun generateIngressBackground(
-        streams: List<GeneratedStream>,
-        egressLoads: Map<InterfaceRef, GeneratedInterfaceLoad>,
-        random: Random,
-    ): Map<InterfaceRef, Bandwidth> {
-        val multicastByIngress = mutableMapOf<InterfaceRef, Bandwidth>()
-        streams.forEach { stream ->
-            stream.tree.forwarding.forEach { entry ->
-                multicastByIngress.merge(entry.incomingRef, stream.bandwidth, Bandwidth::plus)
-            }
-        }
-
-        val ingressBackgroundByInterface = linkedMapOf<InterfaceRef, Bandwidth>()
-        topology.routers.forEach { router ->
-            router.interfaces.forEach { iface ->
-                val ref = InterfaceRef(router.id, iface.name)
-                val peer = topology.linkAt(ref)?.otherEnd(ref)
-                val background =
-                    if (peer != null) {
-                        egressLoads.getValue(peer).backgroundTraffic
-                    } else {
-                        val target = scale(iface.speed, sampleInterfaceUtilization(random))
-                        maxOf(Bandwidth.ZERO, target - (multicastByIngress[ref] ?: Bandwidth.ZERO))
-                    }
-                ingressBackgroundByInterface[ref] = background
-            }
-        }
-        return ingressBackgroundByInterface
     }
 
     private fun addInterfaceLoads(
@@ -271,9 +303,9 @@ class NetworkStateGenerator(
     private fun sampleInterfaceUtilization(random: Random): Double =
         sampleGaussian(
             mean = meanInterfaceLoad,
-            standardDeviation = meanInterfaceLoad * NetworkStateGeneratorSettings.INTERFACE_LOAD_VARIATION,
-            minimum = NetworkStateGeneratorSettings.MINIMUM_INTERFACE_LOAD_FRACTION,
-            maximum = NetworkStateGeneratorSettings.MAXIMUM_INTERFACE_LOAD_FRACTION,
+            standardDeviation = meanInterfaceLoad * settings.interfaceLoadDeviation,
+            minimum = 0.0,
+            maximum = 1.0,
             random = random,
         )
 
@@ -283,9 +315,9 @@ class NetworkStateGenerator(
     ): Int =
         sampleGaussian(
             mean,
-            max(NetworkStateGeneratorSettings.MINIMUM_POSITIVE_SAMPLE, mean * NetworkStateGeneratorSettings.COUNT_VARIATION),
-            NetworkStateGeneratorSettings.MINIMUM_POSITIVE_SAMPLE,
-            NetworkStateGeneratorSettings.MAXIMUM_INTEGER_SAMPLE,
+            max(1.0, mean * settings.countDeviation),
+            1.0,
+            Int.MAX_VALUE.toDouble(),
             random,
         ).roundToInt()
 
@@ -298,20 +330,41 @@ class NetworkStateGenerator(
             sampleGaussian(
                 meanBitsPerSecond,
                 meanBitsPerSecond * variation,
-                NetworkStateGeneratorSettings.MINIMUM_POSITIVE_SAMPLE,
-                NetworkStateGeneratorSettings.MAXIMUM_LONG_SAMPLE,
+                1.0,
+                Long.MAX_VALUE.toDouble(),
                 random,
             ).roundToLong(),
         )
 
-    private fun sampleDelay(random: Random): Duration =
-        sampleGaussian(
-            NetworkStateGeneratorSettings.DEFAULT_DELAY_NANOSECONDS,
-            NetworkStateGeneratorSettings.DEFAULT_DELAY_NANOSECONDS * NetworkStateGeneratorSettings.DELAY_VARIATION,
-            NetworkStateGeneratorSettings.MINIMUM_POSITIVE_SAMPLE,
-            NetworkStateGeneratorSettings.MAXIMUM_LONG_SAMPLE,
-            random,
-        ).roundToLong().nanoseconds
+    /**
+     * Burst of a stream of [bandwidth] in [streamClass]: one I-frame for video (capped by
+     * [NetworkStateSettings.maximumStreamBurst]), otherwise a sampled number of packets. At least one packet.
+     */
+    private fun sampleBurst(
+        bandwidth: Bandwidth,
+        streamClass: StreamClass,
+        packetSize: DataSize,
+        random: Random,
+    ): DataSize {
+        val bytes =
+            streamClass.frameRate?.let { fps ->
+                val frame = bandwidth.bitsPerSecond / BITS_PER_BYTE / fps
+                minOf((frame * streamClass.iFrameFactor).roundToLong(), settings.maximumStreamBurst.bytes)
+            } ?: run {
+                val packets =
+                    sampleGaussian(settings.burstPackets, settings.burstPacketsDeviation, 1.0, settings.maximumBurstPackets, random)
+                (packetSize.bytes * packets).roundToLong()
+            }
+        return DataSize(max(packetSize.bytes, bytes))
+    }
+
+    private fun sampleDelay(
+        streamClass: StreamClass,
+        random: Random,
+    ): Duration {
+        val mean = streamClass.maxDelay.inWholeNanoseconds.toDouble()
+        return sampleGaussian(mean, mean * settings.maxDelayDeviation, 1.0, Long.MAX_VALUE.toDouble(), random).roundToLong().nanoseconds
+    }
 
     private fun sampleBackgroundPacketSize(
         mtu: Int,
@@ -319,11 +372,9 @@ class NetworkStateGenerator(
     ): DataSize =
         DataSize(
             sampleGaussian(
-                mean = NetworkStateGeneratorSettings.DEFAULT_BACKGROUND_PACKET_BYTES,
-                standardDeviation =
-                    NetworkStateGeneratorSettings.DEFAULT_BACKGROUND_PACKET_BYTES *
-                        NetworkStateGeneratorSettings.BACKGROUND_PACKET_VARIATION,
-                minimum = NetworkStateGeneratorSettings.MINIMUM_PACKET_SIZE_BYTES,
+                mean = settings.backgroundPacketSize.bytes.toDouble(),
+                standardDeviation = settings.backgroundPacketSize.bytes * settings.backgroundPacketSizeDeviation,
+                minimum = MINIMUM_PACKET_SIZE.bytes.toDouble(),
                 maximum = mtu.toDouble(),
                 random = random,
             ).roundToLong(),
@@ -339,15 +390,15 @@ class NetworkStateGenerator(
         val weights =
             queueIds.map {
                 sampleGaussian(
-                    NetworkStateGeneratorSettings.MEAN_QUEUE_WEIGHT,
-                    NetworkStateGeneratorSettings.QUEUE_WEIGHT_VARIATION,
-                    NetworkStateGeneratorSettings.MINIMUM_QUEUE_WEIGHT,
-                    NetworkStateGeneratorSettings.MAXIMUM_QUEUE_WEIGHT,
+                    1.0,
+                    settings.queueWeightDeviation,
+                    0.0,
+                    Double.MAX_VALUE,
                     random,
                 )
             }
         val weightTotal =
-            weights.sum().takeIf { it > NetworkStateGeneratorSettings.MINIMUM_QUEUE_WEIGHT } ?: queueIds.size.toDouble()
+            weights.sum().takeIf { it > 0.0 } ?: queueIds.size.toDouble()
         var remaining = total.bitsPerSecond
         return queueIds.mapIndexedNotNull { index, queueId ->
             val rateBits =
@@ -356,20 +407,23 @@ class NetworkStateGenerator(
                 } else {
                     (total.bitsPerSecond * (weights[index] / weightTotal))
                         .roundToLong()
-                        .coerceIn(NetworkStateGeneratorSettings.MINIMUM_QUEUE_RATE_BITS_PER_SECOND, remaining)
+                        .coerceIn(0L, remaining)
                 }
             remaining -= rateBits
-            if (rateBits == NetworkStateGeneratorSettings.MINIMUM_QUEUE_RATE_BITS_PER_SECOND) {
+            if (rateBits == 0L) {
                 null
             } else {
                 val defaultBurstBytes =
-                    max(packetSize.bytes, rateBits / NetworkStateGeneratorSettings.BACKGROUND_BURST_DIVISOR)
+                    max(
+                        packetSize.bytes,
+                        (rateBits.toDouble() / BITS_PER_BYTE * settings.backgroundBurstTime.toDouble(DurationUnit.SECONDS)).toLong(),
+                    )
                 val burstBytes =
                     sampleGaussian(
                         mean = defaultBurstBytes.toDouble(),
-                        standardDeviation = defaultBurstBytes * NetworkStateGeneratorSettings.BACKGROUND_BURST_VARIATION,
+                        standardDeviation = defaultBurstBytes * settings.backgroundBurstDeviation,
                         minimum = packetSize.bytes.toDouble(),
-                        maximum = NetworkStateGeneratorSettings.MAXIMUM_LONG_SAMPLE,
+                        maximum = Long.MAX_VALUE.toDouble(),
                         random = random,
                     ).roundToLong()
                 QueueTraffic(queueId, Bandwidth(rateBits), DataSize(burstBytes))
@@ -394,23 +448,24 @@ class NetworkStateGenerator(
         val index: Int,
         val bandwidth: Bandwidth,
         val tree: MulticastTreePlan,
+        val streamClass: StreamClass,
     ) {
-        private val streamNumber: Int get() = index + NetworkStateGeneratorSettings.FIRST_STREAM_NUMBER
+        private val streamNumber: Int get() = numberOf(index)
         val id: String
             get() =
-                NetworkStateGeneratorSettings.GENERATED_STREAM_ID_PREFIX +
-                    streamNumber.toString().padStart(
-                        NetworkStateGeneratorSettings.GENERATED_STREAM_ID_WIDTH,
-                        NetworkStateGeneratorSettings.GENERATED_STREAM_ID_PADDING,
-                    )
-        val groupAddress: String
-            get() =
-                NetworkStateGeneratorSettings.GENERATED_STREAM_GROUP_PREFIX +
-                    streamNumber.toString(NetworkStateGeneratorSettings.GENERATED_ADDRESS_RADIX)
-        val sourceAddress: String
-            get() =
-                NetworkStateGeneratorSettings.GENERATED_STREAM_SOURCE_PREFIX +
-                    streamNumber.toString(NetworkStateGeneratorSettings.GENERATED_ADDRESS_RADIX)
+                "generated-stream-" + streamNumber.toString().padStart(STREAM_ID_WIDTH, '0')
+        val groupAddress: String get() = flowOf(index).group
+        val sourceAddress: String get() = flowOf(index).source!!
+
+        companion object {
+            private fun numberOf(index: Int) = index + 1
+
+            /** Source and group address of the stream with [index]. */
+            fun flowOf(index: Int): FlowKey {
+                val number = numberOf(index).toString(HEX_RADIX)
+                return FlowKey(source = "2001:db8::$number", group = "ff3e::$number")
+            }
+        }
     }
 
     private data class GeneratedInterfaceLoad(
@@ -425,3 +480,7 @@ class NetworkStateGenerator(
         val burst: DataSize,
     )
 }
+
+private const val STREAM_ID_WIDTH = 5
+private const val HEX_RADIX = 16
+private const val BITS_PER_BYTE = 8.0

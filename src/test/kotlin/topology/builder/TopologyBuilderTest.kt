@@ -226,6 +226,17 @@ class TopologyBuilderTest {
                 }
             }
         }
+
+        val unchecked =
+            networkState(topo, validate = false) {
+                stream("unknown-router") {
+                    group = "239.1.1.1"
+                    bandwidth = 1.gbps
+                    forward("absent", "in", "out")
+                }
+            }
+        assertEquals(1, unchecked.streams.size)
+        assertFailsWith<IllegalArgumentException> { unchecked.validateAgainst(topo) }
     }
 
     @Test

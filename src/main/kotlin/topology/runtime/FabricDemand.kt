@@ -14,15 +14,14 @@ import sk.open.topology.units.sum
  * checked separately:
  *
  * - **to fabric** (engine -> fabric): the multicast copies this engine sends for streams that
- *   *enter* the router on its ports. How many copies depends on the replication architecture.
- *   Unicast in this direction is not modelled, because the snapshot does not say where unicast
- *   traffic enters the router.
+ *   *enter* the router on its ports (how many depends on the replication architecture), plus the
+ *   credited unicast entering on its ports towards other engines ([unicastToFabric]).
  * - **from fabric** (fabric -> engine): credited unicast destined to this engine's ports plus
  *   uncredited multicast copies delivered to it.
  *
- * Only *from fabric* has a contention model. Credited unicast never exceeds what its egress port
- * can send, but uncredited multicast arrives on top. When the sum exceeds [uplinkCapacity], the
- * excess is resolved according to [priority]:
+ * Both directions have the same contention model. Credited unicast never exceeds what its ports can
+ * carry, but uncredited multicast comes on top. When the sum exceeds [uplinkCapacity], the excess is
+ * resolved according to [priority] (shown for the from-fabric direction; to the fabric likewise):
  *
  * | [priority]                                | [multicastLossFromFabric]        | [unicastThrottled]       |
  * |-------------------------------------------|----------------------------------|--------------------------|
@@ -47,10 +46,13 @@ import sk.open.topology.units.sum
  * @property uplinkCapacity capacity of the engine's fabric links, per direction
  * ([sk.open.topology.model.Router.fabricUplinkOf]).
  * @property multicastToFabric uncredited multicast the engine sends into the fabric.
+ * @property unicastToFabric credited unicast the engine sends into the fabric: the
+ * [InterfaceLoad.ingressBackgroundToFabric] of its ports, each capped at the port speed; zero where unknown.
  * @property unicastFromFabric credited unicast delivered to the engine. Computed from
- * [InterfaceLoad.backgroundTraffic] of its ports, each capped at the port speed (credits are never
- * issued faster than a port can send). It is assumed to come entirely from *other* engines,
- * which is the worst case for the fabric.
+ * [InterfaceLoad.backgroundFromFabric] of its ports (the part of their background coming from other
+ * engines), each capped at the port speed (credits are never issued faster than a port can send).
+ * Where that is unknown, all of the port's [InterfaceLoad.backgroundTraffic] is assumed to come from
+ * *other* engines, which is the worst case for the fabric.
  * @property multicastFromFabric uncredited multicast copies delivered to the engine.
  * @property priority the router's [sk.open.topology.model.RouterHardware.multicastFabricPriority],
  * used to resolve contention.
@@ -62,30 +64,37 @@ data class EngineFabricDemand(
     val unicastFromFabric: Bandwidth,
     val multicastFromFabric: Bandwidth,
     val priority: MulticastFabricPriority,
+    val unicastToFabric: Bandwidth = Bandwidth.ZERO,
 ) {
+    /** Total traffic the engine sends into the fabric: [multicastToFabric] + [unicastToFabric]. */
+    val toFabric: Bandwidth get() = multicastToFabric + unicastToFabric
+
     /** Total traffic delivered to the engine: [unicastFromFabric] + [multicastFromFabric]. */
     val fromFabric: Bandwidth get() = unicastFromFabric + multicastFromFabric
 
     /**
-     * [multicastToFabric] / [uplinkCapacity]. Above `1.0` the engine cannot send all copies.
+     * [toFabric] / [uplinkCapacity]. Above `1.0` the excess is resolved according to [priority].
      * Infinite if the engine has traffic but no ports, so no fabric capacity.
      */
-    val toFabricUtilization: Double get() = utilization(multicastToFabric, uplinkCapacity)
+    val toFabricUtilization: Double get() = utilization(toFabric, uplinkCapacity)
 
     /** [fromFabric] / [uplinkCapacity]. Above `1.0` the excess is resolved according to [priority]. */
     val fromFabricUtilization: Double get() = utilization(fromFabric, uplinkCapacity)
 
-    /** Multicast copies the engine cannot send into the fabric: [multicastToFabric] above [uplinkCapacity]. */
-    val multicastLossToFabric: Bandwidth get() = positivePart(multicastToFabric - uplinkCapacity)
+    /** Multicast copies the engine cannot send into the fabric, according to [priority]. */
+    val multicastLossToFabric: Bandwidth get() = resolveContention(multicastToFabric, unicastToFabric).first
+
+    /** Unicast the engine holds back in its ingress VOQs because its fabric links are full towards the fabric. */
+    val unicastThrottledToFabric: Bandwidth get() = resolveContention(multicastToFabric, unicastToFabric).second
 
     /** How much of [fromFabric] exceeds [uplinkCapacity]; [Bandwidth.ZERO] when it fits. */
     val fromFabricExcess: Bandwidth get() = positivePart(fromFabric - uplinkCapacity)
 
     /** Multicast dropped on the way out of the fabric to this engine, according to [priority]. */
-    val multicastLossFromFabric: Bandwidth get() = resolveContention().first
+    val multicastLossFromFabric: Bandwidth get() = resolveContention(multicastFromFabric, unicastFromFabric).first
 
     /** Unicast whose credits are slowed down; it waits in the ingress VOQs rather than being dropped. */
-    val unicastThrottled: Bandwidth get() = resolveContention().second
+    val unicastThrottled: Bandwidth get() = resolveContention(multicastFromFabric, unicastFromFabric).second
 
     /** All multicast lost on this engine's fabric links: [multicastLossToFabric] + [multicastLossFromFabric]. */
     val multicastLoss: Bandwidth get() = multicastLossToFabric + multicastLossFromFabric
@@ -93,25 +102,29 @@ data class EngineFabricDemand(
     /** `true` if either direction exceeds [uplinkCapacity]. */
     val isCongested: Boolean get() = toFabricUtilization > 1.0 || fromFabricUtilization > 1.0
 
-    /** Splits [fromFabricExcess] into (multicast loss, unicast throttled). */
-    private fun resolveContention(): Pair<Bandwidth, Bandwidth> {
-        val excess = fromFabricExcess
+    /** Splits the excess of [multicast] + [unicast] over [uplinkCapacity] into (multicast loss, unicast throttled). */
+    private fun resolveContention(
+        multicast: Bandwidth,
+        unicast: Bandwidth,
+    ): Pair<Bandwidth, Bandwidth> {
+        val total = multicast + unicast
+        val excess = positivePart(total - uplinkCapacity)
         if (excess == Bandwidth.ZERO) return Bandwidth.ZERO to Bandwidth.ZERO
         val multicastLoss =
             when (priority) {
                 MulticastFabricPriority.BELOW_UNICAST -> {
-                    minOf(excess, multicastFromFabric)
+                    minOf(excess, multicast)
                 }
 
                 MulticastFabricPriority.SAME_AS_UNICAST -> {
-                    excess * (multicastFromFabric / fromFabric)
+                    excess * (multicast / total)
                 }
 
                 MulticastFabricPriority.ABOVE_UNICAST -> {
-                    positivePart(multicastFromFabric - uplinkCapacity)
+                    positivePart(multicast - uplinkCapacity)
                 }
             }
-        return multicastLoss to minOf(excess - multicastLoss, unicastFromFabric)
+        return multicastLoss to minOf(excess - multicastLoss, unicast)
     }
 }
 
@@ -175,8 +188,8 @@ data class FabricDemand(
     /** Multicast lost on all engines' fabric links and in the core. */
     val multicastLoss: Bandwidth get() = engines.map { it.multicastLoss }.sum() + coreMulticastLoss
 
-    /** Unicast held back in ingress VOQs on all engines. */
-    val unicastThrottled: Bandwidth get() = engines.map { it.unicastThrottled }.sum()
+    /** Unicast held back in ingress VOQs on all engines, in both directions. */
+    val unicastThrottled: Bandwidth get() = engines.map { it.unicastThrottled + it.unicastThrottledToFabric }.sum()
 
     /** `true` if the core or any engine's fabric links are overloaded. */
     val isCongested: Boolean get() = coreUtilization > 1.0 || engines.any { it.isCongested }

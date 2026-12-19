@@ -1,9 +1,7 @@
 package sk.open.topology.generator.topology
 
 import sk.open.topology.model.CongestionManagement
-import sk.open.topology.model.DedicatedBuffer
 import sk.open.topology.model.Defaults
-import sk.open.topology.model.HybridBuffer
 import sk.open.topology.model.MulticastFabricPriority
 import sk.open.topology.model.MulticastQueueing
 import sk.open.topology.model.MulticastReplication
@@ -13,21 +11,23 @@ import sk.open.topology.model.QueueConfig
 import sk.open.topology.model.ReplicationArchitecture
 import sk.open.topology.model.SchedulerAlgorithm
 import sk.open.topology.model.SharedBuffer
-import sk.open.topology.model.SwitchingMode
 import sk.open.topology.model.VoqBuffer
 import sk.open.topology.units.Bandwidth
 import sk.open.topology.units.DataSize
 import sk.open.topology.units.PacketRate
 import sk.open.topology.units.bytes
+import sk.open.topology.units.kilobytes
+import sk.open.topology.units.megabytes
 import java.util.Random
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.nanoseconds
+import kotlin.time.Duration.Companion.microseconds
 
 /** Samples varied router settings around model defaults while respecting generated port demand. */
 internal class RouterSettingsSampler(
     private val random: Random,
+    private val settings: GalaxyRouterSettings = GalaxyRouterSettings(),
 ) {
     /** Samples settings for [role] using the physical [portSpeeds] assigned to its interfaces. */
     fun sample(
@@ -38,7 +38,7 @@ internal class RouterSettingsSampler(
             if (portSpeeds.isEmpty()) {
                 listOf(emptyList<Bandwidth>())
             } else {
-                portSpeeds.chunked(GalaxyGeneratorSettings.MAXIMUM_PORTS_PER_SLOT)
+                portSpeeds.chunked(MAXIMUM_PORTS_PER_SLOT)
             }
         val qos = sampleQosPolicy(role)
         val totalBandwidth =
@@ -54,14 +54,19 @@ internal class RouterSettingsSampler(
                 },
             )
         val hasFabric = enginePortSpeeds.size > 1
-        val buffers =
-            enginePortSpeeds.map { speeds ->
-                sampleBuffer(speeds.size, speeds.size * qos.queues.size)
+        val voqProbability =
+            if (role == RouterTierRole.CORE ||
+                role == RouterTierRole.BRIDGE
+            ) {
+                settings.coreVoqBufferProbability
+            } else {
+                settings.voqBufferProbability
             }
+        val buffers = enginePortSpeeds.map { speeds -> sampleBuffer(speeds.size, voqProbability) }
 
         return RouterSettings(
             model =
-                if (role != RouterTierRole.CORE && random.nextDouble() < GalaxyGeneratorSettings.ROUTER_OVERRIDE_PROBABILITY) {
+                if (role != RouterTierRole.CORE && random.nextDouble() < settings.roleHardwareModelProbability) {
                     role.hardwareModel
                 } else {
                     Defaults.HARDWARE_MODEL
@@ -75,14 +80,10 @@ internal class RouterSettingsSampler(
                     Defaults.MULTICAST_FABRIC_PRIORITY
                 },
             forwardingRate = samplePacketRate(Defaults.FORWARDING_RATE, minimumPacketRate),
-            baselineLatency = sampleLatency(Defaults.BASELINE_LATENCY, GalaxyGeneratorSettings.BASELINE_LATENCY_VARIATION_NANOSECONDS),
-            switchingMode = sampleEnum(SwitchingMode.entries, Defaults.SWITCHING_MODE),
+            baselineLatency = sampleLatency(Defaults.BASELINE_LATENCY, settings.baselineLatencyStep),
             fabricLatency =
                 if (hasFabric) {
-                    sampleLatency(
-                        GalaxyGeneratorSettings.MULTI_ENGINE_FABRIC_LATENCY_NANOSECONDS.nanoseconds,
-                        GalaxyGeneratorSettings.FABRIC_LATENCY_VARIATION_NANOSECONDS,
-                    )
+                    sampleLatency(MULTI_ENGINE_FABRIC_LATENCY, settings.fabricLatencyStep)
                 } else {
                     Defaults.FABRIC_LATENCY
                 },
@@ -96,118 +97,88 @@ internal class RouterSettingsSampler(
                         } else {
                             Defaults.REPLICATION_ARCHITECTURE
                         },
-                    hardwareAccelerated = Defaults.HARDWARE_REPLICATION,
-                ),
+                    maxRoutes = sampleStateLimit(settings.multicastRouteLimit, role),
+                    maxOutgoingInterfaces = sampleStateLimit(settings.multicastOutgoingInterfaceLimit, role),
+                ).let { if (replicatesInSoftware(role)) inSoftware(it) else it },
             buffers = buffers,
             qos = qos,
+            rendezvousPointCandidate = random.nextDouble() < rendezvousPointProbability(role),
         )
+    }
+
+    private fun rendezvousPointProbability(role: RouterTierRole): Double =
+        when (role) {
+            RouterTierRole.CORE -> settings.coreRendezvousPointProbability
+            RouterTierRole.TRANSPORT, RouterTierRole.BRIDGE -> settings.rendezvousPointProbability
+            RouterTierRole.ACCESS, RouterTierRole.ISLAND -> 0.0
+        }
+
+    /** Draws whether an access or island router replicates in software; no draw if that can never happen. */
+    private fun replicatesInSoftware(role: RouterTierRole): Boolean =
+        settings.softwareReplicationProbability > 0.0 &&
+            (role == RouterTierRole.ACCESS || role == RouterTierRole.ISLAND) &&
+            random.nextDouble() < settings.softwareReplicationProbability
+
+    /** [hardware] moved to the CPU: its latency, and the CPU's ceilings where they are lower. */
+    private fun inSoftware(hardware: MulticastReplication) =
+        hardware.copy(
+            softwareLatency = settings.softwareReplicationLatency,
+            throughput = minOf(hardware.throughput, settings.softwareReplicationThroughput),
+            rate = minOf(hardware.rate, settings.softwareReplicationRate),
+        )
+
+    private fun sampleStateLimit(
+        typical: Int,
+        role: RouterTierRole,
+    ): Int {
+        val share = if (role == RouterTierRole.ACCESS || role == RouterTierRole.ISLAND) settings.accessMulticastStateShare else 1.0
+        return (typical * share * scaleFactor(settings.capacityStep)).roundToInt().coerceAtLeast(1)
     }
 
     private fun sampleBandwidth(
         default: Bandwidth,
         minimum: Bandwidth,
-    ): Bandwidth = maxOf(sampleScaled(default, GalaxyGeneratorSettings.BANDWIDTH_VARIATION_STEP), minimum)
+    ): Bandwidth = maxOf(sampleScaled(default, settings.capacityStep), minimum)
 
     private fun samplePacketRate(
         default: PacketRate,
         minimum: PacketRate,
-    ): PacketRate = maxOf(sampleScaled(default, GalaxyGeneratorSettings.PACKET_RATE_VARIATION_STEP), minimum)
+    ): PacketRate = maxOf(sampleScaled(default, settings.capacityStep), minimum)
 
-    private fun minimumFramePacketRate(speed: Bandwidth): Long =
-        speed.wireRatePacketRate(GalaxyGeneratorSettings.MINIMUM_ETHERNET_FRAME_SIZE_BYTES.bytes).packetsPerSecond
+    private fun minimumFramePacketRate(speed: Bandwidth): Long = speed.wireRatePacketRate(MINIMUM_FRAME_SIZE).packetsPerSecond
 
     private fun sampleFabricSpeedup(): Double =
         Defaults.FABRIC_SPEEDUP +
-            sampleOffset(minimum = 0, maximum = GalaxyGeneratorSettings.MAXIMUM_SETTING_OFFSET) *
-            GalaxyGeneratorSettings.FABRIC_SPEEDUP_VARIATION_STEP
+            nonNegativeOffset() * settings.parameterStep
 
     private fun sampleLatency(
         default: Duration,
-        stepNanoseconds: Double,
-    ): Duration {
-        val offset = sampleOffset()
-        val sampled = default.inWholeNanoseconds + (offset * stepNanoseconds).roundToLong()
-        return sampled.coerceAtLeast(0L).nanoseconds
-    }
+        step: Duration,
+    ): Duration = (default + step * sampleOffset()).coerceAtLeast(Duration.ZERO)
 
+    /** A deep VOQ buffer with [voqProbability], otherwise an on-chip shared buffer for [portCount] ports. */
     private fun sampleBuffer(
         portCount: Int,
-        queueCount: Int,
-    ): PacketBuffer =
-        when (sampleBufferProfile()) {
-            BufferProfile.HYBRID -> sampleHybridBuffer(portCount, queueCount)
-            BufferProfile.SHARED -> sampleSharedBuffer()
-            BufferProfile.DEDICATED -> sampleDedicatedBuffer()
-            BufferProfile.VOQ -> sampleVoqBuffer()
-        }
+        voqProbability: Double,
+    ): PacketBuffer = if (random.nextDouble() < voqProbability) sampleVoqBuffer() else sampleSharedBuffer(portCount)
 
-    private fun sampleBufferProfile(): BufferProfile {
-        val profile =
-            sampleOffset(
-                minimum = GalaxyGeneratorSettings.MINIMUM_BUFFER_PROFILE,
-                maximum = GalaxyGeneratorSettings.MAXIMUM_BUFFER_PROFILE,
-                standardDeviation = GalaxyGeneratorSettings.BUFFER_PROFILE_STANDARD_DEVIATION,
-            )
-        return BufferProfile.entries[profile]
+    /** Shared buffer whose capacity is at least twice its reservations, so the shared pool never vanishes. */
+    private fun sampleSharedBuffer(portCount: Int): SharedBuffer {
+        val perPort = sampleScaled(Defaults.PER_PORT_GUARANTEED_BUFFER, settings.parameterStep)
+        val multicastReserved = MULTICAST_RESERVATION_STEP * nonNegativeOffset()
+        val reserved = perPort * portCount + multicastReserved
+        val capacity = maxOf(sampleScaled(Defaults.SHARED_BUFFER_CAPACITY, settings.capacityStep), reserved * 2)
+        return SharedBuffer(capacity = capacity, perPortGuaranteed = perPort, alpha = sampleAlpha(), multicastReserved = multicastReserved)
     }
-
-    private fun sampleHybridBuffer(
-        portCount: Int,
-        queueCount: Int,
-    ): HybridBuffer {
-        val perPort = sampleScaled(Defaults.HYBRID_PER_PORT_GUARANTEED, GalaxyGeneratorSettings.BUFFER_GUARANTEE_VARIATION_STEP)
-        val perQueue = DataSize(nonNegativeOffset() * GalaxyGeneratorSettings.HYBRID_QUEUE_GUARANTEE_STEP_BYTES)
-        val headroom = DataSize(nonNegativeOffset() * GalaxyGeneratorSettings.HYBRID_HEADROOM_STEP_BYTES)
-        val multicastReserved = DataSize(nonNegativeOffset() * GalaxyGeneratorSettings.HYBRID_MULTICAST_RESERVATION_STEP_BYTES)
-        val reserved =
-            Math.addExact(
-                Math.addExact(
-                    Math.multiplyExact(perPort.bytes, portCount.toLong()),
-                    Math.multiplyExact(perQueue.bytes, queueCount.toLong()),
-                ),
-                Math.addExact(headroom.bytes, multicastReserved.bytes),
-            )
-        val capacityForSharedPool =
-            Math.multiplyExact(reserved, GalaxyGeneratorSettings.HYBRID_BUFFER_CAPACITY_PER_GUARANTEE_MULTIPLIER)
-        val capacity =
-            maxOf(
-                sampleScaled(Defaults.SHARED_BUFFER_CAPACITY, GalaxyGeneratorSettings.BUFFER_CAPACITY_VARIATION_STEP).bytes,
-                capacityForSharedPool,
-                GalaxyGeneratorSettings.MINIMUM_BUFFER_CAPACITY_BYTES,
-            )
-
-        return HybridBuffer(
-            capacity = DataSize(capacity),
-            perPortGuaranteed = perPort,
-            perQueueGuaranteed = perQueue,
-            headroom = headroom,
-            alpha = sampleAlpha(),
-            multicastReserved = multicastReserved,
-        )
-    }
-
-    private fun sampleSharedBuffer(): SharedBuffer {
-        val capacity = sampleScaled(Defaults.SHARED_BUFFER_CAPACITY, GalaxyGeneratorSettings.BUFFER_CAPACITY_VARIATION_STEP)
-        val multicastReserved =
-            DataSize(nonNegativeOffset() * GalaxyGeneratorSettings.SHARED_MULTICAST_RESERVATION_STEP_BYTES)
-        return SharedBuffer(capacity = capacity, alpha = sampleAlpha(), multicastReserved = multicastReserved)
-    }
-
-    private fun sampleDedicatedBuffer(): DedicatedBuffer =
-        DedicatedBuffer(
-            perPort = sampleScaled(Defaults.DEDICATED_BUFFER_PER_PORT, GalaxyGeneratorSettings.DEDICATED_BUFFER_VARIATION_STEP),
-        )
 
     private fun sampleVoqBuffer(): VoqBuffer =
         VoqBuffer(
-            ingressCapacity = sampleScaled(Defaults.VOQ_INGRESS_CAPACITY, GalaxyGeneratorSettings.BUFFER_CAPACITY_VARIATION_STEP),
-            egressCapacity = sampleScaled(Defaults.VOQ_EGRESS_CAPACITY, GalaxyGeneratorSettings.BUFFER_CAPACITY_VARIATION_STEP),
+            ingressCapacity = sampleScaled(Defaults.VOQ_INGRESS_CAPACITY, settings.capacityStep),
+            egressCapacity = sampleScaled(Defaults.VOQ_EGRESS_CAPACITY, settings.capacityStep),
             multicastQueueing = sampleEnum(MulticastQueueing.entries, Defaults.VOQ_MULTICAST_QUEUEING),
         )
 
-    private fun sampleAlpha(): Double =
-        Defaults.BUFFER_ALPHA +
-            sampleOffset() * GalaxyGeneratorSettings.BUFFER_ALPHA_VARIATION_STEP
+    private fun sampleAlpha(): Double = Defaults.BUFFER_ALPHA * scaleFactor(settings.parameterStep)
 
     private fun sampleQosPolicy(role: RouterTierRole): QosPolicy {
         val defaults = QosPolicy.DEFAULT
@@ -217,20 +188,18 @@ internal class RouterSettingsSampler(
                     queue.maxDepth ?: if (queue.id == defaults.defaultQueueId) sampleQueueDepth() else null
                 queue.copy(
                     weight =
-                        (queue.weight * (1.0 + sampleOffset() * GalaxyGeneratorSettings.QOS_WEIGHT_VARIATION_STEP))
+                        (queue.weight * scaleFactor(settings.parameterStep))
                             .roundToInt()
                             .coerceAtLeast(1),
                     maxDepth = sampledDepth,
                     congestion = sampleEnum(CongestionManagement.entries, queue.congestion),
                     shapingFraction =
                         queue.shapingFraction?.let { fraction ->
-                            (fraction * (1.0 + sampleOffset() * GalaxyGeneratorSettings.SHAPING_FRACTION_VARIATION_STEP))
-                                .coerceAtLeast(GalaxyGeneratorSettings.MINIMUM_SHAPING_FRACTION)
-                                .coerceAtMost(1.0)
+                            (fraction * scaleFactor(settings.parameterStep)).coerceIn(MINIMUM_SHAPING_FRACTION, 1.0)
                         },
                 )
             }
-        val useRoleProfile = random.nextDouble() < GalaxyGeneratorSettings.ROLE_QOS_VARIATION_PROBABILITY
+        val useRoleProfile = random.nextDouble() < settings.roleQosProbability
         val queues = if (useRoleProfile) applyRoleProfile(role, sampledQueues) else sampledQueues
         return QosPolicy(
             name = if (useRoleProfile) "${role.label}-${defaults.name}" else defaults.name,
@@ -248,15 +217,15 @@ internal class RouterSettingsSampler(
             when (role) {
                 RouterTierRole.ACCESS -> {
                     when (queue.id) {
-                        GalaxyGeneratorSettings.ACCESS_BUSINESS_QUEUE_ID -> {
-                            queue.copy(dscp = queue.dscp + GalaxyGeneratorSettings.ACCESS_BUSINESS_DSCP)
+                        BUSINESS_QUEUE_ID -> {
+                            queue.copy(dscp = queue.dscp + ACCESS_BUSINESS_DSCP)
                         }
 
-                        GalaxyGeneratorSettings.ACCESS_VIDEO_QUEUE_ID -> {
+                        VIDEO_QUEUE_ID -> {
                             queue.copy(
-                                dscp = queue.dscp + GalaxyGeneratorSettings.ACCESS_VIDEO_DSCP,
+                                dscp = queue.dscp + ACCESS_VIDEO_DSCP,
                                 strictPriority = true,
-                                shapingFraction = GalaxyGeneratorSettings.ROLE_PRIORITY_QUEUE_SHAPING_FRACTION,
+                                shapingFraction = ROLE_PRIORITY_QUEUE_SHAPING_FRACTION,
                             )
                         }
 
@@ -268,15 +237,15 @@ internal class RouterSettingsSampler(
 
                 RouterTierRole.TRANSPORT -> {
                     when (queue.id) {
-                        GalaxyGeneratorSettings.ACCESS_BUSINESS_QUEUE_ID -> {
-                            queue.copy(dscp = queue.dscp + GalaxyGeneratorSettings.TRANSPORT_BUSINESS_DSCP)
+                        BUSINESS_QUEUE_ID -> {
+                            queue.copy(dscp = queue.dscp + TRANSPORT_BUSINESS_DSCP)
                         }
 
-                        GalaxyGeneratorSettings.ACCESS_VIDEO_QUEUE_ID -> {
+                        VIDEO_QUEUE_ID -> {
                             queue.copy(
-                                dscp = queue.dscp + GalaxyGeneratorSettings.TRANSPORT_VIDEO_DSCP,
+                                dscp = queue.dscp + TRANSPORT_VIDEO_DSCP,
                                 strictPriority = true,
-                                shapingFraction = GalaxyGeneratorSettings.ROLE_PRIORITY_QUEUE_SHAPING_FRACTION,
+                                shapingFraction = ROLE_PRIORITY_QUEUE_SHAPING_FRACTION,
                             )
                         }
 
@@ -288,12 +257,12 @@ internal class RouterSettingsSampler(
 
                 RouterTierRole.CORE, RouterTierRole.BRIDGE, RouterTierRole.ISLAND -> {
                     when (queue.id) {
-                        GalaxyGeneratorSettings.ACCESS_BUSINESS_QUEUE_ID -> {
-                            queue.copy(dscp = queue.dscp + GalaxyGeneratorSettings.CORE_BUSINESS_DSCP)
+                        BUSINESS_QUEUE_ID -> {
+                            queue.copy(dscp = queue.dscp + CORE_BUSINESS_DSCP)
                         }
 
-                        GalaxyGeneratorSettings.CONTROL_QUEUE_ID -> {
-                            queue.copy(dscp = queue.dscp + GalaxyGeneratorSettings.CORE_CONTROL_DSCP)
+                        CONTROL_QUEUE_ID -> {
+                            queue.copy(dscp = queue.dscp + CORE_CONTROL_DSCP)
                         }
 
                         else -> {
@@ -304,14 +273,8 @@ internal class RouterSettingsSampler(
             }
         }
 
-    private fun sampleQueueDepth(): DataSize? {
-        val offset = nonNegativeOffset(GalaxyGeneratorSettings.MAXIMUM_QOS_QUEUE_DEPTH_OFFSET)
-        return if (offset == 0) {
-            null
-        } else {
-            DataSize(offset * GalaxyGeneratorSettings.QOS_QUEUE_DEPTH_STEP_BYTES)
-        }
-    }
+    /** No limit (most common), or a limit of 2 or 4 MB. */
+    private fun sampleQueueDepth(): DataSize? = nonNegativeOffset().takeIf { it > 0 }?.let { QUEUE_DEPTH_STEP * it }
 
     private fun <T> sampleEnum(
         values: List<T>,
@@ -320,20 +283,17 @@ internal class RouterSettingsSampler(
         val defaultIndex = values.indexOf(default)
         check(defaultIndex >= 0) { "Default setting $default is not among its alternatives" }
         val offset =
-            (random.nextGaussian() * GalaxyGeneratorSettings.ENUM_SETTING_STANDARD_DEVIATION)
+            (random.nextGaussian() * settings.enumStandardDeviation)
                 .roundToInt()
                 .coerceIn(-defaultIndex, values.lastIndex - defaultIndex)
         return values[defaultIndex + offset]
     }
 
-    private fun nonNegativeOffset(maximum: Int = GalaxyGeneratorSettings.MAXIMUM_SETTING_OFFSET): Int =
-        sampleOffset(minimum = 0, maximum = maximum)
+    private fun nonNegativeOffset(): Int = sampleOffset(minimum = 0)
 
-    private fun sampleOffset(
-        minimum: Int = GalaxyGeneratorSettings.MINIMUM_SETTING_OFFSET,
-        maximum: Int = GalaxyGeneratorSettings.MAXIMUM_SETTING_OFFSET,
-        standardDeviation: Double = GalaxyGeneratorSettings.SETTING_OFFSET_STANDARD_DEVIATION,
-    ): Int = (random.nextGaussian() * standardDeviation).roundToInt().coerceIn(minimum, maximum)
+    /** Gaussian whole-step offset, clamped to [minimum]..[MAXIMUM_OFFSET]. */
+    private fun sampleOffset(minimum: Int = -MAXIMUM_OFFSET): Int =
+        (random.nextGaussian() * settings.offsetStandardDeviation).roundToInt().coerceIn(minimum, MAXIMUM_OFFSET)
 
     private fun sampleScaled(
         default: Bandwidth,
@@ -348,17 +308,9 @@ internal class RouterSettingsSampler(
     private fun sampleScaled(
         default: DataSize,
         step: Double,
-    ): DataSize =
-        DataSize((default.bytes * scaleFactor(step)).roundToLong().coerceAtLeast(GalaxyGeneratorSettings.MINIMUM_BUFFER_CAPACITY_BYTES))
+    ): DataSize = DataSize((default.bytes * scaleFactor(step)).roundToLong().coerceAtLeast(1L))
 
     private fun scaleFactor(step: Double): Double = 1.0 + sampleOffset() * step
-
-    private enum class BufferProfile {
-        HYBRID,
-        SHARED,
-        DEDICATED,
-        VOQ,
-    }
 }
 
 /** Router-wide and per-engine settings sampled together so capacities match the emitted topology. */
@@ -369,9 +321,30 @@ internal data class RouterSettings(
     val multicastFabricPriority: MulticastFabricPriority,
     val forwardingRate: PacketRate,
     val baselineLatency: Duration,
-    val switchingMode: SwitchingMode,
     val fabricLatency: Duration,
     val replication: MulticastReplication,
     val buffers: List<PacketBuffer>,
     val qos: QosPolicy,
+    val rendezvousPointCandidate: Boolean,
 )
+
+/** Smallest Ethernet frame; ports must be forwardable at line rate with it. */
+internal val MINIMUM_FRAME_SIZE = 64.bytes
+
+/** Queue of the default QoS policy that carries video; strict priority in the access and transport role profiles. */
+internal const val VIDEO_QUEUE_ID = 2
+
+private const val MAXIMUM_OFFSET = 2
+private val MULTI_ENGINE_FABRIC_LATENCY = 2.microseconds
+private val MULTICAST_RESERVATION_STEP = 256.kilobytes
+private val QUEUE_DEPTH_STEP = 2.megabytes
+private const val MINIMUM_SHAPING_FRACTION = 0.01
+private const val BUSINESS_QUEUE_ID = 1
+private const val CONTROL_QUEUE_ID = 3
+private const val ACCESS_BUSINESS_DSCP = 8
+private const val ACCESS_VIDEO_DSCP = 42
+private const val TRANSPORT_BUSINESS_DSCP = 16
+private const val TRANSPORT_VIDEO_DSCP = 44
+private const val CORE_BUSINESS_DSCP = 24
+private const val CORE_CONTROL_DSCP = 44
+private const val ROLE_PRIORITY_QUEUE_SHAPING_FRACTION = 0.15

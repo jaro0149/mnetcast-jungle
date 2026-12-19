@@ -10,28 +10,30 @@ import sk.open.topology.model.RouterId
 import sk.open.topology.model.Topology
 import sk.open.topology.units.Bandwidth
 import sk.open.topology.units.DataSize
+import sk.open.topology.units.PacketRate
 import sk.open.topology.units.bytes
 import sk.open.topology.units.sum
+import kotlin.math.sqrt
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.nanoseconds
 
 /*
- * End-to-end delay of a multicast stream along its distribution tree, and checks of how the
- * QoS policy of every hop treats it.
+ * Delay, loss and QoS checks of a multicast stream along its distribution tree.
  *
  * The delay of one hop (router + the link behind its egress port) is
  *
  *   Router.transitDelay           forwarding latency, fabric latency, egress serialization
- * + Router.queueingDelayBound     egress queue, for the stream and everything sharing its queue
+ * + queueing                      egress queue, for the stream and everything sharing its queue
  * + Link.delay                    propagation + transmission equipment
  *
  * and a receiver's delay is the sum over the hops from the router where the stream enters to the
  * port towards the receiver. The fixed part (transit + link) is the delay of a packet that never
- * waits; the queueing part is the worst-case variation on top of it.
+ * waits; queueing is given as an expected value and as bounds on top of it.
  */
 
 /** How serious a [QosFinding] is. */
 enum class Severity {
-    /** The stream is delivered, but not as the policy intends, or part of its delay is not modelled. */
+    /** The stream is delivered, but not as the policy intends, or part of its behaviour is not modelled. */
     WARNING,
 
     /** Packets of the stream are dropped, or its delay is unbounded or over its budget. */
@@ -39,34 +41,121 @@ enum class Severity {
 }
 
 /**
- * One problem found by [endToEndDelay].
- *
- * @property severity how serious it is.
- * @property at the interface where it happens: usually an ingress or egress port of a hop.
- * @property message human-readable description.
+ * What a [QosFinding] is about, and what its [QosFinding.magnitude] means. Loss rates are fractions of the
+ * stream's packets lost at the finding's place, in `0..1`; they are the same values as in [HopDelay.losses].
  */
-data class QosFinding(
-    val severity: Severity,
-    val at: InterfaceRef,
-    val message: String,
-) {
-    override fun toString() = "$severity at $at: $message"
+enum class FindingCode {
+    /** The DSCP is not classified by the egress policy; the default queue is used. Magnitude 0. */
+    UNCLASSIFIED_DSCP,
+
+    /** The queue uses WRED (early drops) or ECN (ignored by UDP); early drops are not quantified. Magnitude 0. */
+    EARLY_DROP,
+
+    /** Packets are larger than the egress MTU and dropped. Magnitude: loss rate 1. */
+    MTU_EXCEEDED,
+
+    /** The egress port is offered more than its rate. Who loses is decided per queue ([QUEUE_OVERLOAD]). Magnitude: utilization − 1. */
+    EGRESS_OVERLOAD,
+
+    /** The ingress port receives more than its speed; the excess is dropped from all traffic alike. Magnitude: loss rate. */
+    INGRESS_OVERLOAD,
+
+    /** The queue's traffic exceeds the rate it actually gets ([HopDelay.serviceRate]). Magnitude: loss rate. */
+    QUEUE_OVERLOAD,
+
+    /**
+     * The queue's traffic exceeds its guaranteed rate ([HopDelay.guaranteedServiceRate]), or the queue can be
+     * starved: it is served only thanks to capacity other queues leave idle. Magnitude: the share of its traffic
+     * above the guarantee, `(rate − guaranteed) / rate`.
+     */
+    GUARANTEE_EXCEEDED,
+
+    /** The queue's combined burst exceeds its effective depth. Magnitude: loss rate (see [HopDelay.losses]). */
+    BUFFER_OVERFLOW,
+
+    /** The router's fabric drops multicast on the hop's way between engines. Magnitude: loss rate. */
+    FABRIC_LOSS,
+
+    /** The router's replication rate or throughput is exceeded. Magnitude: loss rate. */
+    REPLICATION_OVERLOAD,
+
+    /** The router's multicast state tables are full and the stream was not installed. Magnitude: loss rate 1. */
+    STATE_TABLE_FULL,
+
+    /** The router's forwarding rate is exceeded. Magnitude: loss rate. */
+    FORWARDING_OVERLOAD,
+
+    /** The stream's forwarding entries form a loop with no entry point. Magnitude: loss rate 1. */
+    NO_ENTRY_POINT,
+
+    /** Copies return to a router already on their path. Magnitude: loss rate 1 for the branch. */
+    FORWARDING_LOOP,
+
+    /** Copies go to a router without forwarding state for the stream. Magnitude: loss rate 1 for the branch. */
+    NO_FORWARDING_STATE,
+
+    /** Copies arrive on another interface than the next router accepts the stream on. Magnitude: loss rate 1 for the branch. */
+    RPF_FAILURE,
+
+    /** A receiver of the [MulticastStream.intent] is not reached by the tree. Magnitude: loss rate 1. */
+    RECEIVER_UNREACHED,
+
+    /** A receiver's delay bound exceeds [MulticastStream.maxDelay]. Magnitude: `bound / budget − 1` (infinite if unbounded). */
+    BUDGET_EXCEEDED,
 }
 
 /**
- * Delay of one hop of a stream: through router [routerId] from [ingress] to [egress], then over the
+ * One problem found by [endToEndDelay].
+ *
+ * @property code what the problem is; also defines the meaning of [magnitude].
+ * @property severity how serious it is.
+ * @property at the interface where it happens: usually an ingress or egress port of a hop.
+ * @property magnitude size of the problem, see [FindingCode].
+ * @property affectedReceivers receiver ports reached through the place of the problem (for receivers that
+ * are not reached at all, see [FindingCode.RECEIVER_UNREACHED]).
+ * @property message human-readable description.
+ */
+data class QosFinding(
+    val code: FindingCode,
+    val severity: Severity,
+    val at: InterfaceRef,
+    val magnitude: Double,
+    val affectedReceivers: Set<InterfaceRef>,
+    val message: String,
+) {
+    override fun toString() = "$severity $code at $at: $message"
+}
+
+/**
+ * Delay and loss of one hop of a stream: through router [routerId] from [ingress] to [egress], then over the
  * link behind [egress] (if any).
  *
  * @property routerId router of the hop.
  * @property ingress interface the stream arrives on.
  * @property egress interface the copy leaves on.
  * @property queue egress queue the stream is classified into on [egress].
- * @property arrivingBurst burst of the stream when it reaches this hop: its
- * [MulticastStream.burst] plus what queueing on earlier hops added.
- * @property transitDelay [Router.transitDelay] from [ingress] to [egress].
- * @property queueingDelay [Router.queueingDelayBound] of [queue] for all its traffic;
- * [Duration.INFINITE] if unbounded.
+ * @property arrivingBurst burst of the stream when it reaches this hop: its [MulticastStream.burst] plus what
+ * queueing on earlier hops added.
+ * @property transitDelay [Router.multicastTransitDelay] from [ingress] to [egress]: including the CPU-path latency
+ * of a router that replicates in software.
+ * @property queueingDelay [Router.queueingDelayBound] of [queue] at its [serviceRate]: the bound while the other
+ * queues stay at their current demand; [Duration.INFINITE] if the queue is overloaded.
  * @property link link behind [egress]; `null` if [egress] is an edge port towards receivers.
+ * @property guaranteedQueueingDelay the same bound at [guaranteedServiceRate]: holds whatever the other queues
+ * do; [Duration.INFINITE] if the traffic exceeds the guarantee.
+ * @property expectedQueueingDelay typical wait in [queue]: an M/D/1 wait at [serviceRate], half the stream's own
+ * arriving burst, and the expected wait for a frame of another queue being sent; at most the time to drain a
+ * full queue and at most [queueingDelay]. [Duration.INFINITE] only if the queue gets no service at all.
+ * @property queueingDelayDeviation estimated standard deviation of the wait: about the M/D/1 wait itself, the
+ * spread of a uniform position in the own burst, and of the occasional wait behind another queue's frame. A
+ * queue that stays full has a long but steady wait. At most [queueingDelay].
+ * @property serviceRate rate [queue] actually gets ([Router.workConservingServiceRate]).
+ * @property guaranteedServiceRate rate [queue] is guaranteed ([Router.minimumServiceRate]).
+ * @property losses loss rate of the stream at this hop by cause, in `0..1`; causes of the router (ingress,
+ * replication, forwarding, state tables) are included in every hop of the router.
+ * @property replicationSkew most the copy for [egress] waits for the router's other copies of the packet when they
+ * are made one after another ([Router.replicationSkew]); zero where copies are made in parallel. Counted in full
+ * in the bounds and by half in the expected delay.
  */
 data class HopDelay(
     val routerId: RouterId,
@@ -77,6 +166,13 @@ data class HopDelay(
     val transitDelay: Duration,
     val queueingDelay: Duration,
     val link: Link?,
+    val guaranteedQueueingDelay: Duration,
+    val expectedQueueingDelay: Duration,
+    val queueingDelayDeviation: Duration,
+    val serviceRate: Bandwidth,
+    val guaranteedServiceRate: Bandwidth,
+    val losses: Map<FindingCode, Double>,
+    val replicationSkew: Duration = Duration.ZERO,
 ) {
     /** [egress] as a global reference. */
     val egressRef: InterfaceRef get() = InterfaceRef(routerId, egress)
@@ -87,8 +183,11 @@ data class HopDelay(
     /** Delay of a packet that does not wait in the queue: [transitDelay] + [linkDelay]. */
     val fixedDelay: Duration get() = transitDelay + linkDelay
 
-    /** Upper bound of the hop's delay: [fixedDelay] + [queueingDelay]. */
-    val delayBound: Duration get() = fixedDelay + queueingDelay
+    /** Upper bound of the hop's delay: [fixedDelay] + [replicationSkew] + [queueingDelay]. */
+    val delayBound: Duration get() = fixedDelay + replicationSkew + queueingDelay
+
+    /** Loss rate of the stream at this hop over all causes: `1 − Π(1 − loss)`. */
+    val lossRate: Double get() = combinedLoss(losses.values)
 }
 
 /**
@@ -104,11 +203,110 @@ data class ReceiverPath(
     /** Delay of a packet that never waits: the sum of [HopDelay.fixedDelay]. */
     val fixedDelay: Duration get() = hops.fold(Duration.ZERO) { sum, hop -> sum + hop.fixedDelay }
 
-    /** Most a packet can wait in queues: the sum of [HopDelay.queueingDelay]. Also the bound of the delay variation (jitter). */
+    /** Most a packet can wait in queues at the current load: the sum of [HopDelay.queueingDelay]. */
     val queueingDelay: Duration get() = hops.fold(Duration.ZERO) { sum, hop -> sum + hop.queueingDelay }
 
-    /** Upper bound of the end-to-end delay: [fixedDelay] + [queueingDelay]; [Duration.INFINITE] if a queue is unbounded. */
-    val delayBound: Duration get() = fixedDelay + queueingDelay
+    /** Most the copies wait for other copies of the same packet: the sum of [HopDelay.replicationSkew]. */
+    val replicationSkew: Duration get() = hops.fold(Duration.ZERO) { sum, hop -> sum + hop.replicationSkew }
+
+    /**
+     * Upper bound of the end-to-end delay: [fixedDelay] + [replicationSkew] + [queueingDelay]; [Duration.INFINITE]
+     * if a queue is overloaded.
+     */
+    val delayBound: Duration get() = fixedDelay + replicationSkew + queueingDelay
+
+    /**
+     * Upper bound that holds whatever other queues do: [fixedDelay] + [replicationSkew] + the sum of
+     * [HopDelay.guaranteedQueueingDelay].
+     */
+    val guaranteedDelayBound: Duration get() = hops.fold(fixedDelay + replicationSkew) { sum, hop -> sum + hop.guaranteedQueueingDelay }
+
+    /**
+     * Typical end-to-end delay: [fixedDelay] + half the [replicationSkew] (a copy's place among the others is
+     * arbitrary) + the sum of [HopDelay.expectedQueueingDelay].
+     */
+    val expectedDelay: Duration get() = hops.fold(fixedDelay + replicationSkew / 2) { sum, hop -> sum + hop.expectedQueueingDelay }
+
+    /**
+     * Estimated delay variation, p99 − p50 of the end-to-end delay: the waits of the hops add up, so their
+     * spread is about normal with `sigma = sqrt(sum of HopDelay.queueingDelayDeviation²)`, and p99 − p50 =
+     * 2.33 sigma. At most the [queueingDelay] bound. [Duration.INFINITE] if a queue gets no service at all.
+     */
+    val jitter: Duration
+        get() {
+            if (hops.any { it.expectedQueueingDelay.isInfinite() }) return Duration.INFINITE
+            val sigma =
+                sqrt(
+                    hops.sumOf {
+                        it.queueingDelayDeviation.inWholeNanoseconds
+                            .toDouble()
+                            .let { d -> d * d }
+                    },
+                )
+            return minOf((sigma * P99_MINUS_P50).nanoseconds, queueingDelay)
+        }
+
+    /** Fraction of the stream's packets lost on the way: `1 − Π(1 − hop loss)` over [hops]. */
+    val lossRate: Double get() = combinedLoss(hops.map { it.lossRate })
+}
+
+/**
+ * How well one receiver gets a stream: continuous figures for a reward, from its [ReceiverPath] or, if the tree
+ * does not reach it, with full loss.
+ *
+ * @property receiver the receiver port.
+ * @property reached `false` for a receiver of the [MulticastStream.intent] that the tree does not reach.
+ * @property fixedDelay [ReceiverPath.fixedDelay]; [Duration.INFINITE] if not [reached].
+ * @property expectedDelay [ReceiverPath.expectedDelay]; [Duration.INFINITE] if not [reached].
+ * @property delayBound [ReceiverPath.delayBound]; may be [Duration.INFINITE], so not suited as a reward directly.
+ * @property guaranteedDelayBound [ReceiverPath.guaranteedDelayBound].
+ * @property jitter [ReceiverPath.jitter]; zero if not [reached].
+ * @property lossRate [ReceiverPath.lossRate]; 1 if not [reached].
+ * @property budgetMargin [MulticastStream.maxDelay] − [expectedDelay] (negative = over budget); `null` without a
+ * budget or if not [reached].
+ */
+data class ReceiverQuality(
+    val receiver: InterfaceRef,
+    val reached: Boolean,
+    val fixedDelay: Duration,
+    val expectedDelay: Duration,
+    val delayBound: Duration,
+    val guaranteedDelayBound: Duration,
+    val jitter: Duration,
+    val lossRate: Double,
+    val budgetMargin: Duration?,
+) {
+    companion object {
+        /** Quality of the receiver at the end of [path], against [maxDelay]. */
+        fun of(
+            path: ReceiverPath,
+            maxDelay: Duration?,
+        ) = ReceiverQuality(
+            receiver = path.receiver,
+            reached = true,
+            fixedDelay = path.fixedDelay,
+            expectedDelay = path.expectedDelay,
+            delayBound = path.delayBound,
+            guaranteedDelayBound = path.guaranteedDelayBound,
+            jitter = path.jitter,
+            lossRate = path.lossRate,
+            budgetMargin = maxDelay?.let { it - path.expectedDelay },
+        )
+
+        /** Quality of a [receiver] the tree does not reach. */
+        fun unreached(receiver: InterfaceRef) =
+            ReceiverQuality(
+                receiver = receiver,
+                reached = false,
+                fixedDelay = Duration.INFINITE,
+                expectedDelay = Duration.INFINITE,
+                delayBound = Duration.INFINITE,
+                guaranteedDelayBound = Duration.INFINITE,
+                jitter = Duration.ZERO,
+                lossRate = 1.0,
+                budgetMargin = null,
+            )
+    }
 }
 
 /**
@@ -118,18 +316,24 @@ data class ReceiverPath(
  * @property maxDelay the stream's delay budget ([MulticastStream.maxDelay]).
  * @property receivers one path per receiver port reached by the tree.
  * @property findings problems found on the way, errors and warnings, in the order found.
+ * @property quality one entry per receiver: those in [receivers], then the receivers of the
+ * [MulticastStream.intent] that the tree does not reach.
  */
 data class StreamDelayReport(
     val streamId: String,
     val maxDelay: Duration?,
     val receivers: List<ReceiverPath>,
     val findings: List<QosFinding>,
+    val quality: List<ReceiverQuality>,
 ) {
     /** Largest [ReceiverPath.delayBound]; zero if there are no receivers. */
     val worstCaseDelay: Duration get() = receivers.maxOfOrNull { it.delayBound } ?: Duration.ZERO
 
     /** Smallest [ReceiverPath.fixedDelay]: the fastest any receiver can get a packet. Zero if there are no receivers. */
     val bestCaseDelay: Duration get() = receivers.minOfOrNull { it.fixedDelay } ?: Duration.ZERO
+
+    /** Mean [ReceiverQuality.lossRate] over [quality]; zero without receivers. */
+    val meanLossRate: Double get() = quality.map { it.lossRate }.average().takeIf { it.isFinite() } ?: 0.0
 
     /** Findings of [Severity.ERROR]. */
     val errors: List<QosFinding> get() = findings.filter { it.severity == Severity.ERROR }
@@ -139,7 +343,7 @@ data class StreamDelayReport(
 }
 
 /**
- * Computes the end-to-end delay of stream [streamId] to each of its receivers and checks every hop.
+ * Computes the delay and loss of stream [streamId] to each of its receivers and checks every hop.
  *
  * **Path.** The tree is walked from each forwarding entry whose incoming interface is not fed by
  * another entry (the router where the stream enters). An outgoing interface with a link leads to the
@@ -147,39 +351,75 @@ data class StreamDelayReport(
  * bit arriving at the first router to the last bit leaving the receiver port; the links from the source
  * and to the receiver hosts are not modelled.
  *
- * **Delay per hop** is described in [HopDelay]. The queueing bound uses the traffic of the stream's
- * queue on the egress port: the other streams ([NetworkState.streamsInQueue]) and the background traffic
- * ([NetworkState.backgroundInQueue]) as given, and this stream with its burst grown on earlier hops. After
- * a hop the stream's burst grows by `bandwidth x queueingDelay`. Bursts of the competing traffic are not
- * grown. A stream's [MulticastStream.peakRate] counts only on the router where it enters
- * ([MulticastStream.entryPoints]); behind it the stream may have been queued, so it is treated as able to
- * burst at line rate.
+ * **Queueing per hop** ([HopDelay]). The stream's queue on the egress port carries the other streams
+ * ([NetworkState.streamsInQueue]), the background ([NetworkState.backgroundInQueue]) and this stream with its
+ * burst grown on earlier hops. The queue is served at the rate it actually gets while the other queues offer
+ * their current demand ([Router.workConservingServiceRate]); the bounds at that rate and at the guaranteed rate
+ * ([Router.minimumServiceRate]) and an expected wait are computed. After a hop the stream's burst grows by
+ * `bandwidth x queueingDelay`; the other streams in the queue bring the bursts they have grown on their own way
+ * there ([StreamDelivery.burstAt]). A stream's [MulticastStream.peakRate] counts on the router where it enters
+ * ([MulticastStream.entryPoints]); behind it the stream may have been queued, so its peak rate is the rate its
+ * upstream queue sends at (port speed, port shaper or queue shaper, the lowest) or the speed of the port it
+ * arrives on. Copies made one after another (software or ingress replication) wait for each other
+ * ([HopDelay.replicationSkew]).
  *
- * **Checks**, reported as [QosFinding]s:
+ * **Loss per hop** ([HopDelay.losses]), by cause, as the fraction of the stream's packets dropped:
  *
- * | Check                                                           | Severity |
- * |-----------------------------------------------------------------|----------|
- * | DSCP not classified by the egress policy (default queue used)   | WARNING  |
- * | multicast replicated in software (latency not modelled)         | WARNING  |
- * | queue uses WRED (early drops) or ECN (UDP ignores marks)        | WARNING  |
- * | packet larger than the egress MTU                               | ERROR    |
- * | egress port overloaded ([NetworkState.egressUtilization] > 1)   | ERROR    |
- * | ingress port overloaded ([NetworkState.ingressUtilization] > 1) | ERROR    |
- * | line card overloaded (its ports' demand > [sk.open.topology.model.Slot.lineCardBandwidth]) | ERROR |
- * | queue traffic above its guaranteed rate, or queue can be starved | ERROR   |
- * | queue's combined burst larger than its effective depth           | ERROR   |
- * | fabric links of the hop's engines drop multicast                 | ERROR   |
- * | fabric core drops multicast ([FabricDemand.coreMulticastLoss])   | ERROR   |
- * | replication demand above the router's replication rate/throughput | ERROR  |
- * | packet rate of streams and background above the router's forwarding rate ([NetworkState.forwardingDemand]) | ERROR |
- * | copies sent to a router without state, wrong incoming interface (RPF), loop | ERROR |
- * | receiver's delay bound above [MulticastStream.maxDelay]          | ERROR    |
+ * | Cause                    | Loss rate                                                                    |
+ * |--------------------------|------------------------------------------------------------------------------|
+ * | ingress port overloaded  | `1 − speed / receive demand`, all arriving traffic alike                     |
+ * | queue overloaded         | `1 − service rate / queue traffic`                                           |
+ * | buffer overflow          | `(burst − depth) / burst`: a greedy source loses the excess of every full burst |
+ * | fabric                   | the multicast loss of the engines' fabric links and the core, as a share of their multicast |
+ * | replication, forwarding  | `1 − capacity / demand` of the router                                        |
+ * | state tables full        | 1 for streams that do not fit; streams are installed in [NetworkState.streams] order |
+ * | MTU exceeded             | 1                                                                            |
+ *
+ * A receiver loses `1 − Π(1 − hop loss)` over its path ([ReceiverPath.lossRate]).
+ *
+ * **Dropped packets do not load later hops.** Every stream counts on a hop only with the share of its packets
+ * that get there ([NetworkState.delivery]): queues, ports, replication, forwarding and fabric see the traffic
+ * left after the losses upstream. Since losses depend on that load and the load on losses, all streams are
+ * analysed together until the shares settle. The result is kept with the state (per topology object), so
+ * [endToEndDelay] of further streams, [endToEndDelays], [NetworkState.delivery] and
+ * [NetworkState.networkSummary] of the same state reuse it.
+ *
+ * **Bursts behind losses.** The stream's burst grows on each hop by its carried rate (what is left of it) x the
+ * queueing delay, and is at most the depth of the queue it leaves: what exceeded the depth was dropped there.
+ *
+ * **Bursts of competing streams.** Each stream's grown burst at every queue is part of the same fixed point:
+ * a round uses the bursts the other streams had in the previous one. Bursts depend on queueing delays and
+ * those on the bursts of everyone in the queue, also around cycles of streams that delay each other; the
+ * depth cap keeps that bounded.
+ *
+ * **Checks**, reported as [QosFinding]s with a [FindingCode], a magnitude and the receivers they affect:
+ *
+ * | Check                                                           | Code                 | Severity |
+ * |-----------------------------------------------------------------|----------------------|----------|
+ * | DSCP not classified by the egress policy (default queue used)   | UNCLASSIFIED_DSCP    | WARNING  |
+ * | queue uses WRED (early drops) or ECN (UDP ignores marks)        | EARLY_DROP           | WARNING  |
+ * | packet larger than the egress MTU                               | MTU_EXCEEDED         | ERROR    |
+ * | egress port demand above its rate                               | EGRESS_OVERLOAD      | WARNING  |
+ * | ingress port overloaded ([NetworkState.ingressUtilization] > 1) | INGRESS_OVERLOAD     | ERROR    |
+ * | queue traffic above the rate it actually gets                   | QUEUE_OVERLOAD       | ERROR    |
+ * | queue traffic above its guaranteed rate, or queue can be starved | GUARANTEE_EXCEEDED  | WARNING  |
+ * | queue's combined burst larger than its effective depth          | BUFFER_OVERFLOW      | ERROR    |
+ * | fabric links or core drop multicast ([FabricDemand])            | FABRIC_LOSS          | ERROR    |
+ * | replication demand above the router's replication rate/throughput | REPLICATION_OVERLOAD | ERROR  |
+ * | stream not installed: multicast state tables full ([NetworkState.multicastStateOverflows]) | STATE_TABLE_FULL | ERROR |
+ * | packet rate above the router's forwarding rate ([NetworkState.forwardingDemand]) | FORWARDING_OVERLOAD | ERROR |
+ * | entries form a loop without entry point                         | NO_ENTRY_POINT       | ERROR    |
+ * | copies return to a router on their path                         | FORWARDING_LOOP      | ERROR    |
+ * | copies sent to a router without state                           | NO_FORWARDING_STATE  | ERROR    |
+ * | copies arrive on the wrong interface (RPF)                      | RPF_FAILURE          | ERROR    |
+ * | receiver of the [MulticastStream.intent] not reached by the tree | RECEIVER_UNREACHED  | ERROR    |
+ * | receiver's delay bound above [MulticastStream.maxDelay]         | BUDGET_EXCEEDED      | ERROR    |
  *
  * Example:
  * ```
  * val report = state.endToEndDelay(topo, "tv-ch1")
- * report.receivers.forEach { println("${it.receiver}: ${it.fixedDelay} .. ${it.delayBound}") }
- * report.findings.forEach(::println)
+ * report.quality.forEach { println("${it.receiver}: ${it.expectedDelay} (bound ${it.delayBound}), loss ${it.lossRate}") }
+ * report.findings.filter { it.code == FindingCode.QUEUE_OVERLOAD }.forEach(::println)
  * ```
  *
  * @throws NoSuchElementException if there is no stream [streamId], or the snapshot refers to routers or
@@ -189,41 +429,412 @@ fun NetworkState.endToEndDelay(
     topology: Topology,
     streamId: String,
 ): StreamDelayReport {
-    val stream = streams.firstOrNull { it.id == streamId } ?: throw NoSuchElementException("No stream '$streamId'")
-    return StreamDelayAnalysis(this, topology, stream).run()
+    val index = streams.indexOfFirst { it.id == streamId }
+    if (index < 0) throw NoSuchElementException("No stream '$streamId'")
+    return settle(topology).reports[index]
 }
 
 /** [endToEndDelay] of every stream, in the order of [NetworkState.streams]. */
-fun NetworkState.endToEndDelays(topology: Topology): List<StreamDelayReport> = streams.map { endToEndDelay(topology, it.id) }
+fun NetworkState.endToEndDelays(topology: Topology): List<StreamDelayReport> = settle(topology).reports
+
+/**
+ * The share of each stream that reaches each point of its tree ([StreamDelivery]) after the losses found by
+ * [endToEndDelay]: a stream's share behind a hop is its share before it times `1 − loss` of the hop. Packets
+ * of a branch that ends in a loop, RPF failure or router without state reach nothing behind it.
+ *
+ * The delivery also holds the burst each stream brings into each queue ([StreamDelivery.burstAt]).
+ *
+ * Losses depend on the load and the load on the losses upstream, and bursts on the queueing caused by the
+ * other streams' bursts, so this is a fixed point: starting from the offered load and initial bursts, all
+ * streams are analysed with the shares and bursts of the previous round (averaged from the second round on,
+ * against oscillation) until no share moves by more than 1e-6 and no burst by more than that fraction (or one
+ * byte), or for at most 50 rounds. Without losses and with every stream in one hop's queues only, it takes one
+ * round; streams over several hops take at least two.
+ *
+ * Pass the result to the demand functions of [NetworkState] for the load that actually arrives, e.g.
+ * `state.egressUtilization(topology, ref, state.delivery(topology))`.
+ */
+fun NetworkState.delivery(topology: Topology): StreamDelivery = settle(topology).delivery
+
+/** Result of [settle]: the shares and the reports computed with them. */
+private class Settled(
+    override val delivery: StreamDelivery,
+    val reports: List<StreamDelayReport>,
+) : Delivered
+
+/** Runs the analysis of all streams to the fixed point of their shares; see [delivery]. */
+private fun NetworkState.settle(topology: Topology): Settled = evaluated(topology) { settleUncached(topology) }
+
+private fun NetworkState.settleUncached(topology: Topology): Settled {
+    val evaluation = Evaluation(this, topology)
+    var current = startingDelivery(topology)
+    var lastDistance = Double.MAX_VALUE
+    for (round in 0 until MAX_DELIVERY_ROUNDS) {
+        val context = evaluation.round(current)
+        val analyses = streams.map { StreamDelayAnalysis(context, it) }
+        val reports = analyses.map { it.run() }
+        val next =
+            StreamDelivery(
+                analyses.associate { it.streamId to it.arriving },
+                analyses.associate { it.streamId to it.offered },
+                analyses.associate { it.streamId to it.bursts },
+            )
+        val distance = next.distanceTo(current, streams)
+        if (distance <= DELIVERY_TOLERANCE) return Settled(current, reports)
+        current = if (round == 0 || distance <= lastDistance * FAST_CONVERGENCE) next else current.averagedWith(next, streams)
+        lastDistance = distance
+    }
+    val context = evaluation.round(current)
+    return Settled(current, streams.map { StreamDelayAnalysis(context, it).run() })
+}
+
+/**
+ * What the analyses of all streams of one state share, computed once per state ([Evaluation]) or once per
+ * delivery round ([Round]): the streams of each queue, the installed multicast state and per-router and
+ * per-port demands. Without it every stream's walk would recompute them from all streams.
+ */
+private class Evaluation(
+    val state: NetworkState,
+    val topology: Topology,
+) {
+    private val queueStreams = HashMap<Pair<InterfaceRef, Int>, List<MulticastStream>>()
+    private val smallestPackets = HashMap<Pair<InterfaceRef, Int>, Optional<DataSize>>()
+    private val queueBackground = HashMap<Pair<InterfaceRef, Int>, TrafficProfile>()
+    private val installed = HashMap<RouterId, Set<String>>()
+    private val entryRouters = HashMap<String, Set<RouterId>>()
+    private val upstreamPeaks = HashMap<Pair<String, RouterId>, Bandwidth?>()
+
+    fun round(delivery: StreamDelivery) = Round(this, delivery)
+
+    /** [NetworkState.streamsInQueue]. */
+    fun streamsInQueue(
+        ref: InterfaceRef,
+        queueId: Int,
+    ): List<MulticastStream> = queueStreams.getOrPut(ref to queueId) { state.streamsInQueue(topology, ref, queueId) }
+
+    /** [NetworkState.backgroundInQueue]. */
+    fun backgroundInQueue(
+        ref: InterfaceRef,
+        queueId: Int,
+    ): TrafficProfile = queueBackground.getOrPut(ref to queueId) { state.backgroundInQueue(topology, ref, queueId) }
+
+    /**
+     * Streams [router] has multicast state for: in [NetworkState.streams] order, every stream that needs a route
+     * there is installed while it fits both the route and the outgoing-interface limit.
+     */
+    fun installedStreams(router: Router): Set<String> =
+        installed.getOrPut(router.id) {
+            val limits = router.hardware.replication
+            var routes = 0
+            var outgoing = 0
+            val streams = HashSet<String>()
+            state.streamsWithStateAt(router.id).forEach {
+                val fanOut = it.fanOutAt(router.id)
+                if (routes + 1 <= limits.maxRoutes && outgoing + fanOut <= limits.maxOutgoingInterfaces) {
+                    routes++
+                    outgoing += fanOut
+                    streams += it.id
+                }
+            }
+            streams
+        }
+
+    /**
+     * [MulticastStream.profile] of [s] on router [routerId]. Where it enters the tree, with its own
+     * [MulticastStream.peakRate]. Behind that it may have been queued and leaves its upstream queue in bursts, but
+     * never faster than that queue sends ([QueueConfig.shapedRate] of the upstream port's
+     * [NetworkInterface.egressRate]) or the port it arrives on receives: that is its peak rate there (at least its
+     * bandwidth), with one packet on top.
+     */
+    fun profileAt(
+        s: MulticastStream,
+        routerId: RouterId,
+    ): TrafficProfile {
+        if (routerId in entryRouters(s)) return s.profile
+        val peak = upstreamPeak(s, routerId) ?: return s.profile.withoutPeakRate()
+        return s.profile.copy(peakRate = maxOf(peak, s.bandwidth), maxPacket = s.packetSize)
+    }
+
+    /** Smallest packet of the streams in queue [queueId] of [ref]; `null` if there are none. */
+    fun smallestPacket(
+        ref: InterfaceRef,
+        queueId: Int,
+    ): DataSize? = smallestPackets.getOrPut(ref to queueId) { Optional(streamsInQueue(ref, queueId).minOfOrNull { it.packetSize }) }.value
+
+    /** Routers where [s] enters its tree; the only place its own peak rate holds. */
+    fun entryRouters(s: MulticastStream): Set<RouterId> =
+        entryRouters.getOrPut(s.id) { s.entryPoints(topology).map { it.routerId }.toSet() }
+
+    /** Fastest [s] can arrive at [routerId] from the router before it; `null` if it has no upstream link there. */
+    fun upstreamPeak(
+        s: MulticastStream,
+        routerId: RouterId,
+    ): Bandwidth? =
+        upstreamPeaks.getOrPut(s.id to routerId) {
+            val incoming = s.entryAt(routerId)?.incomingRef ?: return@getOrPut null
+            val upstream = topology.linkAt(incoming)?.otherEnd(incoming) ?: return@getOrPut null
+            val upstreamRouter = topology.router(upstream.routerId)
+            val port = upstreamRouter.interfaceNamed(upstream.interfaceName)
+            val queueRate = upstreamRouter.qosOf(port).queueFor(s.dscp).shapedRate(port.egressRate)
+            minOf(queueRate, topology.interfaceAt(incoming).speed)
+        }
+}
+
+/** The part of an [Evaluation] that depends on the [delivery] of one round. */
+private class Round(
+    val evaluation: Evaluation,
+    val delivery: StreamDelivery,
+) {
+    val state: NetworkState get() = evaluation.state
+    val topology: Topology get() = evaluation.topology
+    private val ingressUtilization = HashMap<InterfaceRef, Double>()
+    private val egressUtilization = HashMap<InterfaceRef, Double>()
+    private val replication = HashMap<RouterId, Pair<PacketRate, Bandwidth>>()
+    private val forwarding = HashMap<RouterId, PacketRate>()
+    private val fabric = HashMap<RouterId, FabricDemand>()
+    private val queueDemand = HashMap<Pair<InterfaceRef, Int>, Bandwidth>()
+    private val queueStreams = HashMap<Pair<InterfaceRef, Int>, QueueAggregate>()
+
+    /**
+     * Profile of the streams in queue [queueId] of [ref] other than [stream], each with its burst and share of the
+     * previous round: the sum ([TrafficProfile.plus]) of all of them, with [stream]'s own part taken out again.
+     */
+    fun othersInQueue(
+        ref: InterfaceRef,
+        queueId: Int,
+        stream: MulticastStream,
+    ): TrafficProfile {
+        val all =
+            queueStreams.getOrPut(ref to queueId) {
+                QueueAggregate().apply { evaluation.streamsInQueue(ref, queueId).forEach { add(it.id, member(it, ref)) } }
+            }
+        val own = stream.takeIf { it.id in all.members }?.let { member(it, ref) }
+        return all.without(own)
+    }
+
+    /** [s] as it reaches the queue of [ref] in this round. */
+    private fun member(
+        s: MulticastStream,
+        ref: InterfaceRef,
+    ): TrafficProfile = evaluation.profileAt(s, ref.routerId).copy(burst = delivery.burstAt(s, ref)).thinnedTo(delivery.offeredAt(s, ref))
+
+    fun ingressUtilization(ref: InterfaceRef): Double =
+        ingressUtilization.getOrPut(ref) { state.ingressUtilization(topology, ref, delivery) }
+
+    fun egressUtilization(ref: InterfaceRef): Double = egressUtilization.getOrPut(ref) { state.egressUtilization(topology, ref, delivery) }
+
+    /** [NetworkState.replicationDemand] and [NetworkState.replicationThroughputDemand]. */
+    fun replication(routerId: RouterId): Pair<PacketRate, Bandwidth> =
+        replication.getOrPut(routerId) {
+            state.replicationDemand(routerId, delivery) to state.replicationThroughputDemand(routerId, delivery)
+        }
+
+    fun forwarding(routerId: RouterId): PacketRate = forwarding.getOrPut(routerId) { state.forwardingDemand(routerId, delivery) }
+
+    fun fabric(routerId: RouterId): FabricDemand = fabric.getOrPut(routerId) { state.fabricDemand(topology, routerId, delivery) }
+
+    /** Rate of queue [queueId] on [ref]: its streams with the share that reaches it, and its background. */
+    fun queueDemand(
+        ref: InterfaceRef,
+        queueId: Int,
+    ): Bandwidth =
+        queueDemand.getOrPut(ref to queueId) {
+            evaluation.streamsInQueue(ref, queueId).map { it.bandwidth * delivery.offeredAt(it, ref) }.sum() +
+                evaluation.backgroundInQueue(ref, queueId).rate
+        }
+}
+
+/**
+ * A sum of [TrafficProfile]s ([TrafficProfile.plus]) that a member can be taken out of again: every part adds up,
+ * and the sum has a peak rate only while no member lacks one.
+ */
+private class QueueAggregate {
+    private var rate = 0L
+    private var burst = 0L
+    private var peak = 0L
+    private var maxPacket = 0L
+    private var count = 0
+    private var unbounded = 0
+
+    /** Ids of the streams added. */
+    val members = HashSet<String>()
+
+    fun add(
+        id: String,
+        p: TrafficProfile,
+    ) {
+        members += id
+        rate += p.rate.bitsPerSecond
+        burst += p.burst.bytes
+        count++
+        val effective = p.effectivePeakRate
+        if (effective == null) {
+            unbounded++
+        } else {
+            peak += effective.bitsPerSecond
+            maxPacket += p.maxPacket.bytes
+        }
+    }
+
+    /** The sum without [member] (which must have been added); the whole sum if [member] is `null`. */
+    fun without(member: TrafficProfile?): TrafficProfile {
+        if (member == null) return total(rate, burst, peak, maxPacket, unbounded, count)
+        val effective = member.effectivePeakRate
+        return total(
+            rate - member.rate.bitsPerSecond,
+            burst - member.burst.bytes,
+            peak - (effective?.bitsPerSecond ?: 0L),
+            maxPacket - (if (effective == null) 0L else member.maxPacket.bytes),
+            unbounded - (if (effective == null) 1 else 0),
+            count - 1,
+        )
+    }
+
+    private fun total(
+        rate: Long,
+        burst: Long,
+        peak: Long,
+        maxPacket: Long,
+        unbounded: Int,
+        count: Int,
+    ): TrafficProfile =
+        if (count == 0) {
+            TrafficProfile.NONE
+        } else if (unbounded > 0) {
+            TrafficProfile(Bandwidth(rate), DataSize(burst))
+        } else {
+            TrafficProfile(Bandwidth(rate), DataSize(burst), Bandwidth(peak), DataSize(maxPacket))
+        }
+}
+
+/** A memoised value that may be `null`. */
+private class Optional<T>(
+    val value: T?,
+)
+
+/** Where a finding applies, to find the receivers it affects. */
+private sealed interface Scope {
+    data class AtRouter(
+        val routerId: RouterId,
+    ) : Scope
+
+    data class AtEgress(
+        val ref: InterfaceRef,
+    ) : Scope
+
+    data class AtReceiver(
+        val ref: InterfaceRef,
+    ) : Scope
+
+    data object Nowhere : Scope
+}
+
+/** Mean and standard deviation of a queueing wait. */
+private data class Wait(
+    val mean: Duration,
+    val deviation: Duration,
+)
+
+private data class PendingFinding(
+    val code: FindingCode,
+    val severity: Severity,
+    val at: InterfaceRef,
+    val magnitude: Double,
+    val scope: Scope,
+    val message: String,
+)
 
 /** Walks one stream's tree; see [endToEndDelay]. */
 private class StreamDelayAnalysis(
-    private val state: NetworkState,
-    private val topology: Topology,
+    private val context: Round,
     private val stream: MulticastStream,
 ) {
-    private val findings = mutableListOf<QosFinding>()
-    private val receivers = mutableListOf<ReceiverPath>()
-    private val fabricDemand = HashMap<RouterId, FabricDemand>()
-    private val checkedFabricCores = HashSet<RouterId>()
-    private val checkedLineCards = HashSet<Pair<RouterId, Int>>()
-    private val checkedIngressPorts = HashSet<InterfaceRef>()
+    private val state: NetworkState get() = context.state
+    private val topology: Topology get() = context.topology
+    private val delivery: StreamDelivery get() = context.delivery
 
-    /** Routers where each stream enters its tree; the only place its peak rate holds. */
-    private val entryRouters = HashMap<String, Set<RouterId>>()
+    val streamId: String get() = stream.id
+
+    /** Share of the stream that arrives at each router the walk reached; see [StreamDelivery.arrivingAt]. */
+    val arriving = HashMap<RouterId, Double>()
+
+    /** Share of the stream that reaches each egress queue the walk reached; see [StreamDelivery.offeredAt]. */
+    val offered = HashMap<InterfaceRef, Double>()
+
+    /** Burst the stream brings into each egress queue the walk reached; see [StreamDelivery.burstAt]. */
+    val bursts = HashMap<InterfaceRef, DataSize>()
+
+    private val findings = mutableListOf<PendingFinding>()
+    private val receivers = mutableListOf<ReceiverPath>()
+    private val checkedFabricCores = HashSet<RouterId>()
 
     fun run(): StreamDelayReport {
         val roots = stream.entryPoints(topology)
         if (roots.isEmpty() && stream.forwarding.isNotEmpty()) {
-            error(stream.forwarding.first().incomingRef, "the stream has no entry point: its forwarding entries form a loop")
+            error(
+                FindingCode.NO_ENTRY_POINT,
+                stream.forwarding.first().incomingRef,
+                1.0,
+                Scope.Nowhere,
+                "the stream has no entry point: its forwarding entries form a loop",
+            )
         }
-        roots.forEach { visit(it, stream.burst, emptyList(), emptySet()) }
+        roots.forEach { visit(it, stream.burst, emptyList(), emptySet(), 1.0) }
+        val reached = receivers.map { it.receiver }.toSet()
+        val unreached =
+            stream.intent
+                ?.receivers
+                ?.filter { it !in reached }
+                ?.sortedWith(compareBy({ it.routerId }, { it.interfaceName }))
+                .orEmpty()
+        unreached.forEach {
+            error(
+                FindingCode.RECEIVER_UNREACHED,
+                it,
+                1.0,
+                Scope.AtReceiver(it),
+                "receiver is not reached by the stream's tree (no route, or missing forwarding state)",
+            )
+        }
         stream.maxDelay?.let { budget ->
             receivers
                 .filter { it.delayBound > budget }
-                .forEach { error(it.receiver, "delay bound ${it.delayBound} exceeds the budget $budget") }
+                .forEach {
+                    error(
+                        FindingCode.BUDGET_EXCEEDED,
+                        it.receiver,
+                        it.delayBound / budget - 1,
+                        Scope.AtReceiver(it.receiver),
+                        "delay bound ${it.delayBound} exceeds the budget $budget",
+                    )
+                }
         }
-        return StreamDelayReport(stream.id, stream.maxDelay, receivers.toList(), findings.toList())
+        val quality = receivers.map { ReceiverQuality.of(it, stream.maxDelay) } + unreached.map { ReceiverQuality.unreached(it) }
+        return StreamDelayReport(stream.id, stream.maxDelay, receivers.toList(), findings.map(::resolve), quality)
+    }
+
+    /** Receivers behind each router and each egress port of the walk, in [receivers] order. */
+    private val receiversBehind: Pair<Map<RouterId, Set<InterfaceRef>>, Map<InterfaceRef, Set<InterfaceRef>>> by lazy {
+        val byRouter = HashMap<RouterId, MutableSet<InterfaceRef>>()
+        val byEgress = HashMap<InterfaceRef, MutableSet<InterfaceRef>>()
+        for (path in receivers) {
+            for (hop in path.hops) {
+                byRouter.getOrPut(hop.routerId, ::LinkedHashSet) += path.receiver
+                byEgress.getOrPut(hop.egressRef, ::LinkedHashSet) += path.receiver
+            }
+        }
+        byRouter to byEgress
+    }
+
+    private fun resolve(f: PendingFinding): QosFinding {
+        val affected =
+            when (val scope = f.scope) {
+                is Scope.AtRouter -> receiversBehind.first[scope.routerId].orEmpty()
+                is Scope.AtEgress -> receiversBehind.second[scope.ref].orEmpty()
+                is Scope.AtReceiver -> setOf(scope.ref)
+                Scope.Nowhere -> emptySet()
+            }
+        return QosFinding(f.code, f.severity, f.at, f.magnitude, affected, f.message)
     }
 
     private fun visit(
@@ -231,14 +842,16 @@ private class StreamDelayAnalysis(
         burst: DataSize,
         upstream: List<HopDelay>,
         visited: Set<RouterId>,
+        share: Double,
     ) {
         val router = topology.router(entry.routerId)
-        checkReplication(router, entry)
+        arriving[router.id] = share
+        val routerLosses = routerLosses(router, entry)
         val ingress = router.interfaceNamed(entry.incoming)
-        checkIngress(entry.incomingRef)
         val onPath = visited + router.id
+        val outgoing = entry.outgoing.map(router::interfaceNamed)
         for (out in entry.outgoing.sorted()) {
-            val hop = hop(router, ingress, router.interfaceNamed(out), burst)
+            val hop = hop(router, ingress, router.interfaceNamed(out), outgoing, burst, routerLosses, share)
             val path = upstream + hop
             val link = hop.link
             if (link == null) {
@@ -247,37 +860,120 @@ private class StreamDelayAnalysis(
             }
             val next = link.otherEnd(hop.egressRef)
             val nextEntry = stream.entryAt(next.routerId)
+            val branch = Scope.AtEgress(hop.egressRef)
             when {
                 next.routerId in onPath -> {
-                    error(hop.egressRef, "forwarding loop: copies return to ${next.routerId}")
+                    error(FindingCode.FORWARDING_LOOP, hop.egressRef, 1.0, branch, "forwarding loop: copies return to ${next.routerId}")
                 }
 
                 nextEntry == null -> {
-                    error(hop.egressRef, "copies go to ${next.routerId}, which has no forwarding state for the stream and drops them")
+                    error(
+                        FindingCode.NO_FORWARDING_STATE,
+                        hop.egressRef,
+                        1.0,
+                        branch,
+                        "copies go to ${next.routerId}, which has no forwarding state for the stream and drops them",
+                    )
                 }
 
                 nextEntry.incoming != next.interfaceName -> {
                     error(
+                        FindingCode.RPF_FAILURE,
                         hop.egressRef,
+                        1.0,
+                        branch,
                         "copies arrive at $next, but ${next.routerId} expects the stream on ${nextEntry.incoming} (RPF) and drops them",
                     )
                 }
 
                 else -> {
-                    val grown = if (hop.queueingDelay.isFinite()) burst + stream.bandwidth.volumeIn(hop.queueingDelay) else burst
-                    visit(nextEntry, grown, path, onPath)
+                    visit(nextEntry, burstAfter(hop, burst), path, onPath, share * (1 - hop.lossRate))
                 }
             }
         }
     }
 
-    /** Reports offered receive traffic above the physical speed, once per visited ingress port. */
-    private fun checkIngress(ref: InterfaceRef) {
-        if (!checkedIngressPorts.add(ref)) return
-        val ingress = topology.interfaceAt(ref)
-        if (state.ingressUtilization(topology, ref) > 1.0) {
-            error(ref, "ingress overloaded: demand ${state.ingressDemand(ref)} exceeds receive capacity ${ingress.speed}")
+    /**
+     * The stream's burst behind [hop]: [burst] grown by its carried rate x the queueing delay (not grown if the
+     * delay is unbounded), at most the depth of the hop's queue, and at least one packet.
+     */
+    private fun burstAfter(
+        hop: HopDelay,
+        burst: DataSize,
+    ): DataSize {
+        val carried = stream.bandwidth * offered.getValue(hop.egressRef)
+        val grown = if (hop.queueingDelay.isFinite()) burst + carried.volumeIn(hop.queueingDelay) else burst
+        val router = topology.router(hop.routerId)
+        val depth = router.effectiveQueueDepth(router.interfaceNamed(hop.egress), hop.queue)
+        return maxOf(stream.packetSize, minOf(grown, depth))
+    }
+
+    /** Losses of the stream on [router] that apply to all its hops: ingress, replication, state tables, forwarding. */
+    private fun routerLosses(
+        router: Router,
+        entry: MulticastForwardingEntry,
+    ): Map<FindingCode, Double> {
+        val losses = linkedMapOf<FindingCode, Double>()
+        val scope = Scope.AtRouter(router.id)
+        val ingressRef = entry.incomingRef
+        val ingressUtilization = context.ingressUtilization(ingressRef)
+        if (ingressUtilization > 1.0) {
+            val loss = 1 - 1 / ingressUtilization
+            losses[FindingCode.INGRESS_OVERLOAD] = loss
+            error(
+                FindingCode.INGRESS_OVERLOAD,
+                ingressRef,
+                loss,
+                scope,
+                "ingress overloaded: demand ${state.ingressDemand(ingressRef, delivery)} exceeds receive capacity " +
+                    "${topology.interfaceAt(ingressRef).speed}; ${percent(loss)} of the stream is dropped",
+            )
         }
+
+        val replication = router.hardware.replication
+        val (rate, throughput) = context.replication(router.id)
+        val replicationUtilization = maxOf(rate / replication.rate, throughput / replication.throughput)
+        if (replicationUtilization > 1.0) {
+            val loss = 1 - 1 / replicationUtilization
+            losses[FindingCode.REPLICATION_OVERLOAD] = loss
+            error(
+                FindingCode.REPLICATION_OVERLOAD,
+                ingressRef,
+                loss,
+                scope,
+                "replication on ${router.id} is overloaded ($rate of ${replication.rate}, $throughput of ${replication.throughput}); " +
+                    "${percent(loss)} of the copies are dropped",
+            )
+        }
+
+        if (stream.id !in context.evaluation.installedStreams(router)) {
+            losses[FindingCode.STATE_TABLE_FULL] = 1.0
+            error(
+                FindingCode.STATE_TABLE_FULL,
+                ingressRef,
+                1.0,
+                scope,
+                "multicast state on ${router.id} is full (${state.multicastRoutes(router.id)} of ${replication.maxRoutes} routes, " +
+                    "${state.outgoingInterfaceEntries(router.id)} of ${replication.maxOutgoingInterfaces} outgoing-interface entries); " +
+                    "the stream is not installed and not forwarded",
+            )
+        }
+
+        val forwarding = context.forwarding(router.id)
+        val forwardingUtilization = forwarding / router.hardware.forwardingRate
+        if (forwardingUtilization > 1.0) {
+            val loss = 1 - 1 / forwardingUtilization
+            losses[FindingCode.FORWARDING_OVERLOAD] = loss
+            error(
+                FindingCode.FORWARDING_OVERLOAD,
+                ingressRef,
+                loss,
+                scope,
+                "forwarding on ${router.id} is overloaded: $forwarding exceeds its forwarding rate ${router.hardware.forwardingRate}; " +
+                    "${percent(loss)} of the packets are dropped",
+            )
+        }
+        return losses
     }
 
     /** Computes one hop and records its findings. */
@@ -285,155 +981,306 @@ private class StreamDelayAnalysis(
         router: Router,
         ingress: NetworkInterface,
         egress: NetworkInterface,
+        outgoing: List<NetworkInterface>,
         burst: DataSize,
+        routerLosses: Map<FindingCode, Double>,
+        arrivingShare: Double,
     ): HopDelay {
         val ref = router.ref(egress.name)
+        val scope = Scope.AtEgress(ref)
         val policy = router.qosOf(egress)
         val queue = policy.queueFor(stream.dscp)
-        val others =
-            state
-                .streamsInQueue(topology, ref, queue.id)
-                .filter { it.id != stream.id }
-                .map { profileAt(it, router.id) }
-                .sum() + state.backgroundInQueue(topology, ref, queue.id)
-        val own = profileAt(stream, router.id).copy(burst = burst)
+
+        // Losses before the queue: the router's, the fabric's and the MTU's. What is left enters the queue.
+        val losses = LinkedHashMap(routerLosses)
+        if (stream.packetSize > egress.mtu.bytes) {
+            losses[FindingCode.MTU_EXCEEDED] = 1.0
+            error(
+                FindingCode.MTU_EXCEEDED,
+                ref,
+                1.0,
+                scope,
+                "packets of ${stream.packetSize} exceed the MTU of ${egress.mtu} B and are dropped",
+            )
+        }
+        if (router.crossesFabric(ingress, egress)) fabricLoss(router, ingress, egress, ref)?.let { losses[FindingCode.FABRIC_LOSS] = it }
+        val queuedShare = arrivingShare * (1 - combinedLoss(losses.values))
+        offered[ref] = queuedShare
+        bursts[ref] = burst
+
+        val others = context.othersInQueue(ref, queue.id, stream) + context.evaluation.backgroundInQueue(ref, queue.id)
+        val own =
+            context.evaluation
+                .profileAt(stream, router.id)
+                .copy(burst = burst)
+                .thinnedTo(queuedShare)
         val traffic = others + own
-        val queueing =
-            router.queueingDelayBound(egress, queue, traffic.burst, traffic.rate, traffic.effectivePeakRate, traffic.maxPacket)
+        val smallestPacket = minOf(stream.packetSize, context.evaluation.smallestPacket(ref, queue.id) ?: stream.packetSize)
+
+        val demand = policy.queues.associate { q -> q.id to context.queueDemand(ref, q.id) } + (queue.id to traffic.rate)
+        val packetSizes = policy.queues.associate { q -> q.id to queuePacketSize(ref, q.id, egress) } + (queue.id to smallestPacket)
+        val guaranteed = router.minimumServiceRate(egress, queue, smallestPacket)
+        val service = router.workConservingServiceRate(egress, queue, demand, packetSizes)
+
+        fun bound(rate: Bandwidth) =
+            router.queueingDelayBound(
+                egress,
+                queue,
+                traffic.burst,
+                traffic.rate,
+                traffic.effectivePeakRate,
+                traffic.maxPacket,
+                smallestPacket,
+                rate,
+            )
+        val queueing = bound(service)
+        val depth = router.effectiveQueueDepth(egress, queue)
+        val otherQueues = demand.filterKeys { it != queue.id }.values.sum()
 
         if (policy.queues.none { stream.dscp in it.dscp }) {
             warning(
+                FindingCode.UNCLASSIFIED_DSCP,
                 ref,
+                scope,
                 "DSCP ${stream.dscp} is not classified by QoS policy ${policy.name}; the stream falls into the default queue ${queue.name}",
             )
         }
         when (queue.congestion) {
             CongestionManagement.WRED -> {
-                warning(ref, "queue ${queue.name} uses WRED: packets of the stream can be dropped before the queue is full")
+                warning(
+                    FindingCode.EARLY_DROP,
+                    ref,
+                    scope,
+                    "queue ${queue.name} uses WRED: packets of the stream can be dropped before the queue is full",
+                )
             }
 
             CongestionManagement.ECN -> {
-                warning(ref, "queue ${queue.name} uses ECN, which UDP multicast ignores: packets are dropped as with tail drop")
+                warning(
+                    FindingCode.EARLY_DROP,
+                    ref,
+                    scope,
+                    "queue ${queue.name} uses ECN, which UDP multicast ignores: packets are dropped as with tail drop",
+                )
             }
 
             CongestionManagement.TAIL_DROP -> {}
         }
-        if (stream.packetSize > egress.mtu.bytes) {
-            error(ref, "packets of ${stream.packetSize} exceed the MTU of ${egress.mtu} B")
+        val utilization = context.egressUtilization(ref)
+        if (utilization > 1.0) {
+            warning(
+                FindingCode.EGRESS_OVERLOAD,
+                ref,
+                scope,
+                "port overloaded: demand ${state.egressDemand(ref, delivery)} exceeds ${egress.egressRate}",
+                utilization - 1,
+            )
         }
-        if (state.egressUtilization(topology, ref) > 1.0) {
-            error(ref, "port overloaded: demand ${state.egressDemand(ref)} exceeds ${egress.egressRate}")
+        if (traffic.rate > service) {
+            val loss = if (service == Bandwidth.ZERO) 1.0 else 1 - service / traffic.rate
+            losses[FindingCode.QUEUE_OVERLOAD] = loss
+            error(
+                FindingCode.QUEUE_OVERLOAD,
+                ref,
+                loss,
+                scope,
+                "queue ${queue.name} is overloaded: traffic ${traffic.rate} exceeds the $service it gets; ${percent(loss)} is dropped",
+            )
+        } else if (guaranteed == Bandwidth.ZERO) {
+            warning(
+                FindingCode.GUARANTEE_EXCEEDED,
+                ref,
+                scope,
+                "queue ${queue.name} can be starved by an unshaped queue served before it; it is served only while that queue leaves room",
+                1.0,
+            )
+        } else if (traffic.rate > guaranteed) {
+            warning(
+                FindingCode.GUARANTEE_EXCEEDED,
+                ref,
+                scope,
+                "queue ${queue.name}: traffic ${traffic.rate} exceeds its guaranteed rate $guaranteed; it is served from capacity other queues leave idle",
+                1 - guaranteed / traffic.rate,
+            )
         }
-        checkLineCard(router, egress, ref)
-        val service = router.minimumServiceRate(egress, queue)
-        if (service == Bandwidth.ZERO) {
-            error(ref, "queue ${queue.name} can be starved by an unshaped queue served before it; queueing delay is unbounded")
-        } else if (traffic.rate > service) {
-            error(ref, "queue ${queue.name}: traffic ${traffic.rate} exceeds its guaranteed rate $service; queueing delay is unbounded")
-        }
-        val depth = router.effectiveQueueDepth(egress, queue)
         if (traffic.burst > depth) {
-            error(ref, "queue ${queue.name}: bursts of up to ${traffic.burst} exceed its depth $depth; packets are dropped")
+            val loss = 1 - depth / traffic.burst
+            losses[FindingCode.BUFFER_OVERFLOW] = loss
+            error(
+                FindingCode.BUFFER_OVERFLOW,
+                ref,
+                loss,
+                scope,
+                "queue ${queue.name}: bursts of up to ${traffic.burst} exceed its depth $depth; up to ${percent(loss)} is dropped",
+            )
         }
-        if (router.crossesFabric(ingress, egress)) checkFabric(router, ingress, egress, ref)
-
+        val wait = expectedWait(router, egress, queue, traffic.rate, service, burst, depth, otherQueues, queueing)
         return HopDelay(
             routerId = router.id,
             ingress = ingress.name,
             egress = egress.name,
             queue = queue,
             arrivingBurst = burst,
-            transitDelay = router.transitDelay(ingress, egress, stream.packetSize),
+            transitDelay = router.multicastTransitDelay(ingress, egress, stream.packetSize),
             queueingDelay = queueing,
             link = topology.linkAt(ref),
+            guaranteedQueueingDelay = bound(guaranteed),
+            expectedQueueingDelay = wait.mean,
+            queueingDelayDeviation = wait.deviation,
+            serviceRate = service,
+            guaranteedServiceRate = guaranteed,
+            losses = losses,
+            replicationSkew = router.replicationSkew(ingress, egress, outgoing, stream.packetSize),
         )
     }
 
-    private fun checkFabric(
+    /** Typical packet of queue [queueId] on [ref], for WRR: its smallest stream packet, else the background's, else the MTU. */
+    private fun queuePacketSize(
+        ref: InterfaceRef,
+        queueId: Int,
+        egress: NetworkInterface,
+    ): DataSize =
+        context.evaluation.smallestPacket(ref, queueId)
+            ?: state.interfaceLoads[ref]?.backgroundPacketSize
+            ?: egress.mtu.bytes
+
+    /**
+     * Expected wait of the stream's packets in its queue and its spread, see [HopDelay.expectedQueueingDelay] and
+     * [HopDelay.queueingDelayDeviation]. With `ρ` = queue traffic / [service], `x` the stream packet's
+     * transmission time and `b` its own burst's at [service], and `T` a frame of another queue at port speed:
+     *
+     * | Part                         | Mean                      | Standard deviation         |
+     * |------------------------------|---------------------------|----------------------------|
+     * | M/D/1 queue                  | `ρ x / (2 (1 − ρ))`       | about the mean             |
+     * | position in the own burst    | `b / 2`                   | `b / sqrt(12)` (uniform)   |
+     * | behind another queue's frame | `busy x T / 2`            | `T sqrt(busy/3 − busy²/4)` |
+     *
+     * where `busy` is the share of the port the other queues use. The first two parts together are at most a
+     * full queue drained at [service]; at `ρ >= 1` the queue stays full, with that wait and no spread.
+     */
+    private fun expectedWait(
+        router: Router,
+        egress: NetworkInterface,
+        queue: QueueConfig,
+        rate: Bandwidth,
+        service: Bandwidth,
+        burst: DataSize,
+        depth: DataSize,
+        otherQueues: Bandwidth,
+        bound: Duration,
+    ): Wait {
+        if (service == Bandwidth.ZERO) return Wait(Duration.INFINITE, Duration.INFINITE)
+        val busy = (otherQueues / egress.egressRate).coerceIn(0.0, 1.0)
+        val frame = router.nonPreemptionDelay(egress, queue)
+        val blocking = frame * (busy / 2)
+        val blockingDeviation = frame * sqrt(maxOf(0.0, busy / 3 - busy * busy / 4))
+        val full = service.serializationDelay(depth)
+        val rho = rate / service
+        val (queued, queuedDeviation) =
+            if (rho >= 1.0) {
+                full to Duration.ZERO
+            } else {
+                val md1 = service.serializationDelay(stream.packetSize) * (rho / (2 * (1 - rho)))
+                val own = service.serializationDelay(burst)
+                minOf(full, md1 + own / 2) to minOf(full, deviation(md1, own / sqrt(UNIFORM_VARIANCE_DIVISOR)))
+            }
+        return Wait(minOf(blocking + queued, bound), minOf(deviation(queuedDeviation, blockingDeviation), bound))
+    }
+
+    /** `sqrt(a² + b²)`: the standard deviation of the sum of independent parts. */
+    private fun deviation(
+        a: Duration,
+        b: Duration,
+    ): Duration {
+        val x = a.inWholeNanoseconds.toDouble()
+        val y = b.inWholeNanoseconds.toDouble()
+        return sqrt(x * x + y * y).nanoseconds
+    }
+
+    /** Loss rate of multicast between the engines of [ingress] and [egress] on [router], recording findings; `null` if none. */
+    private fun fabricLoss(
         router: Router,
         ingress: NetworkInterface,
         egress: NetworkInterface,
         at: InterfaceRef,
-    ) {
-        val demand = fabricDemand.getOrPut(router.id) { state.fabricDemand(topology, router.id) }
-        val from = router.engineOf(ingress).id
-        val to = router.engineOf(egress).id
-        val loss = demand.engine(from).multicastLossToFabric + demand.engine(to).multicastLossFromFabric
-        if (loss > Bandwidth.ZERO) {
-            error(at, "the fabric of ${router.id} drops $loss of multicast between engines $from and $to")
-        }
-        if (checkedFabricCores.add(router.id) && demand.coreMulticastLoss > Bandwidth.ZERO) {
+    ): Double? {
+        val demand = context.fabric(router.id)
+        val from = demand.engine(router.engineOf(ingress).id)
+        val to = demand.engine(router.engineOf(egress).id)
+        val toFabric = share(from.multicastLossToFabric, from.multicastToFabric)
+        val fromFabric = share(to.multicastLossFromFabric, to.multicastFromFabric)
+        val core = share(demand.coreMulticastLoss, demand.coreMulticastDemand)
+        val scope = Scope.AtEgress(at)
+        val linkLoss = combinedLoss(listOf(toFabric, fromFabric))
+        if (linkLoss > 0.0) {
             error(
+                FindingCode.FABRIC_LOSS,
                 at,
+                linkLoss,
+                scope,
+                "the fabric of ${router.id} drops ${from.multicastLossToFabric + to.multicastLossFromFabric} of multicast between " +
+                    "engines ${from.engineId} and ${to.engineId}; ${percent(linkLoss)} of the stream",
+            )
+        }
+        if (core > 0.0 && checkedFabricCores.add(router.id)) {
+            error(
+                FindingCode.FABRIC_LOSS,
+                at,
+                core,
+                Scope.AtRouter(router.id),
                 "the fabric core of ${router.id} is overloaded (${demand.coreDemand} of ${demand.coreCapacity}) " +
-                    "and drops ${demand.coreMulticastLoss} of multicast",
+                    "and drops ${demand.coreMulticastLoss} of multicast; ${percent(core)} of the stream",
             )
         }
-    }
-
-    /** Checks the line card of [egress] once per card: the demand of all its ports against its bandwidth. */
-    private fun checkLineCard(
-        router: Router,
-        egress: NetworkInterface,
-        at: InterfaceRef,
-    ) {
-        if (!checkedLineCards.add(router.id to egress.slot)) return
-        val slot = router.slots.first { it.number == egress.slot }
-        val capacity = slot.lineCardBandwidth ?: return
-        val demand = slot.interfaces.map { state.egressDemand(router.ref(it.name)) }.sum()
-        if (demand > capacity) {
-            error(at, "line card in slot ${slot.number} of ${router.id} overloaded: its ports' demand $demand exceeds $capacity")
-        }
-    }
-
-    /**
-     * [MulticastStream.profile] of [s] on router [routerId]: with its peak rate only where it enters the
-     * tree, since behind that it may have been queued and can leave at line rate.
-     */
-    private fun profileAt(
-        s: MulticastStream,
-        routerId: RouterId,
-    ): TrafficProfile {
-        val entries = entryRouters.getOrPut(s.id) { s.entryPoints(topology).map { it.routerId }.toSet() }
-        return if (routerId in entries) s.profile else s.profile.withoutPeakRate()
-    }
-
-    private fun checkReplication(
-        router: Router,
-        entry: MulticastForwardingEntry,
-    ) {
-        val replication = router.hardware.replication
-        if (!replication.hardwareAccelerated) {
-            warning(entry.incomingRef, "${router.id} replicates multicast in software; its latency and jitter are not included")
-        }
-        val rate = state.replicationDemand(router.id)
-        val throughput = state.replicationThroughputDemand(router.id)
-        if (rate > replication.rate || throughput > replication.throughput) {
-            error(
-                entry.incomingRef,
-                "replication on ${router.id} is overloaded ($rate of ${replication.rate}, $throughput of ${replication.throughput}); copies are dropped",
-            )
-        }
-        val forwarding = state.forwardingDemand(router.id)
-        if (forwarding > router.hardware.forwardingRate) {
-            error(
-                entry.incomingRef,
-                "forwarding on ${router.id} is overloaded: $forwarding exceeds its forwarding rate ${router.hardware.forwardingRate}; packets are dropped",
-            )
-        }
+        return combinedLoss(listOf(toFabric, fromFabric, core)).takeIf { it > 0.0 }
     }
 
     private fun warning(
+        code: FindingCode,
         at: InterfaceRef,
+        scope: Scope,
         message: String,
+        magnitude: Double = 0.0,
     ) {
-        findings += QosFinding(Severity.WARNING, at, message)
+        findings += PendingFinding(code, Severity.WARNING, at, magnitude, scope, message)
     }
 
     private fun error(
+        code: FindingCode,
         at: InterfaceRef,
+        magnitude: Double,
+        scope: Scope,
         message: String,
     ) {
-        findings += QosFinding(Severity.ERROR, at, message)
+        findings += PendingFinding(code, Severity.ERROR, at, magnitude, scope, message)
     }
 }
+
+/** This traffic with only [share] of its rate left after losses; burst and peak rate stay. */
+private fun TrafficProfile.thinnedTo(share: Double): TrafficProfile = if (share >= 1.0) this else copy(rate = rate * share)
+
+/** Most rounds of [delivery]. */
+private const val MAX_DELIVERY_ROUNDS = 50
+
+/** While the rounds of [delivery] shrink their change at least this fast, they are taken undamped. */
+private const val FAST_CONVERGENCE = 0.5
+
+/** [delivery] stops when no share moves by more than this. */
+private const val DELIVERY_TOLERANCE = 1e-6
+
+/** `1 − Π(1 − loss)`: the combined loss of independent drop points. */
+private fun combinedLoss(losses: Collection<Double>): Double = 1 - losses.fold(1.0) { kept, loss -> kept * (1 - loss) }
+
+/** [lost] as a share of [total]; zero if [total] is zero. */
+private fun share(
+    lost: Bandwidth,
+    total: Bandwidth,
+): Double = if (total == Bandwidth.ZERO) 0.0 else (lost / total).coerceIn(0.0, 1.0)
+
+private fun percent(loss: Double) = "%.1f %%".format(loss * 100)
+
+/** A uniform distribution of width `w` has variance `w² / 12`. */
+private const val UNIFORM_VARIANCE_DIVISOR = 12.0
+
+/** p99 − p50 of a normal distribution, in standard deviations. */
+private const val P99_MINUS_P50 = 2.326

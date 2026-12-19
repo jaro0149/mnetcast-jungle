@@ -11,6 +11,7 @@ internal class GalaxyPlanner(
     private val meanGalaxySize: Double,
     private val meanClusterSize: Double,
     private val random: Random,
+    private val settings: GalaxyStructureSettings = GalaxyStructureSettings(),
 ) {
     private val routers = mutableListOf<PlannedRouter>()
     private val links = mutableListOf<PlannedLink>()
@@ -21,7 +22,7 @@ internal class GalaxyPlanner(
     fun create(): TopologyPlan {
         val clusters = sampleClusters()
         val galaxies =
-            (GalaxyGeneratorSettings.FIRST_GALAXY_NUMBER..clusters.sumOf { it.size })
+            (1..clusters.sumOf { it.size })
                 .map(::createGalaxy)
         clusters.forEach { cluster ->
             connectClusterGalaxies(cluster, galaxies)
@@ -51,19 +52,19 @@ internal class GalaxyPlanner(
         }
 
         cluster.zipWithNext().forEach { (first, second) -> connect(first, second) }
-        if (cluster.size > GalaxyGeneratorSettings.MINIMUM_CLUSTER_SIZE_FOR_CLOSING_LINK &&
-            random.nextDouble() < GalaxyGeneratorSettings.CLUSTER_CLOSING_LINK_PROBABILITY
+        if (cluster.size > 2 &&
+            random.nextDouble() < settings.clusterClosingLinkProbability
         ) {
             connect(cluster.first(), cluster.last())
         }
-        if (cluster.size < GalaxyGeneratorSettings.MINIMUM_CLUSTER_SIZE_FOR_SHORTCUTS) return
+        if (cluster.size < 4) return
 
         cluster.forEach { first ->
-            if (random.nextDouble() >= GalaxyGeneratorSettings.SPARSE_GALAXY_LINK_PROBABILITY) return@forEach
+            if (random.nextDouble() >= settings.galaxyShortcutProbability) return@forEach
             val second = cluster[random.nextInt(cluster.size)]
             val pair = if (first < second) first to second else second to first
             val isClosingPair = pair.first == cluster.first() && pair.second == cluster.last()
-            if (kotlin.math.abs(first - second) > GalaxyGeneratorSettings.NEIGHBOR_GALAXY_INDEX_DISTANCE && !isClosingPair) {
+            if (kotlin.math.abs(first - second) > 1 && !isClosingPair) {
                 connect(first, second)
             }
         }
@@ -71,15 +72,12 @@ internal class GalaxyPlanner(
 
     private fun sampleClusters(): List<List<Int>> {
         val clusters = mutableListOf<List<Int>>()
-        var firstGalaxy = GalaxyGeneratorSettings.ZERO_BASED_FIRST_GALAXY_INDEX
+        var firstGalaxy = 0
         repeat(clusterCount) {
             val size =
                 sampleSize(
                     meanClusterSize,
-                    max(
-                        GalaxyGeneratorSettings.MINIMUM_CLUSTER_SIZE_DEVIATION,
-                        meanClusterSize * GalaxyGeneratorSettings.CLUSTER_SIZE_DEVIATION_PROPORTION,
-                    ),
+                    max(MINIMUM_CLUSTER_SIZE_DEVIATION, meanClusterSize * settings.sizeStandardDeviation),
                 )
             clusters += (firstGalaxy until firstGalaxy + size).toList()
             firstGalaxy += size
@@ -91,12 +89,9 @@ internal class GalaxyPlanner(
         val size =
             sampleSize(
                 meanGalaxySize,
-                max(
-                    GalaxyGeneratorSettings.MINIMUM_GALAXY_SIZE_DEVIATION,
-                    meanGalaxySize * GalaxyGeneratorSettings.GALAXY_SIZE_DEVIATION_PROPORTION,
-                ),
+                max(MINIMUM_GALAXY_SIZE_DEVIATION, meanGalaxySize * settings.sizeStandardDeviation),
             )
-        val id = number.toString().padStart(GalaxyGeneratorSettings.GALAXY_ID_WIDTH, '0')
+        val id = number.toString().padStart(GALAXY_ID_WIDTH, '0')
         val tiers = mutableListOf<List<PlannedRouter>>()
 
         fun addTier(
@@ -107,31 +102,25 @@ internal class GalaxyPlanner(
             val nodes =
                 List(count) { offset ->
                     val roleName =
-                        if (tier == GalaxyGeneratorSettings.ROOT_TIER) {
+                        if (tier == 0) {
                             role.label
                         } else {
                             "${role.label}-$tier"
                         }
                     val routerNumber =
-                        (offset + GalaxyGeneratorSettings.FIRST_ROUTER_NUMBER)
+                        (offset + 1)
                             .toString()
-                            .padStart(GalaxyGeneratorSettings.ROUTER_ID_WIDTH, '0')
+                            .padStart(ROUTER_ID_WIDTH, '0')
                     PlannedRouter(
                         "g$id-$roleName-$routerNumber",
                         role,
                         edgePortCount =
                             if (role == RouterTierRole.ACCESS ||
-                                (role == RouterTierRole.CORE && size == GalaxyGeneratorSettings.CORE_ONLY_GALAXY_SIZE)
+                                (role == RouterTierRole.CORE && size == 1)
                             ) {
-                                sampleSize(
-                                    GalaxyGeneratorSettings.EDGE_PORT_COUNT_MEAN,
-                                    GalaxyGeneratorSettings.EDGE_PORT_COUNT_STANDARD_DEVIATION,
-                                ).coerceIn(
-                                    GalaxyGeneratorSettings.MINIMUM_EDGE_PORT_COUNT,
-                                    GalaxyGeneratorSettings.MAXIMUM_EDGE_PORT_COUNT,
-                                )
+                                settings.edgePorts.sample(random)
                             } else {
-                                GalaxyGeneratorSettings.NO_EDGE_PORTS
+                                0
                             },
                     )
                 }
@@ -141,78 +130,43 @@ internal class GalaxyPlanner(
         }
 
         val coreCount =
-            if (size >= GalaxyGeneratorSettings.MINIMUM_GALAXY_SIZE_FOR_REDUNDANT_CORE) {
-                max(
-                    GalaxyGeneratorSettings.MINIMUM_REDUNDANT_CORE_ROUTER_COUNT,
-                    (size * GalaxyGeneratorSettings.CORE_ROUTER_PROPORTION).roundToInt(),
-                )
+            if (size >= 4) {
+                max(2, (size * settings.coreRouterProportion).roundToInt())
             } else {
-                GalaxyGeneratorSettings.MINIMUM_CORE_ROUTER_COUNT
+                1
             }
-        val core = addTier(RouterTierRole.CORE, GalaxyGeneratorSettings.ROOT_TIER, coreCount)
+        val core = addTier(RouterTierRole.CORE, 0, coreCount)
         when (size) {
-            GalaxyGeneratorSettings.CORE_ONLY_GALAXY_SIZE -> {
+            1 -> {
             }
 
-            GalaxyGeneratorSettings.CORE_AND_ACCESS_GALAXY_SIZE -> {
-                addTier(
-                    RouterTierRole.ACCESS,
-                    GalaxyGeneratorSettings.FIRST_TIER,
-                    GalaxyGeneratorSettings.MINIMUM_ACCESS_ROUTER_COUNT,
-                )
+            2 -> {
+                addTier(RouterTierRole.ACCESS, 1, 1)
             }
 
-            GalaxyGeneratorSettings.CORE_TRANSPORT_AND_ACCESS_GALAXY_SIZE -> {
-                addTier(
-                    RouterTierRole.TRANSPORT,
-                    GalaxyGeneratorSettings.FIRST_TIER,
-                    GalaxyGeneratorSettings.MINIMUM_TRANSPORT_ROUTER_COUNT,
-                )
-                addTier(
-                    RouterTierRole.ACCESS,
-                    GalaxyGeneratorSettings.FIRST_TIER,
-                    GalaxyGeneratorSettings.MINIMUM_ACCESS_ROUTER_COUNT,
-                )
+            3 -> {
+                addTier(RouterTierRole.TRANSPORT, 1, 1)
+                addTier(RouterTierRole.ACCESS, 1, 1)
             }
 
             else -> {
                 val transportLayerCount =
-                    if (size >= GalaxyGeneratorSettings.MINIMUM_GALAXY_SIZE_FOR_TWO_TRANSPORT_LAYERS) {
-                        GalaxyGeneratorSettings.TWO_TRANSPORT_LAYERS
-                    } else {
-                        GalaxyGeneratorSettings.ONE_TRANSPORT_LAYER
-                    }
+                    if (size >= MINIMUM_GALAXY_SIZE_FOR_TWO_TRANSPORT_TIERS) 2 else 1
                 val accessLayerCount =
-                    if (size - coreCount - transportLayerCount >= GalaxyGeneratorSettings.MINIMUM_ACCESS_NODES_FOR_TWO_LAYERS) {
-                        GalaxyGeneratorSettings.TWO_ACCESS_LAYERS
-                    } else {
-                        GalaxyGeneratorSettings.ONE_ACCESS_LAYER
-                    }
+                    if (size - coreCount - transportLayerCount >= 2) 2 else 1
                 val targetTransportCount =
-                    max(
-                        GalaxyGeneratorSettings.MINIMUM_TRANSPORT_ROUTER_COUNT,
-                        (size * GalaxyGeneratorSettings.TRANSPORT_ROUTER_PROPORTION).roundToInt(),
-                    )
+                    max(1, (size * settings.transportRouterProportion).roundToInt())
                 val availableForTransport = size - coreCount - accessLayerCount
                 val transportCount =
                     minOf(targetTransportCount, availableForTransport / transportLayerCount)
-                        .coerceAtLeast(GalaxyGeneratorSettings.MINIMUM_TRANSPORT_ROUTER_COUNT)
+                        .coerceAtLeast(1)
                 repeat(transportLayerCount) { tier ->
-                    addTier(RouterTierRole.TRANSPORT, tier + GalaxyGeneratorSettings.FIRST_TIER, transportCount)
+                    addTier(RouterTierRole.TRANSPORT, tier + 1, transportCount)
                 }
 
                 val accessCount = size - coreCount - transportLayerCount * transportCount
-                val firstAccessCount =
-                    (accessCount + GalaxyGeneratorSettings.ONE_EXTRA_ROUTER_FOR_ODD_SPLIT) /
-                        GalaxyGeneratorSettings.TWO_ACCESS_LAYERS
-                addTier(RouterTierRole.ACCESS, GalaxyGeneratorSettings.FIRST_TIER, firstAccessCount)
-                if (accessCount > GalaxyGeneratorSettings.MINIMUM_ACCESS_ROUTER_COUNT) {
-                    addTier(
-                        RouterTierRole.ACCESS,
-                        GalaxyGeneratorSettings.SECOND_TIER,
-                        accessCount / GalaxyGeneratorSettings.TWO_ACCESS_LAYERS,
-                    )
-                }
+                addTier(RouterTierRole.ACCESS, 1, (accessCount + 1) / 2)
+                if (accessCount > 1) addTier(RouterTierRole.ACCESS, 2, accessCount / 2)
             }
         }
 
@@ -221,9 +175,9 @@ internal class GalaxyPlanner(
         val transportTiers = tiers.filter { it.firstOrNull()?.role == RouterTierRole.TRANSPORT }
         transportTiers.drop(1).forEach { connectTiers(core, it) }
         tiers.drop(1).forEach(::addLateralLinks)
-        if (transportTiers.size >= GalaxyGeneratorSettings.MINIMUM_TRANSPORT_TIER_COUNT_FOR_EXTRA_CORE_LINKS) {
+        if (transportTiers.size >= 2) {
             tiers.last().forEach { access ->
-                if (random.nextDouble() < GalaxyGeneratorSettings.EXTRA_CORE_ACCESS_LINK_PROBABILITY) {
+                if (random.nextDouble() < settings.extraCoreAccessLinkProbability) {
                     addLink(core.first().id, access.id, LinkRegion.INTRA_GALAXY)
                 }
             }
@@ -233,7 +187,7 @@ internal class GalaxyPlanner(
 
     /** Connects the core routers in a ring so each one participates in the galaxy backbone. */
     private fun connectCoreRouters(core: List<PlannedRouter>) {
-        if (core.size < GalaxyGeneratorSettings.MINIMUM_REDUNDANT_CORE_ROUTER_COUNT) return
+        if (core.size < 2) return
         core.forEachIndexed { index, router ->
             addLink(router.id, core[(index + 1) % core.size].id, LinkRegion.INTRA_GALAXY)
         }
@@ -247,7 +201,7 @@ internal class GalaxyPlanner(
         lower.forEachIndexed { index, child ->
             val primaryParent = index % upper.size
             addLink(upper[primaryParent].id, child.id, LinkRegion.INTRA_GALAXY)
-            if (upper.size >= GalaxyGeneratorSettings.MINIMUM_UPPER_TIER_SIZE_FOR_REDUNDANCY) {
+            if (upper.size >= 2) {
                 addLink(upper[(primaryParent + 1) % upper.size].id, child.id, LinkRegion.INTRA_GALAXY)
             }
         }
@@ -258,9 +212,9 @@ internal class GalaxyPlanner(
 
     /** Adds at most one optional lateral link per router, keeping tier link growth linear. */
     private fun addLateralLinks(tier: List<PlannedRouter>) {
-        if (tier.size < GalaxyGeneratorSettings.MINIMUM_TIER_SIZE_FOR_LATERAL_LINKS) return
+        if (tier.size < 2) return
         tier.forEachIndexed { index, router ->
-            if (random.nextDouble() < GalaxyGeneratorSettings.LATERAL_LINK_PROBABILITY) {
+            if (random.nextDouble() < settings.lateralLinkProbability) {
                 addLink(router.id, tier[(index + 1) % tier.size].id, LinkRegion.INTRA_GALAXY)
             }
         }
@@ -274,14 +228,14 @@ internal class GalaxyPlanner(
         val bridgeRoll = random.nextDouble()
         val bridgeCount =
             when {
-                bridgeRoll < GalaxyGeneratorSettings.ONE_BRIDGE_PROBABILITY_LIMIT -> GalaxyGeneratorSettings.ONE_BRIDGE_COUNT
-                bridgeRoll < GalaxyGeneratorSettings.TWO_BRIDGE_PROBABILITY_LIMIT -> GalaxyGeneratorSettings.TWO_BRIDGE_COUNT
-                else -> GalaxyGeneratorSettings.NO_BRIDGES
+                bridgeRoll < settings.oneBridgeProbability -> 1
+                bridgeRoll < settings.oneBridgeProbability + settings.twoBridgeProbability -> 2
+                else -> 0
             }
         var previous = first.coreId
         repeat(bridgeCount) {
             val bridgeId =
-                "${RouterTierRole.BRIDGE.label}-${(++bridgeNumber).toString().padStart(GalaxyGeneratorSettings.BRIDGE_ID_WIDTH, '0')}"
+                "${RouterTierRole.BRIDGE.label}-${(++bridgeNumber).toString().padStart(BRIDGE_ID_WIDTH, '0')}"
             routers += PlannedRouter(bridgeId, RouterTierRole.BRIDGE)
             addLink(previous, bridgeId, region)
             previous = bridgeId
@@ -290,19 +244,15 @@ internal class GalaxyPlanner(
     }
 
     private fun addIslandIfSelected(galaxies: List<Galaxy>) {
-        if (random.nextDouble() >= GalaxyGeneratorSettings.ISLAND_PROBABILITY) return
+        if (random.nextDouble() >= settings.islandProbability) return
         val starCount =
-            if (random.nextDouble() < GalaxyGeneratorSettings.THREE_ROUTER_ISLAND_PROBABILITY) {
-                GalaxyGeneratorSettings.THREE_ROUTER_ISLAND_SIZE
-            } else {
-                GalaxyGeneratorSettings.TWO_ROUTER_ISLAND_SIZE
-            }
+            if (random.nextDouble() < settings.threeRouterIslandProbability) 3 else 2
         val stars =
             List(starCount) { offset ->
                 val starNumber =
-                    (offset + GalaxyGeneratorSettings.FIRST_ROUTER_NUMBER)
+                    (offset + 1)
                         .toString()
-                        .padStart(GalaxyGeneratorSettings.ROUTER_ID_WIDTH, '0')
+                        .padStart(ROUTER_ID_WIDTH, '0')
                 PlannedRouter(
                     "${RouterTierRole.ISLAND.label}-$starNumber",
                     RouterTierRole.ISLAND,
@@ -313,7 +263,7 @@ internal class GalaxyPlanner(
 
         val firstGalaxy = random.nextInt(galaxies.size)
         addLink(galaxies[firstGalaxy].coreId, stars.first().id, LinkRegion.ISLAND)
-        if (galaxies.size >= GalaxyGeneratorSettings.MINIMUM_GALAXIES_FOR_ISLAND_BRIDGE) {
+        if (galaxies.size >= 2) {
             val secondOffset = random.nextInt(galaxies.size - 1)
             val secondGalaxy = if (secondOffset >= firstGalaxy) secondOffset + 1 else secondOffset
             addLink(stars.last().id, galaxies[secondGalaxy].coreId, LinkRegion.ISLAND)
@@ -335,8 +285,15 @@ internal class GalaxyPlanner(
     ): Int =
         (mean + random.nextGaussian() * deviation)
             .roundToInt()
-            .coerceAtLeast(GalaxyGeneratorSettings.MINIMUM_GENERATED_SIZE)
+            .coerceAtLeast(1)
 }
+
+private const val GALAXY_ID_WIDTH = 3
+private const val ROUTER_ID_WIDTH = 2
+private const val BRIDGE_ID_WIDTH = 3
+private const val MINIMUM_CLUSTER_SIZE_DEVIATION = 0.5
+private const val MINIMUM_GALAXY_SIZE_DEVIATION = 0.75
+private const val MINIMUM_GALAXY_SIZE_FOR_TWO_TRANSPORT_TIERS = 6
 
 /** The core identifier used as the attachment point for inter-galaxy paths. */
 private data class Galaxy(

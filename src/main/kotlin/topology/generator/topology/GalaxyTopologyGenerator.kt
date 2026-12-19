@@ -10,17 +10,24 @@ import java.util.Random
  * grouped into clusters and connected sparsely; inter-galaxy and inter-cluster paths use link
  * bundles with larger cardinalities at the cluster level, while a minority of intra-galaxy links
  * have small bundles. Bridges and occasional island chains between galaxies add less regular
- * structures. Router, link-length and size variation is Gaussian, while the model defaults remain
+ * structures. Routers are placed on a plane, and link lengths follow from their distances (see
+ * [GalaxyLinkSettings.geographicLengths]). Router and size variation is Gaussian, while the model defaults remain
  * the most common configuration. Link speeds use compatible discrete profiles: 10GBASE-SR over
  * OM4, 10GBASE-T over Cat6A, 1 Gbps wireless, and short-/long-reach single-mode fibre speeds.
  * Routers place at most 48 interfaces on each slot/forwarding engine; router fabric, forwarding,
  * replication and per-engine buffers support the generated physical interfaces, including every
  * physical member of a bundle. Hardware, buffer, forwarding, fabric and QoS settings are sampled
  * around the model defaults with bounded Gaussian variation; the defaults remain the most common
- * values, and buffer reservations are kept within each engine's sampled capacity. Access routers
+ * values, and buffer reservations are kept within each engine's sampled capacity. Engines get an on-chip
+ * shared buffer, or (mostly on core and bridge routers) a deep VOQ buffer. Access routers
  * (and core-only singleton galaxies) receive unconnected endpoint-facing ports suitable for source
- * and receiver interfaces. Link endpoints share MTU and encapsulation settings; edge ports and
- * router roles receive varied, bounded interface shaping and QoS profiles.
+ * and receiver interfaces. Link endpoints share the MTU; edge ports and
+ * router roles receive varied, bounded interface shaping and QoS profiles. Routing metrics of links and
+ * bundles are sampled from a Gaussian whose mean is the automatic, capacity-derived metric
+ * ([sk.open.topology.model.Link.autoMetric]) biased by the link's place and medium (cheap core-to-core links;
+ * dearer links between galaxies, between clusters and along island chains; radio relay and free-space optics
+ * penalised), with a standard deviation of a quarter of the mean; samples that round to the automatic metric
+ * leave the link without an override, and a few links get a different metric per direction. Routers always store and forward. All probabilities and spreads are in [GalaxySettings].
  *
  * Example:
  * ```
@@ -44,12 +51,15 @@ import java.util.Random
  * @param meanClusterSize mean number of galaxies in each cluster; must be finite and positive. Each
  * cluster's sampled size is rounded to a positive whole number.
  * @param seed optional seed for repeatable output.
+ * @param settings distributions of the generated structure, links and router settings; the defaults are
+ * described above.
  */
 class GalaxyTopologyGenerator(
     val clusterCount: Int,
     val meanGalaxySize: Double,
     val meanClusterSize: Double,
     val seed: Long? = null,
+    val settings: GalaxySettings = GalaxySettings(),
 ) {
     init {
         require(clusterCount > 0) { "Cluster count must be positive" }
@@ -67,7 +77,7 @@ class GalaxyTopologyGenerator(
     fun generate(name: String = "galaxy-universe"): Topology {
         require(name.isNotBlank()) { "Topology name must not be blank" }
         val random = seed?.let { Random(it) } ?: Random()
-        val plan = GalaxyPlanner(clusterCount, meanGalaxySize, meanClusterSize, random).create()
-        return TopologyEmitter(random).emit(name, plan)
+        val plan = GalaxyPlanner(clusterCount, meanGalaxySize, meanClusterSize, random, settings.structure).create()
+        return TopologyEmitter(random, settings).emit(name, plan)
     }
 }

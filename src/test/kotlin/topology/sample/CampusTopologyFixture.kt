@@ -4,8 +4,6 @@ import sk.open.topology.builder.networkState
 import sk.open.topology.builder.routerTemplate
 import sk.open.topology.builder.topology
 import sk.open.topology.model.CongestionManagement
-import sk.open.topology.model.DedicatedBuffer
-import sk.open.topology.model.HybridBuffer
 import sk.open.topology.model.MultiModeFibre
 import sk.open.topology.model.MultiModeGrade
 import sk.open.topology.model.MulticastFabricPriority
@@ -76,14 +74,13 @@ private val edgeSwitch =
                 throughput = 640.gbps
                 rate = 480.mpps
             }
-            buffer = SharedBuffer(capacity = 12.megabytes, alpha = 1.0)
+            buffer = SharedBuffer(capacity = 12.megabytes, perPortGuaranteed = 0.bytes, alpha = 1.0)
         }
         slot(0, lineCard = "fixed-48x10G") { ports(48, 10.gbps) }
         slot(1, lineCard = "fixed-4x100G") {
             ports(4, 100.gbps) {
                 mtu = 9216
                 description = "uplink"
-                l2Overhead = 22.bytes
             }
         }
     }
@@ -92,7 +89,7 @@ internal fun buildSampleTopology(): Topology =
     topology("campus-multicast") {
         router("core1", coreChassis)
         router("core2", coreChassis) {
-            hardware { engine(0) { buffer = DedicatedBuffer(perPort = 1.megabytes) } }
+            hardware { engine(0) { buffer = SharedBuffer(capacity = 4.megabytes, perPortGuaranteed = 0.bytes) } }
             slot(9, lineCard = "mgmt", engine = 0) { port(name = "mgmt0", speed = 1.gbps) { description = "out-of-band" } }
         }
 
@@ -122,7 +119,7 @@ internal fun buildSampleTopology(): Topology =
             hardware {
                 baselineLatency = 500.nanoseconds
                 buffer =
-                    HybridBuffer(
+                    SharedBuffer(
                         capacity = 12.megabytes,
                         perPortGuaranteed = 32.kilobytes,
                         multicastReserved = 1.megabytes,

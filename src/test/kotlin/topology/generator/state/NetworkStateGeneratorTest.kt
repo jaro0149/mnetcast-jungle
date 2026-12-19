@@ -1,8 +1,13 @@
 package sk.open.topology.generator.state
 
 import sk.open.topology.builder.topology
+import sk.open.topology.generator.topology.GalaxyTopologyGenerator
 import sk.open.topology.model.InterfaceRef
 import sk.open.topology.model.Topology
+import sk.open.topology.routing.EcmpTieBreak
+import sk.open.topology.routing.FlowKey
+import sk.open.topology.routing.MulticastControlPlane
+import sk.open.topology.routing.Routing
 import sk.open.topology.runtime.MulticastStream
 import sk.open.topology.runtime.NetworkState
 import sk.open.topology.units.Bandwidth
@@ -13,7 +18,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 
 /** Tests for Gaussian sampling, topology-aware multicast trees, and runtime-state invariants. */
 class NetworkStateGeneratorTest {
@@ -81,7 +88,7 @@ class NetworkStateGeneratorTest {
     }
 
     @Test
-    fun `multicast above ingress target remains visible without background traffic`() {
+    fun `background yields to multicast and multicast overload stays visible`() {
         val topology = oneRouterTopology("ingress-overload", 5)
         val state =
             generator(
@@ -134,6 +141,71 @@ class NetworkStateGeneratorTest {
     }
 
     @Test
+    fun `generated trees follow link metrics instead of hop count`() {
+        val topology =
+            topology("metrics") {
+                router("a") { slot(0) { ports(6, 10.gbps) } }
+                router("b") { slot(0) { ports(6, 10.gbps) } }
+                router("c") { slot(0) { ports(2, 10.gbps) } }
+                link("a:eth0/0", "b:eth0/0") {
+                    id = "a-b"
+                    metric = 100
+                }
+                link("a:eth0/1", "c:eth0/0") { metric = 1 }
+                link("c:eth0/1", "b:eth0/1") { metric = 1 }
+            }
+        val expensive =
+            topology.links
+                .single { it.id == "a-b" }
+                .endpoints
+                .toSet()
+        val state = generator(topology, streamCount = 20, meanSubscribersPerStream = 4.0, seed = 51L).generate()
+        assertTrue(state.streams.any { stream -> stream.forwarding.any { it.routerId == "c" } }, "some stream crosses routers")
+        state.streams.forEach { stream ->
+            assertConnectedTree(topology, stream)
+            assertTrue(stream.forwarding.none { entry -> entry.outgoingRefs.any { it in expensive } }, "stream ${stream.id} uses a-b")
+        }
+    }
+
+    @Test
+    fun `generated trees on galaxy topologies equal the trees their intents ask for`() {
+        val topology = GalaxyTopologyGenerator(clusterCount = 3, meanGalaxySize = 9.0, meanClusterSize = 2.0, seed = 52L).generate()
+        EcmpTieBreak.entries.forEach { tieBreak ->
+            val state =
+                NetworkStateGenerator(
+                    topology,
+                    meanInterfaceLoad = 0.3,
+                    streamCount = 25,
+                    meanStreamBandwidth = 100.mbps,
+                    meanSubscribersPerStream = 6.0,
+                    meanReplicationPointsPerStream = 2.0,
+                    seed = 53L,
+                    ecmpTieBreak = tieBreak,
+                ).generate()
+            state.validateAgainst(topology)
+            val control = MulticastControlPlane(Routing(topology, tieBreak = tieBreak))
+            state.streams.forEach { stream ->
+                val intent = stream.intent!!
+                assertEquals(stream.entryPoints(topology).single().incomingRef, intent.sourcePort)
+                assertEquals(intent.receivers, stream.receiverPorts(topology))
+                assertTrue(intent.rendezvousPoint == null || intent.rendezvousPoint in topology.rendezvousPointCandidates)
+                assertEquals(control.treeOf(stream).entries, stream.forwarding, "stream ${stream.id} with $tieBreak")
+            }
+            val shared = state.streams.count { it.intent!!.usesSharedTree }
+            assertTrue(shared in 1 until state.streams.size, "$shared of ${state.streams.size} streams on shared trees")
+            // Internet transit enters at routers without edge ports, and the background knows its fabric crossings.
+            val gateways = state.backgroundMatrix!!.transitRouters
+            assertTrue(gateways.isNotEmpty())
+            assertTrue(gateways.all { id -> topology.router(id).interfaces.all { topology.linkAt(InterfaceRef(id, it.name)) != null } })
+            assertTrue(
+                state.interfaceLoads.values
+                    .filter { it.backgroundTraffic > Bandwidth.ZERO }
+                    .all { it.backgroundFromFabric != null },
+            )
+        }
+    }
+
+    @Test
     fun `keeps each stream inside one component when the topology is disconnected`() {
         val topology =
             topology("components") {
@@ -179,7 +251,7 @@ class NetworkStateGeneratorTest {
     @Test
     fun `selects receiver locations that approach the replication target`() {
         val topology = branchingTopology()
-        val plan = MulticastTreePlanner(topology, Random(50L)).plan(subscriberTarget = 8, replicationTarget = 3)
+        val plan = MulticastTreePlanner(topology, Random(50L)).plan(subscriberTarget = 8, replicationTarget = 3, flow = FLOW)
         val replicationPoints = plan.forwarding.count { it.fanOut > 1 }
         assertTrue(replicationPoints >= 3, "Expected at least three feasible replication points, got $replicationPoints")
         assertEquals(8, plan.receivers.size)
@@ -190,7 +262,7 @@ class NetworkStateGeneratorTest {
         val planner = MulticastTreePlanner(branchingTopology(), Random(2029L))
         val actual =
             List(3) {
-                planner.plan(subscriberTarget = 7, replicationTarget = 2).let { plan ->
+                planner.plan(subscriberTarget = 7, replicationTarget = 2, flow = FLOW).let { plan ->
                     PlannerSnapshot(
                         plan.source,
                         plan.receivers,
@@ -217,55 +289,54 @@ class NetworkStateGeneratorTest {
                 PlannerSnapshot(
                     ref("leaf-c", 4),
                     listOf(
-                        ref("center", 5),
-                        ref("leaf-a", 5),
-                        ref("leaf-c", 7),
-                        ref("leaf-b", 7),
-                        ref("leaf-a", 4),
-                        ref("leaf-c", 5),
-                        ref("leaf-a", 6),
-                    ),
-                    listOf(
-                        forwarding("center", 2, 5, 0, 1),
-                        forwarding("leaf-a", 0, 5, 4, 6),
-                        forwarding("leaf-b", 0, 7),
-                        forwarding("leaf-c", 4, 0, 7, 5),
-                    ),
-                ),
-                PlannerSnapshot(
-                    ref("leaf-b", 3),
-                    listOf(
-                        ref("leaf-a", 6),
+                        ref("center", 7),
                         ref("center", 3),
-                        ref("leaf-a", 3),
-                        ref("leaf-c", 3),
-                        ref("leaf-c", 7),
+                        ref("leaf-c", 5),
+                        ref("leaf-b", 4),
+                        ref("leaf-a", 2),
                         ref("leaf-a", 4),
-                        ref("leaf-c", 6),
+                        ref("center", 5),
                     ),
                     listOf(
-                        forwarding("center", 1, 0, 3, 2),
-                        forwarding("leaf-a", 0, 6, 3, 4),
-                        forwarding("leaf-b", 3, 0),
-                        forwarding("leaf-c", 0, 3, 7, 6),
+                        forwarding("center", 2, 3, 5, 7, 0, 1),
+                        forwarding("leaf-a", 0, 2, 4),
+                        forwarding("leaf-b", 0, 4),
+                        forwarding("leaf-c", 4, 0, 5),
                     ),
                 ),
                 PlannerSnapshot(
-                    ref("leaf-a", 2),
+                    ref("leaf-a", 4),
                     listOf(
-                        ref("leaf-c", 7),
+                        ref("leaf-a", 6),
+                        ref("leaf-b", 4),
+                        ref("leaf-b", 1),
+                        ref("leaf-a", 7),
+                        ref("center", 5),
+                        ref("center", 7),
                         ref("leaf-b", 2),
-                        ref("leaf-b", 7),
-                        ref("leaf-c", 1),
-                        ref("leaf-a", 3),
-                        ref("leaf-c", 4),
-                        ref("leaf-c", 5),
                     ),
                     listOf(
-                        forwarding("center", 0, 2, 1),
-                        forwarding("leaf-a", 2, 0, 3),
-                        forwarding("leaf-b", 0, 2, 7),
-                        forwarding("leaf-c", 0, 7, 1, 4, 5),
+                        forwarding("center", 0, 5, 7, 1),
+                        forwarding("leaf-a", 4, 0, 6, 7),
+                        forwarding("leaf-b", 0, 1, 2, 4),
+                    ),
+                ),
+                PlannerSnapshot(
+                    ref("leaf-b", 4),
+                    listOf(
+                        ref("leaf-c", 7),
+                        ref("leaf-b", 1),
+                        ref("center", 6),
+                        ref("leaf-c", 1),
+                        ref("leaf-a", 4),
+                        ref("leaf-b", 5),
+                        ref("leaf-c", 4),
+                    ),
+                    listOf(
+                        forwarding("center", 1, 6, 0, 2),
+                        forwarding("leaf-a", 0, 4),
+                        forwarding("leaf-b", 4, 0, 1, 5),
+                        forwarding("leaf-c", 0, 1, 4, 7),
                     ),
                 ),
             ),
@@ -307,7 +378,7 @@ class NetworkStateGeneratorTest {
                     .toSet()
             assertTrue(load.backgroundByQueue.keys.all { it in validQueues })
             assertTrue(load.backgroundByQueue.values.sumOf { it.rate.bitsPerSecond } <= load.backgroundTraffic.bitsPerSecond)
-            assertTrue(state.egressDemand(ref) <= iface.egressRate)
+            assertTrue(load.backgroundTraffic <= iface.egressRate)
             assertTrue(load.backgroundPacketSize != null)
         }
     }
@@ -379,8 +450,8 @@ class NetworkStateGeneratorTest {
             }
         assertEquals(
             listOf(
-                StreamProfileSnapshot(535489636L, 1290L, 32, 5728L, 695843473L, 5656119L),
-                StreamProfileSnapshot(514882201L, 1500L, 33, 6519L, 800173041L, 4085684L),
+                StreamProfileSnapshot(547680858L, 1500L, 34, 6724L, 619056581L, 5250045L),
+                StreamProfileSnapshot(622347397L, 1413L, 34, 4424L, 810256283L, 4148981L),
             ),
             streamProfiles,
         )
@@ -388,57 +459,57 @@ class NetworkStateGeneratorTest {
             listOf(
                 InterfaceLoadSnapshot(
                     InterfaceRef("r1", "eth0/0"),
-                    2713962159L,
-                    490L,
+                    4185664450L,
+                    448L,
                     mapOf(
-                        0 to QueueTrafficSnapshot(363349694L, 51182L),
-                        1 to QueueTrafficSnapshot(701944122L, 70051L),
-                        2 to QueueTrafficSnapshot(740189209L, 68570L),
-                        3 to QueueTrafficSnapshot(908479134L, 78339L),
+                        0 to QueueTrafficSnapshot(1422149977L, 198472L),
+                        1 to QueueTrafficSnapshot(953885942L, 133934L),
+                        2 to QueueTrafficSnapshot(1033798464L, 118959L),
+                        3 to QueueTrafficSnapshot(775830067L, 92104L),
                     ),
                 ),
                 InterfaceLoadSnapshot(
                     InterfaceRef("r1", "eth0/1"),
-                    5323691682L,
-                    665L,
+                    3475474119L,
+                    518L,
                     mapOf(
-                        0 to QueueTrafficSnapshot(1311632076L, 181572L),
-                        1 to QueueTrafficSnapshot(1138500639L, 99629L),
-                        2 to QueueTrafficSnapshot(1484358526L, 157239L),
-                        3 to QueueTrafficSnapshot(1389200441L, 187512L),
+                        0 to QueueTrafficSnapshot(713365139L, 76139L),
+                        1 to QueueTrafficSnapshot(809636266L, 117587L),
+                        2 to QueueTrafficSnapshot(876865294L, 179837L),
+                        3 to QueueTrafficSnapshot(1075607420L, 139253L),
                     ),
                 ),
                 InterfaceLoadSnapshot(
                     InterfaceRef("r1", "eth0/2"),
-                    3478771798L,
-                    472L,
+                    3101347347L,
+                    574L,
                     mapOf(
-                        0 to QueueTrafficSnapshot(1393394137L, 200491L),
-                        1 to QueueTrafficSnapshot(671326236L, 98794L),
-                        2 to QueueTrafficSnapshot(406029349L, 43620L),
-                        3 to QueueTrafficSnapshot(1008022076L, 95302L),
+                        0 to QueueTrafficSnapshot(1059130742L, 123929L),
+                        1 to QueueTrafficSnapshot(739130005L, 84780L),
+                        2 to QueueTrafficSnapshot(710339812L, 67556L),
+                        3 to QueueTrafficSnapshot(592746788L, 58606L),
                     ),
                 ),
                 InterfaceLoadSnapshot(
                     InterfaceRef("r1", "eth0/3"),
-                    2625176446L,
-                    390L,
+                    3590645329L,
+                    404L,
                     mapOf(
-                        0 to QueueTrafficSnapshot(1010323591L, 132077L),
-                        1 to QueueTrafficSnapshot(940850319L, 189854L),
-                        2 to QueueTrafficSnapshot(497861440L, 78466L),
-                        3 to QueueTrafficSnapshot(176141096L, 21340L),
+                        0 to QueueTrafficSnapshot(1177244851L, 89472L),
+                        1 to QueueTrafficSnapshot(1200009465L, 132077L),
+                        2 to QueueTrafficSnapshot(839057662L, 99835L),
+                        3 to QueueTrafficSnapshot(374333351L, 29306L),
                     ),
                 ),
                 InterfaceLoadSnapshot(
                     InterfaceRef("r1", "eth0/4"),
-                    2766090498L,
-                    585L,
+                    4657825465L,
+                    488L,
                     mapOf(
-                        0 to QueueTrafficSnapshot(719101877L, 82143L),
-                        1 to QueueTrafficSnapshot(424184497L, 45550L),
-                        2 to QueueTrafficSnapshot(1020428762L, 89112L),
-                        3 to QueueTrafficSnapshot(602375362L, 90804L),
+                        0 to QueueTrafficSnapshot(1214240523L, 125406L),
+                        1 to QueueTrafficSnapshot(1117090629L, 178128L),
+                        2 to QueueTrafficSnapshot(614742243L, 110868L),
+                        3 to QueueTrafficSnapshot(1711752070L, 187729L),
                     ),
                 ),
             ),
@@ -474,8 +545,98 @@ class NetworkStateGeneratorTest {
     @Test
     fun `planner validates requested target counts`() {
         val planner = MulticastTreePlanner(oneRouterTopology("planner", 4), Random(49L))
-        assertFailsWith<IllegalArgumentException> { planner.plan(0, 1) }
-        assertFailsWith<IllegalArgumentException> { planner.plan(2, 0) }
+        assertFailsWith<IllegalArgumentException> { planner.plan(0, 1, FLOW) }
+        assertFailsWith<IllegalArgumentException> { planner.plan(2, 0, FLOW) }
+    }
+
+    @Test
+    fun `applies and validates public state settings`() {
+        val topology = GalaxyTopologyGenerator(clusterCount = 2, meanGalaxySize = 8.0, meanClusterSize = 2.0, seed = 7L).generate()
+        val settings =
+            NetworkStateSettings(
+                streamClasses = listOf(StreamClass("ef", 1.0, 1.mbps, dscp = 46, maxDelay = 2.milliseconds)),
+                bandwidthDeviation = 0.0,
+                maxDelayDeviation = 0.0,
+                peakRateFactor = 1.0,
+                peakRateDeviation = 0.0,
+            )
+        val state =
+            NetworkStateGenerator(topology, 0.4, 10, 20.mbps, 4.0, 1.0, seed = 8L, settings = settings).generate()
+        state.validateAgainst(topology)
+        assertEquals(10, state.streams.size)
+        state.streams.forEach { stream ->
+            assertEquals(20.mbps, stream.bandwidth)
+            assertEquals(46, stream.dscp)
+            assertEquals(2.milliseconds, stream.maxDelay)
+            assertEquals(20.mbps, stream.peakRate)
+        }
+
+        assertFailsWith<IllegalArgumentException> { NetworkStateSettings(sharedTreeProbability = 1.5) }
+        assertFailsWith<IllegalArgumentException> { NetworkStateSettings(maximumLinkUtilization = 0.0) }
+        assertFailsWith<IllegalArgumentException> { NetworkStateSettings(streamClasses = emptyList()) }
+        assertFailsWith<IllegalArgumentException> { StreamClass("x", 1.0, 1.mbps, dscp = 64, maxDelay = 1.milliseconds) }
+        assertFailsWith<IllegalArgumentException> { StreamClass("x", 0.0, 1.mbps, dscp = 0, maxDelay = 1.milliseconds) }
+        assertFailsWith<IllegalArgumentException> { NetworkStateSettings(popularityExponent = -1.0) }
+        assertFailsWith<IllegalArgumentException> { NetworkStateSettings(sourceSites = -1) }
+        assertFailsWith<IllegalArgumentException> { NetworkStateSettings(bandwidthDeviation = -0.1) }
+        assertFailsWith<IllegalArgumentException> { NetworkStateSettings(burstPackets = 20.0) }
+        assertFailsWith<IllegalArgumentException> { NetworkStateSettings(peakRateFactor = 0.9) }
+        assertFailsWith<IllegalArgumentException> { StreamClass("x", 1.0, 1.mbps, dscp = 0, maxDelay = kotlin.time.Duration.ZERO) }
+    }
+
+    @Test
+    fun `streams follow their service class`() {
+        val topology = GalaxyTopologyGenerator(clusterCount = 2, meanGalaxySize = 10.0, meanClusterSize = 2.0, seed = 31L).generate()
+        val settings = NetworkStateSettings(bandwidthDeviation = 0.0, maxDelayDeviation = 0.0, peakRateDeviation = 0.0)
+        val mixMean = StreamClass.DEFAULT_MIX.sumOf { it.share * it.bandwidth.bitsPerSecond } / StreamClass.DEFAULT_MIX.sumOf { it.share }
+        val state =
+            NetworkStateGenerator(topology, 0.3, 200, Bandwidth(mixMean.toLong()), 4.0, 1.0, seed = 32L, settings = settings).generate()
+        val seen = mutableSetOf<String>()
+        state.streams.forEach { stream ->
+            // The mix averages to its own mean, so every tier keeps its absolute bitrate.
+            val streamClass =
+                StreamClass.DEFAULT_MIX.singleOrNull { kotlin.math.abs(it.bandwidth.bitsPerSecond - stream.bandwidth.bitsPerSecond) <= 1 }
+            assertNotNull(streamClass, "${stream.id}: ${stream.bandwidth} is a tier")
+            assertEquals(streamClass.dscp, stream.dscp)
+            assertEquals(streamClass.maxDelay, stream.maxDelay)
+            seen += streamClass.name
+            val fps = streamClass.frameRate
+            if (fps != null) {
+                val iFrame = stream.bandwidth.bitsPerSecond / 8.0 / fps * streamClass.iFrameFactor
+                val expected = minOf(iFrame, settings.maximumStreamBurst.bytes.toDouble()).coerceAtLeast(stream.packetSize.bytes.toDouble())
+                assertEquals(expected, stream.burst.bytes.toDouble(), 1.0, "${stream.id}: one I-frame")
+            } else {
+                assertTrue(stream.burst.bytes <= stream.packetSize.bytes * settings.maximumBurstPackets, "${stream.id}: a few packets")
+            }
+        }
+        assertEquals(StreamClass.DEFAULT_MIX.map { it.name }.toSet(), seen)
+        val hd = state.streams.count { it.dscp == 34 && it.maxDelay == StreamClass.HD.maxDelay && it.bandwidth == StreamClass.HD.bandwidth }
+        assertTrue(hd in 60..100, "about 40 % HD, got $hd of 200")
+    }
+
+    @Test
+    fun `popularity is Zipf-distributed and sources sit at a few sites`() {
+        val topology = GalaxyTopologyGenerator(clusterCount = 2, meanGalaxySize = 12.0, meanClusterSize = 2.0, seed = 41L).generate()
+
+        fun generate(settings: NetworkStateSettings) =
+            NetworkStateGenerator(topology, 0.2, 60, 10.mbps, 6.0, 1.0, seed = 42L, settings = settings).generate()
+
+        val zipf = generate(NetworkStateSettings(countDeviation = 0.0, popularityExponent = 1.0))
+        val flat = generate(NetworkStateSettings(countDeviation = 0.0, popularityExponent = 0.0))
+        val zipfCounts = zipf.streams.map { it.intent!!.receivers.size }.sorted()
+        val flatCounts = flat.streams.map { it.intent!!.receivers.size }.sorted()
+        assertTrue(flatCounts.last() <= 10, "equal popularity: every stream near the mean of 6: $flatCounts")
+        assertTrue(zipfCounts.last() >= 5 * zipfCounts[zipfCounts.size / 2], "a few streams are much more popular: $zipfCounts")
+        assertEquals(2, zipfCounts.first(), "the long tail has the fewest receivers")
+
+        val components = componentsOf(Routing(topology))
+        val sourceRouters = zipf.streams.map { it.intent!!.sourcePort.routerId }.toSet()
+        assertTrue(
+            sourceRouters.groupBy { components.getValue(it) }.values.all { it.size <= 2 },
+            "two source sites per component: $sourceRouters",
+        )
+        val anywhere = generate(NetworkStateSettings(sourceSites = 0)).streams.map { it.intent!!.sourcePort.routerId }.toSet()
+        assertTrue(anywhere.size > sourceRouters.size, "without sites, sources spread over many routers")
     }
 
     private fun generator(
@@ -494,6 +655,7 @@ class NetworkStateGeneratorTest {
         meanSubscribersPerStream,
         meanReplicationPointsPerStream,
         seed,
+        settings = UNIFORM,
     )
 
     private fun oneRouterTopology(
@@ -595,4 +757,16 @@ class NetworkStateGeneratorTest {
         val incoming: String,
         val outgoing: List<String>,
     )
+
+    private companion object {
+        val FLOW = FlowKey("2001:db8::1", "ff3e::1")
+
+        /** One stream class, equal popularity and sources anywhere: streams vary only around the given means. */
+        val UNIFORM =
+            NetworkStateSettings(
+                streamClasses = listOf(StreamClass("uniform", 1.0, 1.mbps, dscp = 34, maxDelay = 5.milliseconds)),
+                popularityExponent = 0.0,
+                sourceSites = 0,
+            )
+    }
 }

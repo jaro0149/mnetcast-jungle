@@ -9,6 +9,7 @@ import sk.open.topology.units.kilometers
 import sk.open.topology.units.mbps
 import sk.open.topology.units.megabytes
 import sk.open.topology.units.meters
+import sk.open.topology.units.mpps
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -17,32 +18,28 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.microseconds
+import kotlin.time.Duration.Companion.nanoseconds
 
 class ModelTest {
     @Test
     fun `buffer architectures calculate capacities reservations and multicast limits`() {
-        val shared = SharedBuffer(capacity = 10.megabytes, alpha = 1.0, multicastReserved = 2.megabytes)
-        assertEquals(10.megabytes, shared.totalCapacity(12))
-        assertEquals(2.megabytes, shared.reserved(12, 48))
-        assertEquals(6.megabytes, shared.multicastDepthCeiling(12, 48))
+        val fullyShared = SharedBuffer(capacity = 10.megabytes, perPortGuaranteed = 0.bytes, alpha = 1.0, multicastReserved = 2.megabytes)
+        assertEquals(10.megabytes, fullyShared.totalCapacity)
+        assertEquals(2.megabytes, fullyShared.reserved(12))
+        assertEquals(6.megabytes, fullyShared.multicastDepthCeiling(12))
 
-        val dedicated = DedicatedBuffer(perPort = 2.megabytes)
-        assertEquals(8.megabytes, dedicated.totalCapacity(4))
-        assertEquals(8.megabytes, dedicated.reserved(4, 8))
-        assertEquals(2.megabytes, dedicated.multicastDepthCeiling(4, 8))
-
-        val hybrid =
-            HybridBuffer(
+        val guaranteed =
+            SharedBuffer(
                 capacity = 20.megabytes,
                 perPortGuaranteed = 1.megabytes,
-                perQueueGuaranteed = 100.bytes,
-                headroom = 1.megabytes,
+                alpha = 1.0,
                 multicastReserved = 2.megabytes,
             )
-        assertEquals(5.megabytes + 800.bytes, hybrid.reserved(2, 8))
-        assertEquals(DataSize(15.megabytes.bytes - 800.bytes.bytes), hybrid.sharedPool(2, 8))
-        assertTrue(hybrid.multicastDepthCeiling(2, 8) > 3.megabytes)
+        assertEquals(4.megabytes, guaranteed.reserved(2))
+        assertEquals(16.megabytes, guaranteed.sharedPool(2))
+        assertEquals(11.megabytes, guaranteed.multicastDepthCeiling(2))
 
         val ingressVoq =
             VoqBuffer(
@@ -51,9 +48,9 @@ class ModelTest {
                 multicastQueueing = MulticastQueueing.INGRESS_FABRIC_QUEUES,
             )
         val egressVoq = ingressVoq.copy(multicastQueueing = MulticastQueueing.EGRESS)
-        assertEquals(4.gigabytes + 8.megabytes, ingressVoq.totalCapacity(5))
-        assertEquals(0.bytes, ingressVoq.reserved(5, 20))
-        assertEquals(4.gigabytes, ingressVoq.multicastDepthCeiling(5, 20))
+        assertEquals(4.gigabytes + 8.megabytes, ingressVoq.totalCapacity)
+        assertEquals(0.bytes, ingressVoq.reserved(5))
+        assertEquals(4.gigabytes, ingressVoq.multicastDepthCeiling(5))
         assertEquals(8.megabytes, egressVoq.multicastUsableCapacity)
     }
 
@@ -62,10 +59,12 @@ class ModelTest {
         assertFailsWith<IllegalArgumentException> { SharedBuffer(capacity = 0.bytes) }
         assertFailsWith<IllegalArgumentException> { SharedBuffer(alpha = 0.0) }
         assertFailsWith<IllegalArgumentException> { SharedBuffer(multicastReserved = 33.megabytes) }
-        assertFailsWith<IllegalArgumentException> { DedicatedBuffer(perPort = 0.bytes) }
+        assertFailsWith<IllegalArgumentException> { SharedBuffer(perPortGuaranteed = (-1).bytes) }
         assertFailsWith<IllegalArgumentException> { VoqBuffer(egressCapacity = 0.bytes) }
         assertFailsWith<IllegalArgumentException> { ForwardingEngine(-1) }
         assertFailsWith<IllegalArgumentException> { MulticastReplication(throughput = 0.gbps) }
+        assertFailsWith<IllegalArgumentException> { MulticastReplication(maxRoutes = 0) }
+        assertFailsWith<IllegalArgumentException> { MulticastReplication(maxOutgoingInterfaces = 0) }
         assertFailsWith<IllegalArgumentException> { RouterHardware(fabricSpeedup = Double.POSITIVE_INFINITY) }
         assertFailsWith<IllegalArgumentException> { RouterHardware(forwardingEngines = emptyList()) }
         assertFailsWith<IllegalArgumentException> {
@@ -104,6 +103,44 @@ class ModelTest {
     }
 
     @Test
+    fun `wrr shares bandwidth by packets and dwrr by bytes`() {
+        fun video(scheduler: SchedulerAlgorithm): Pair<Router, NetworkInterface> {
+            val topo =
+                topology("schedulers") {
+                    router("r") {
+                        qos("two-queues") {
+                            this.scheduler = scheduler
+                            queue(0, "data") {
+                                dscp(0)
+                                weight = 50
+                            }
+                            queue(1, "video") {
+                                dscp(34)
+                                weight = 50
+                            }
+                        }
+                        slot(0) { ports(1, 10.gbps) }
+                    }
+                }
+            val router = topo.router("r")
+            return router to router.interfaces.single()
+        }
+
+        val (dwrr, dwrrPort) = video(SchedulerAlgorithm.DWRR)
+        assertEquals(5.gbps, dwrr.minimumServiceRate(dwrrPort, dwrr.qos.queue(1), 500.bytes))
+
+        val (wrr, wrrPort) = video(SchedulerAlgorithm.WRR)
+        val queue = wrr.qos.queue(1)
+        assertEquals(5.gbps, wrr.minimumServiceRate(wrrPort, queue))
+        val smallPackets = wrr.minimumServiceRate(wrrPort, queue, 500.bytes)
+        assertEquals(10.0 * 518 / (518 + 1518), smallPackets.inGbps, 1e-9)
+        assertTrue(
+            wrr.queueingDelayBound(wrrPort, queue, 64_000.bytes, packetSize = 500.bytes) >
+                dwrr.queueingDelayBound(dwrrPort, dwrr.qos.queue(1), 64_000.bytes, packetSize = 500.bytes),
+        )
+    }
+
+    @Test
     fun `interface link and bundle formulas validate endpoints`() {
         val iface =
             NetworkInterface(
@@ -112,12 +149,11 @@ class ModelTest {
                 port = 2,
                 speed = 10.gbps,
                 mtu = 9000,
-                l2Overhead = 22.bytes,
                 shapingRate = 3.gbps,
             )
         assertEquals(3.gbps, iface.egressRate)
-        assertEquals(1022.bytes, iface.frameSize(1000.bytes))
-        assertEquals(9022.bytes, iface.maxFrameSize)
+        assertEquals(1018.bytes, iface.frameSize(1000.bytes))
+        assertEquals(9018.bytes, iface.maxFrameSize)
         assertTrue(iface.serializationDelay(1000.bytes).isPositive())
         assertFailsWith<IllegalArgumentException> { iface.copy(shapingRate = 11.gbps) }
         assertFailsWith<IllegalArgumentException> { iface.copy(mtu = 67) }
@@ -136,6 +172,60 @@ class ModelTest {
     }
 
     @Test
+    fun `sequential replication delays later copies`() {
+        fun router(
+            architecture: ReplicationArchitecture,
+            software: Boolean = false,
+        ) = topology("replication") {
+            router("r") {
+                hardware {
+                    fabricSpeedup = 1.0
+                    replication {
+                        this.architecture = architecture
+                        rate = 1.mpps
+                        if (software) softwareLatency = 100.microseconds
+                    }
+                }
+                slot(0, engine = 1) {
+                    port(name = "in", speed = 100.gbps)
+                    port(name = "local", speed = 20.gbps)
+                    repeat(3) { port(name = "remote$it", speed = 10.gbps) { forwardingEngine = 2 } }
+                }
+            }
+        }.router("r")
+        val packet = 1482.bytes // 1500 B frame: 100 ns on engine 1's 120 Gbps fabric uplink
+
+        val ingress = router(ReplicationArchitecture.INGRESS)
+
+        fun ifaces(r: Router) = listOf("local", "remote0", "remote1", "remote2").map(r::interfaceNamed)
+        val inPort = ingress.interfaceNamed("in")
+        val all = ifaces(ingress)
+        assertEquals(200.nanoseconds, ingress.replicationSkew(inPort, ingress.interfaceNamed("remote1"), all, packet))
+        assertEquals(
+            Duration.ZERO,
+            ingress.replicationSkew(inPort, ingress.interfaceNamed("local"), all, packet),
+            "local copies skip the fabric",
+        )
+        assertEquals(Duration.ZERO, ingress.replicationSkew(inPort, all[1], all.take(2), packet), "one remote copy waits for nothing")
+        assertEquals(ingress.transitDelay(inPort, all[1], packet), ingress.multicastTransitDelay(inPort, all[1], packet))
+
+        val egress = router(ReplicationArchitecture.EGRESS)
+        assertEquals(
+            Duration.ZERO,
+            egress.replicationSkew(egress.interfaceNamed("in"), egress.interfaceNamed("remote0"), ifaces(egress), packet),
+        )
+
+        val software = router(ReplicationArchitecture.EGRESS, software = true)
+        val swIn = software.interfaceNamed("in")
+        val swLocal = software.interfaceNamed("local")
+        assertTrue(software.hardware.replication.isSoftware)
+        assertEquals(3.microseconds, software.replicationSkew(swIn, swLocal, ifaces(software), packet), "4 copies at 1 Mpps")
+        assertEquals(software.transitDelay(swIn, swLocal, packet) + 100.microseconds, software.multicastTransitDelay(swIn, swLocal, packet))
+        assertFailsWith<IllegalArgumentException> { software.replicationSkew(swIn, swIn, ifaces(software), packet) }
+        assertFailsWith<IllegalArgumentException> { MulticastReplication(softwareLatency = (-1).microseconds) }
+    }
+
+    @Test
     fun `router calculates engine locality transit queue service and packet rate`() {
         val topo =
             topology("router-calculations") {
@@ -146,7 +236,7 @@ class ModelTest {
                         switchingMode = SwitchingMode.CUT_THROUGH
                         fabricSpeedup = 1.5
                         buffer = SharedBuffer(capacity = 10.megabytes)
-                        engine(2) { buffer = DedicatedBuffer(perPort = 1.megabytes) }
+                        engine(2) { buffer = SharedBuffer(capacity = 4.megabytes) }
                     }
                     qos("two-queues") {
                         queue(0, "bulk") { weight = 3 }
@@ -183,7 +273,6 @@ class ModelTest {
             router.queueingDelayBound(local, router.qos.queue(0), 1000.bytes, rate = 1.gbps, peakRate = 500.mbps)
         }
         assertFailsWith<IllegalArgumentException> { router.queueingDelayBound(local, router.qos.queue(0), 10.bytes, maxPacket = 11.bytes) }
-        assertTrue(router.packetRateOversubscription > 0.0)
     }
 
     @Test
@@ -217,28 +306,22 @@ class ModelTest {
         val twistedPair = TwistedPair(phyLatency = 10.microseconds)
         assertEquals(100.meters, twistedPair.maxLength)
         assertTrue(twistedPair.delay(50.meters) > 10.microseconds)
-        assertTrue(Coax().equipmentDelay(1.kilometers) == Defaults.COAX_ACCESS_LATENCY)
-        assertEquals(2, DslTechnology.values().size - 1)
 
-        val smf = SingleModeFibre(regeneratorSpacing = 600.kilometers)
-        assertEquals(1, smf.regeneratorsOver(1200.kilometers))
-        assertEquals(0, smf.regeneratorsOver(100.kilometers))
+        val smf = SingleModeFibre(terminalLatency = 50.microseconds)
+        assertEquals(SingleModeFibre().delay(10.kilometers) + 50.microseconds, smf.delay(10.kilometers))
         val mmf = MultiModeFibre(MultiModeGrade.OM4)
         assertEquals(400.meters, mmf.maxLength)
-        assertEquals(kotlin.time.Duration.ZERO, mmf.equipmentDelay(100.meters))
-        assertTrue(HollowCoreFibre().delay(1.kilometers) < SingleModeFibre().delay(1.kilometers))
+        assertEquals(100.meters.lightTravelTime(mmf.groupIndex), mmf.delay(100.meters))
 
         val relay = RadioRelay(maxHopLength = 50.kilometers, perHopLatency = 100.microseconds)
         assertEquals(1, relay.hopsOver(1.kilometers))
         assertEquals(2, relay.hopsOver(51.kilometers))
-        assertEquals(200.microseconds, relay.equipmentDelay(51.kilometers))
-        assertEquals(Satellite(orbit = Orbit.LEO).altitude, Satellite(orbit = Orbit.LEO).slantRange(0.kilometers))
+        assertEquals(51.kilometers.lightTravelTime(1.0003) + 200.microseconds, relay.delay(51.kilometers))
         assertFailsWith<IllegalArgumentException> {
             TwistedPair(category = TwistedPairCategory.CAT8).let {
                 Link("too-long", InterfaceRef("a", "p"), InterfaceRef("b", "p"), 31.meters, it)
             }
         }
-        assertFailsWith<IllegalArgumentException> { Satellite(minElevationDegrees = 90.0) }
         assertIs<WirelessMedium>(FreeSpaceOptics())
     }
 }

@@ -38,7 +38,10 @@ object Defaults {
     /** Layer-3 MTU in bytes; 1500 is the standard Ethernet payload size. */
     const val MTU = 1500
 
-    /** Bytes added to every layer-3 packet on an untagged Ethernet port: 14 B header + 4 B FCS. */
+    /**
+     * Bytes added to every layer-3 packet on a port: untagged Ethernet, 14 B header + 4 B FCS. Used for
+     * serialization delay only; port demand is compared at layer 3.
+     */
     val L2_OVERHEAD = 18.bytes
 
     /** Line-card type label of a slot when none is given. Informational only. */
@@ -90,25 +93,25 @@ object Defaults {
     /** Where copies are made. Egress replication is the most common design. */
     val REPLICATION_ARCHITECTURE = ReplicationArchitecture.EGRESS
 
-    /** Whether multicast replication is done in hardware (ASIC) rather than by the CPU. */
-    const val HARDWARE_REPLICATION = true
+    /** Multicast routing entries a router can hold; a mid-range router supports some tens of thousands. */
+    const val MULTICAST_ROUTE_LIMIT = 32_000
+
+    /** Outgoing-interface entries over all multicast routes (replication table size). */
+    const val MULTICAST_OUTGOING_INTERFACE_LIMIT = 128_000
 
     // ----------------------------------------------------------------- Forwarding engines / buffers
 
     /** Id of the forwarding engine that slots use when none is given. Single-chip boxes have only this one. */
     const val FORWARDING_ENGINE_ID = 0
 
-    /** Total memory of a [SharedBuffer] or [HybridBuffer]. Typical on-chip buffer of a mid-range ASIC. */
+    /** Total memory of a [SharedBuffer]. Typical on-chip buffer of a mid-range ASIC. */
     val SHARED_BUFFER_CAPACITY = 32.megabytes
 
-    /** Dynamic-threshold factor of shared/hybrid buffers. See [SharedBuffer.alpha]. */
+    /** Dynamic-threshold factor of a [SharedBuffer]. See [SharedBuffer.alpha]. */
     const val BUFFER_ALPHA = 1.0
 
-    /** Memory per port of a [DedicatedBuffer]. */
-    val DEDICATED_BUFFER_PER_PORT = 512.kilobytes
-
-    /** Guaranteed (non-shared) memory per port of a [HybridBuffer]. */
-    val HYBRID_PER_PORT_GUARANTEED = 64.kilobytes
+    /** Guaranteed (non-shared) memory per port of a [SharedBuffer]. */
+    val PER_PORT_GUARANTEED_BUFFER = 64.kilobytes
 
     /** Deep ingress (VOQ) memory per forwarding engine of a [VoqBuffer], typically off-chip HBM/DRAM. */
     val VOQ_INGRESS_CAPACITY = 4.gigabytes
@@ -120,6 +123,12 @@ object Defaults {
     val VOQ_MULTICAST_QUEUEING = MulticastQueueing.EGRESS
 
     // ----------------------------------------------------------------- Links
+
+    /**
+     * Reference bandwidth of the automatic link metric ([Link.autoMetric]): a link of this capacity
+     * costs 1. 1 Tbps keeps the usual speeds apart: 1G = 1000, 10G = 100, 100G = 10, 400G = 2.
+     */
+    val REFERENCE_BANDWIDTH = 1.tbps
 
     /** Length of a link when none is given. */
     val LINK_LENGTH = 1.kilometers
@@ -136,23 +145,8 @@ object Defaults {
     /** Transmit + receive PHY latency of a 10GBASE-T link, one direction. */
     val TWISTED_PAIR_PHY_LATENCY = 2.5.microseconds
 
-    /** Velocity factor of foam-dielectric HFC coax. */
-    const val COAX_VELOCITY_FACTOR = 0.87
-
-    /** DOCSIS scheduling + interleaving delay, averaged over both directions. */
-    val COAX_ACCESS_LATENCY = 1.milliseconds
-
-    /** DSL technology. */
-    val DSL_TECHNOLOGY = DslTechnology.VDSL2
-
-    /** Velocity factor of a PE-insulated telephone pair. */
-    const val DSL_VELOCITY_FACTOR = 0.67
-
     /** Group index of G.652 single-mode fibre at 1550 nm. */
     const val SMF_GROUP_INDEX = 1.4682
-
-    /** Latency of one optical-electrical-optical regenerator. */
-    val REGENERATOR_LATENCY = 20.microseconds
 
     /** Multi-mode fibre grade. */
     val MMF_GRADE = MultiModeGrade.OM4
@@ -160,23 +154,11 @@ object Defaults {
     /** Group index of graded-index multi-mode fibre at 850 nm. */
     const val MMF_GROUP_INDEX = 1.49
 
-    /** Group index of hollow-core fibre. */
-    const val HCF_GROUP_INDEX = 1.003
-
     /** Frequency band of a radio relay. */
     val RADIO_BAND = RadioBand.MICROWAVE
 
     /** Longest free-space optics link. */
     val FSO_MAX_LENGTH = 5.kilometers
-
-    /** Satellite orbit class. */
-    val SATELLITE_ORBIT = Orbit.GEO
-
-    /** Satellite modem, MAC scheduling and gateway processing latency. */
-    val SATELLITE_PROCESSING_LATENCY = 10.milliseconds
-
-    /** Lowest usable elevation angle of a satellite at the earth stations. */
-    const val SATELLITE_MIN_ELEVATION_DEGREES = 10.0
 
     // ----------------------------------------------------------------- Runtime: multicast streams
 

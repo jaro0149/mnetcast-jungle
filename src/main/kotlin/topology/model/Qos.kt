@@ -16,7 +16,10 @@ enum class SchedulerAlgorithm {
      */
     STRICT_PRIORITY,
 
-    /** Weighted round robin: queues served in turn, `weight` packets per round. Unfair with mixed packet sizes. */
+    /**
+     * Weighted round robin: queues served in turn, `weight` packets per round. A queue of small packets gets
+     * less bandwidth than its weight suggests (see [sk.open.topology.model.Router.minimumServiceRate]).
+     */
     WRR,
 
     /** Deficit weighted round robin: like [WRR], but weights are in bytes, so bandwidth sharing is fair regardless of packet size. */

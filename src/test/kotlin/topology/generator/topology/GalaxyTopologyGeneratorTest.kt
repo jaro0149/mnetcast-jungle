@@ -3,10 +3,16 @@ package sk.open.topology.generator.topology
 import sk.open.topology.model.Defaults
 import sk.open.topology.model.FreeSpaceOptics
 import sk.open.topology.model.InterfaceRef
+import sk.open.topology.model.Link
 import sk.open.topology.model.MultiModeFibre
 import sk.open.topology.model.RadioRelay
 import sk.open.topology.model.TwistedPair
+import sk.open.topology.model.VoqBuffer
+import sk.open.topology.model.WirelessMedium
+import sk.open.topology.units.Bandwidth
+import sk.open.topology.units.gbps
 import sk.open.topology.units.kilometers
+import sk.open.topology.units.sum
 import java.util.Random
 import kotlin.math.abs
 import kotlin.math.max
@@ -15,6 +21,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.microseconds
 
 /** Tests for the deterministic topology planning and model emission of [GalaxyTopologyGenerator]. */
 class GalaxyTopologyGeneratorTest {
@@ -465,8 +472,39 @@ class GalaxyTopologyGeneratorTest {
     }
 
     @Test
+    fun `samples link metrics around the automatic capacity-derived metric`() {
+        val unbiased = GalaxySettings(links = GalaxyLinkSettings.UNBIASED_METRICS)
+        val topology = GalaxyTopologyGenerator(30, 14.0, 1.0, seed = 2030L, settings = unbiased).generate()
+        val groups = topology.links.filter { it.bundle == null }.map { listOf(it) } + topology.bundles.map { it.members }
+        val ratios = mutableListOf<Double>()
+        var withoutOverride = 0
+        var asymmetric = 0
+        groups.forEach { members ->
+            val link = members.first()
+            val automatic = Link.autoMetric(members.map { topology.capacityOf(it) }.sum())
+            val forward = topology.metricOf(link, link.a.routerId)
+            val reverse = topology.metricOf(link, link.b.routerId)
+            assertTrue(forward >= 1 && reverse >= 1)
+            assertEquals(link.metric ?: automatic, forward)
+            assertTrue(members.all { it.metric == link.metric && it.reverseMetric == link.reverseMetric })
+            if (link.metric == null) withoutOverride++
+            if (forward != reverse) asymmetric++
+            ratios += forward.toDouble() / automatic
+        }
+        val mean = ratios.average()
+        val deviation = kotlin.math.sqrt(ratios.map { (it - mean) * (it - mean) }.average())
+        assertEquals(1.0, mean, 0.03, "metrics are centred on the automatic metric")
+        assertEquals(0.25, deviation, 0.05, "standard deviation is a quarter of the automatic metric")
+        assertTrue(withoutOverride > 0, "some samples round to the automatic metric")
+        assertTrue(withoutOverride < groups.size / 2, "most links get an override")
+        assertTrue(asymmetric in 1..groups.size / 10, "a few links are asymmetric, got $asymmetric of ${groups.size}")
+    }
+
+    @Test
     fun `samples plausible sizes and mostly default settings with multiple media`() {
-        val topology = GalaxyTopologyGenerator(30, 14.0, 1.0, seed = 2025L).generate()
+        // Lengths drawn per link (not from router positions), so that the default length is the most common one.
+        val independent = GalaxySettings(links = GalaxyLinkSettings(geographicLengths = false))
+        val topology = GalaxyTopologyGenerator(30, 14.0, 1.0, seed = 2025L, settings = independent).generate()
         val galaxies = topology.routers.filter { it.id.startsWith("g") }.groupBy { it.id.substringBefore('-') }
         val meanSize = galaxies.values.map { it.size }.average()
         assertTrue(meanSize in 12.5..15.5, "Sampled mean galaxy size was $meanSize")
@@ -654,5 +692,160 @@ class GalaxyTopologyGeneratorTest {
                 .distinct()
                 .size,
         )
+    }
+
+    @Test
+    fun `link lengths follow router positions`() {
+        val topology = GalaxyTopologyGenerator(12, 10.0, 2.0, seed = 77L).generate()
+        val lengths = HashMap<Pair<String, String>, Double>()
+        topology.links.forEach { link ->
+            val (a, b) = listOf(link.a.routerId, link.b.routerId).sorted()
+            lengths[a to b] = link.length.inKilometers
+        }
+
+        fun length(
+            a: String,
+            b: String,
+        ) = lengths[if (a < b) a to b else b to a]
+
+        // Lengths are distances times 1.2..1.5, so a direct link is at most 1.5 / 1.2 times a two-hop detour.
+        var triangles = 0
+        val neighbours = lengths.keys.flatMap { (a, b) -> listOf(a to b, b to a) }.groupBy({ it.first }, { it.second })
+        neighbours.forEach { (b, around) ->
+            around.forEach { a ->
+                around.filter { it > a }.forEach { c ->
+                    length(a, c)?.let { direct ->
+                        triangles++
+                        val detour = length(a, b)!! + length(b, c)!!
+                        assertTrue(direct <= detour * 1.25 + 0.011, "$a-$c is $direct km, but $a-$b-$c only $detour km")
+                    }
+                }
+            }
+        }
+        assertTrue(triangles > 10, "the topology has triangles to check, got $triangles")
+
+        val coreLinks =
+            topology.links.filter { link ->
+                listOf(link.a, link.b).all {
+                    it.routerId.contains("-core-") && it.routerId.substringBefore('-') == link.a.routerId.substringBefore('-')
+                }
+            }
+        assertTrue(coreLinks.isNotEmpty() && coreLinks.all { it.length.inKilometers < 0.5 }, "core routers of a galaxy share a site")
+        val regions = topology.links.groupBy { topology.interfaceAt(it.a).description!!.removeSuffix(" link") }
+        val mean = { region: String -> regions.getValue(region).map { it.length.inKilometers }.average() }
+        assertTrue(mean("inter-galaxy") > 2 * mean("intra-galaxy"), "galaxies are farther apart than their routers")
+        topology.links.forEach { link ->
+            val km = link.length.inKilometers
+            when (link.medium) {
+                is MultiModeFibre -> assertTrue(km <= 0.39, "${link.id}: multi-mode over $km km")
+                is TwistedPair -> assertTrue(km <= 0.099, "${link.id}: twisted pair over $km km")
+                is FreeSpaceOptics -> assertTrue(km <= 4.9, "${link.id}: free-space optics over $km km")
+                is RadioRelay -> assertTrue(km <= 45.0, "${link.id}: radio relay over $km km")
+                else -> assertTrue(km >= 0.01)
+            }
+        }
+        assertTrue(topology.links.any { it.medium is MultiModeFibre || it.medium is TwistedPair }, "short in-site links use cheap media")
+        assertFailsWith<IllegalArgumentException> { GalaxyLinkSettings(routeFactor = 0.9..1.2) }
+    }
+
+    @Test
+    fun `biases link metrics by role, region and medium`() {
+        val links = GalaxyLinkSettings(metricStandardDeviation = 0.0, asymmetricMetricProbability = 0.0, radioRelayShare = 0.1)
+        val factors =
+            mapOf(
+                "inter-galaxy" to links.interGalaxyMetricFactor,
+                "inter-cluster" to links.interClusterMetricFactor,
+                "island" to links.islandMetricFactor,
+            )
+        val seen = mutableSetOf<String>()
+        listOf(1L, 2L, 3L).forEach { seed ->
+            val settings = GalaxySettings(structure = GalaxyStructureSettings(islandProbability = 1.0), links = links)
+            val topology = GalaxyTopologyGenerator(4, 10.0, 2.0, seed = seed, settings = settings).generate()
+            val groups = topology.links.filter { it.bundle == null }.map { listOf(it) } + topology.bundles.map { it.members }
+            groups.forEach { members ->
+                val link = members.first()
+                val region = topology.interfaceAt(link.a).description!!.removeSuffix(" link")
+                val core = listOf(link.a, link.b).all { it.routerId.contains("-${RouterTierRole.CORE.label}-") }
+                val place = factors[region] ?: if (core) links.coreMetricFactor else 1.0
+                val wireless = link.medium is WirelessMedium
+                val automatic = Link.autoMetric(members.map { topology.capacityOf(it) }.sum())
+                val factor = place * if (wireless) links.wirelessMetricFactor else 1.0
+                val expected = (automatic * factor).roundToInt().coerceIn(1, Link.MAX_METRIC)
+                assertEquals(expected, topology.metricOf(link, link.a.routerId), "${link.id} ($region, core=$core, wireless=$wireless)")
+                assertEquals(link.metric, link.reverseMetric ?: link.metric, "symmetric")
+                seen +=
+                    if (region in factors) {
+                        region
+                    } else if (core) {
+                        "core"
+                    } else {
+                        "intra-galaxy"
+                    }
+                if (wireless) seen += "wireless"
+            }
+        }
+        assertEquals(setOf("core", "intra-galaxy", "inter-galaxy", "inter-cluster", "island", "wireless"), seen)
+    }
+
+    @Test
+    fun `applies and validates public generator settings`() {
+        val settings =
+            GalaxySettings(
+                structure = GalaxyStructureSettings(islandProbability = 1.0, oneBridgeProbability = 0.0, twoBridgeProbability = 0.0),
+                links =
+                    GalaxyLinkSettings.UNBIASED_METRICS.copy(
+                        metricStandardDeviation = 0.0,
+                        multiModeFibreShare = 0.0,
+                        twistedPairShare = 0.0,
+                        radioRelayShare = 0.0,
+                        freeSpaceOpticsShare = 0.0,
+                        jumboMtuProbability = 1.0,
+                    ),
+                routers =
+                    GalaxyRouterSettings(
+                        coreVoqBufferProbability = 1.0,
+                        voqBufferProbability = 0.0,
+                        capacityStep = 0.0,
+                        coreRendezvousPointProbability = 0.0,
+                        rendezvousPointProbability = 1.0,
+                        multicastRouteLimit = 400,
+                        multicastOutgoingInterfaceLimit = 2000,
+                        accessMulticastStateShare = 0.5,
+                        softwareReplicationProbability = 1.0,
+                        softwareReplicationThroughput = 1.gbps,
+                    ),
+            )
+        val topology = GalaxyTopologyGenerator(3, 8.0, 2.0, seed = 5L, settings = settings).generate()
+
+        assertTrue(topology.routers.any { it.id.startsWith(RouterTierRole.ISLAND.label) })
+        assertTrue(topology.routers.none { it.id.startsWith(RouterTierRole.BRIDGE.label) })
+        assertTrue(topology.links.all { it.metric == null && it.reverseMetric == null })
+        assertTrue(topology.links.all { it.medium == Defaults.LINK_MEDIUM })
+        assertTrue(topology.routers.flatMap { it.interfaces }.all { it.mtu == JUMBO_MTU })
+        topology.routers.forEach { router ->
+            val deep = router.id.contains("-core-") || router.id.startsWith(RouterTierRole.BRIDGE.label)
+            assertTrue(router.hardware.forwardingEngines.all { (it.buffer is VoqBuffer) == deep }, router.id)
+            val small = router.id.contains("-access-") || router.id.startsWith(RouterTierRole.ISLAND.label)
+            assertEquals(if (small) 200 else 400, router.hardware.replication.maxRoutes, router.id)
+            assertEquals(if (small) 1000 else 2000, router.hardware.replication.maxOutgoingInterfaces, router.id)
+            assertEquals(if (small) 100.microseconds else null, router.hardware.replication.softwareLatency, router.id)
+            assertEquals(small, router.hardware.replication.throughput <= 1.gbps, router.id)
+        }
+        val firstCore = topology.routers.first { it.id.contains("-core-") }.id
+        val transport = topology.routers.filter { it.id.contains("-transport-") }.map { it.id }
+        assertEquals((listOf(firstCore) + transport).sorted(), topology.rendezvousPointCandidates.sorted())
+
+        assertFailsWith<IllegalArgumentException> { GalaxyStructureSettings(oneBridgeProbability = 0.7, twoBridgeProbability = 0.4) }
+        assertFailsWith<IllegalArgumentException> { GalaxyLinkSettings(multiModeFibreShare = 0.6, twistedPairShare = 0.6) }
+        assertFailsWith<IllegalArgumentException> { GalaxyLinkSettings(metricStandardDeviation = -0.1) }
+        assertFailsWith<IllegalArgumentException> { GalaxyLinkSettings(coreMetricFactor = 0.0) }
+        assertFailsWith<IllegalArgumentException> { GalaxyRouterSettings(capacityStep = 0.5) }
+        assertFailsWith<IllegalArgumentException> { GalaxyRouterSettings(rendezvousPointProbability = 1.5) }
+        assertFailsWith<IllegalArgumentException> { GalaxyRouterSettings(multicastRouteLimit = 0) }
+        assertFailsWith<IllegalArgumentException> { GalaxyRouterSettings(accessMulticastStateShare = 0.0) }
+        assertFailsWith<IllegalArgumentException> { GalaxyRouterSettings(softwareReplicationProbability = -0.1) }
+        assertFailsWith<IllegalArgumentException> { GalaxyRouterSettings(softwareReplicationLatency = (-1).microseconds) }
+        assertFailsWith<IllegalArgumentException> { GalaxyRouterSettings(softwareReplicationThroughput = Bandwidth.ZERO) }
+        assertFailsWith<IllegalArgumentException> { GaussianCount(mean = 2.0, standardDeviation = 1.0, minimum = 3, maximum = 2) }
     }
 }

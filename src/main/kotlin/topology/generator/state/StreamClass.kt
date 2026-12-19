@@ -1,0 +1,64 @@
+package sk.open.topology.generator.state
+
+import sk.open.topology.units.Bandwidth
+import sk.open.topology.units.mbps
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+
+/**
+ * A service class of generated streams: what the stream carries decides its bitrate, marking, delay budget and
+ * burst. [NetworkStateGenerator] draws each stream's class by [share] among
+ * [NetworkStateSettings.streamClasses].
+ *
+ * Video is sent frame by frame: an encoder emits a frame every `1 / frameRate`, and intra-coded (I) frames are
+ * several times larger than the average frame. A video stream's burst is one I-frame,
+ * `bandwidth / frameRate x iFrameFactor` (capped by [NetworkStateSettings.maximumStreamBurst]). Classes without
+ * a [frameRate] (e.g. market data) send small bursts of packets ([NetworkStateSettings.burstPackets]).
+ *
+ * @property name label of the class.
+ * @property share relative frequency among the classes; positive.
+ * @property bandwidth typical bitrate (the tier); the generator scales all tiers by one factor so that the mix
+ * averages to its mean stream bandwidth.
+ * @property dscp marking, in `0..63`.
+ * @property maxDelay mean delay budget through the network.
+ * @property frameRate frames per second of a video class; `null` for traffic that is not sent in frames.
+ * @property iFrameFactor size of an I-frame relative to the average frame; at least 1.
+ */
+data class StreamClass(
+    val name: String,
+    val share: Double,
+    val bandwidth: Bandwidth,
+    val dscp: Int,
+    val maxDelay: Duration,
+    val frameRate: Double? = null,
+    val iFrameFactor: Double = 1.0,
+) {
+    init {
+        require(share.isFinite() && share > 0.0) { "Stream class $name: share must be positive" }
+        require(bandwidth > Bandwidth.ZERO) { "Stream class $name: bandwidth must be positive" }
+        require(dscp in 0..63) { "Stream class $name: DSCP $dscp not in 0..63" }
+        require(maxDelay.isPositive()) { "Stream class $name: delay budget must be positive" }
+        require(frameRate == null || (frameRate.isFinite() && frameRate > 0.0)) { "Stream class $name: frame rate must be positive" }
+        require(iFrameFactor.isFinite() && iFrameFactor >= 1.0) { "Stream class $name: I-frame factor must be at least 1" }
+    }
+
+    companion object {
+        /** Standard-definition TV channel: AF41, 25 frames/s. */
+        val SD = StreamClass("sd-tv", 0.35, 3.5.mbps, dscp = 34, maxDelay = 100.milliseconds, frameRate = 25.0, iFrameFactor = 4.0)
+
+        /** High-definition TV channel: AF41, 50 frames/s. */
+        val HD = StreamClass("hd-tv", 0.40, 10.mbps, dscp = 34, maxDelay = 100.milliseconds, frameRate = 50.0, iFrameFactor = 4.0)
+
+        /** Ultra-HD TV channel: AF42, 50 frames/s. */
+        val UHD = StreamClass("uhd-tv", 0.15, 30.mbps, dscp = 36, maxDelay = 150.milliseconds, frameRate = 50.0, iFrameFactor = 4.0)
+
+        /** Contribution feed between studios: lightly compressed, intra-only (every frame alike), CS5, tight budget. */
+        val CONTRIBUTION = StreamClass("contribution", 0.05, 300.mbps, dscp = 40, maxDelay = 10.milliseconds, frameRate = 50.0)
+
+        /** Market data: small packets in short bursts, CS4, a budget of a millisecond. */
+        val MARKET_DATA = StreamClass("market-data", 0.05, 5.mbps, dscp = 32, maxDelay = 1.milliseconds)
+
+        /** An IPTV-heavy mix with some contribution feeds and market data; averages about 25 Mbps. */
+        val DEFAULT_MIX: List<StreamClass> = listOf(SD, HD, UHD, CONTRIBUTION, MARKET_DATA)
+    }
+}

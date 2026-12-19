@@ -139,6 +139,14 @@ enum class SwitchingMode {
  *
  * where `F_s` is the number of outgoing copies of stream `s` on this router.
  *
+ * The multicast state tables are limited too, independently of the traffic:
+ * - **routes**: multicast routing entries ((S,G) / (*,G)), one per stream the router forwards or is
+ *   rendezvous point for: `routes <= maxRoutes`
+ * - **outgoing interfaces**: entries of all outgoing interface lists (the replication / MET table):
+ *   `sum over streams of F_s <= maxOutgoingInterfaces`
+ *
+ * A router whose tables are full cannot install state for more streams: they are not forwarded.
+ *
  * Example: one 2 Gbps stream of 1000 B packets to 8 ports needs
  * 16 Gbps of replication throughput and 2 M copies/s of replication rate.
  *
@@ -147,20 +155,34 @@ enum class SwitchingMode {
  * @property rate logical output packet copies per second ("multicast replication rate").
  * Not necessarily equal to the number of physical ASIC copy operations. Must be positive.
  * @property architecture where copies are created; determines internal fabric demand.
- * @property hardwareAccelerated `true` when multicast stays on the ASIC fast path; `false` means
- * replication falls back to the CPU / software path, with much higher latency and jitter and a
- * much lower throughput ceiling. Usually the first thing to verify for a multicast deployment.
+ * @property maxRoutes most multicast routing entries the router can hold
+ * ([sk.open.topology.runtime.NetworkState.multicastRoutes]). Must be positive.
+ * @property maxOutgoingInterfaces most outgoing-interface entries over all its multicast routes
+ * ([sk.open.topology.runtime.NetworkState.outgoingInterfaceEntries]). Must be positive.
+ * @property softwareLatency `null` if the router replicates multicast in hardware. Otherwise multicast takes the
+ * CPU path: every multicast packet is delayed by this latency ([Router.multicastTransitDelay]), the copies are
+ * made one after another at [rate] ([Router.replicationSkew]), and [rate] and [throughput] are the CPU's
+ * ceilings, typically far below a chip's (e.g. 100 us, 300 kpps, 2 Gbps). [architecture] does not apply then.
+ * Not negative.
  */
 data class MulticastReplication(
     val throughput: Bandwidth = Defaults.REPLICATION_THROUGHPUT,
     val rate: PacketRate = Defaults.REPLICATION_RATE,
     val architecture: ReplicationArchitecture = Defaults.REPLICATION_ARCHITECTURE,
-    val hardwareAccelerated: Boolean = Defaults.HARDWARE_REPLICATION,
+    val maxRoutes: Int = Defaults.MULTICAST_ROUTE_LIMIT,
+    val maxOutgoingInterfaces: Int = Defaults.MULTICAST_OUTGOING_INTERFACE_LIMIT,
+    val softwareLatency: Duration? = null,
 ) {
     init {
         require(throughput > Bandwidth.ZERO) { "Replication throughput must be positive" }
         require(rate > PacketRate.ZERO) { "Replication rate must be positive" }
+        require(maxRoutes > 0) { "Multicast route limit must be positive, was $maxRoutes" }
+        require(maxOutgoingInterfaces > 0) { "Outgoing interface limit must be positive, was $maxOutgoingInterfaces" }
+        require(softwareLatency == null || !softwareLatency.isNegative()) { "Software replication latency must not be negative" }
     }
+
+    /** `true` if multicast is replicated on the CPU ([softwareLatency] is set). */
+    val isSoftware: Boolean get() = softwareLatency != null
 }
 
 /**

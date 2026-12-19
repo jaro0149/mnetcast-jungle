@@ -291,7 +291,6 @@ class RuntimeTest {
                         replication {
                             throughput = 1.gbps
                             rate = 1.mpps
-                            hardwareAccelerated = false
                         }
                         forwardingRate = 1.mpps
                         switchingMode = SwitchingMode.STORE_AND_FORWARD
@@ -317,7 +316,6 @@ class RuntimeTest {
         assertTrue(overloaded.errors.any { it.message.contains("MTU") })
         assertTrue(overloaded.errors.any { it.message.contains("overloaded") })
         assertTrue(overloaded.errors.any { it.message.contains("budget") })
-        assertTrue(overloaded.findings.any { it.severity == Severity.WARNING })
     }
 
     private fun simpleTopology() =

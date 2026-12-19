@@ -1,9 +1,7 @@
 package sk.open.topology.generator.topology
 
-import sk.open.topology.model.DedicatedBuffer
 import sk.open.topology.model.Defaults
 import sk.open.topology.model.FreeSpaceOptics
-import sk.open.topology.model.HybridBuffer
 import sk.open.topology.model.InterfaceRef
 import sk.open.topology.model.MultiModeFibre
 import sk.open.topology.model.MultiModeGrade
@@ -105,17 +103,15 @@ class TopologyEmitterTest {
     }
 
     @Test
-    fun `matches link mtu and encapsulation while varying interface profiles`() {
+    fun `matches link mtu while varying interface profiles`() {
         val topology = createTopology("interface-profiles", 150, LinkRegion.INTER_CLUSTER, 71L)
 
         topology.links.forEach { link ->
             val first = topology.interfaceAt(link.a)
             val second = topology.interfaceAt(link.b)
             assertEquals(first.mtu, second.mtu, link.id)
-            assertEquals(first.l2Overhead, second.l2Overhead, link.id)
         }
         assertTrue(topology.routers.flatMap { it.interfaces }.any { it.mtu != Defaults.MTU })
-        assertTrue(topology.routers.flatMap { it.interfaces }.any { it.l2Overhead != Defaults.L2_OVERHEAD })
         assertTrue(topology.routers.flatMap { it.interfaces }.any { it.shapingRate != null })
         assertHardwareMatchesInterfaces(topology)
     }
@@ -127,12 +123,12 @@ class TopologyEmitterTest {
 
         topology.routers.forEach { router ->
             val expectedEngineCount =
-                (connectionCount + GalaxyGeneratorSettings.MAXIMUM_PORTS_PER_SLOT - 1) /
-                    GalaxyGeneratorSettings.MAXIMUM_PORTS_PER_SLOT
+                (connectionCount + MAXIMUM_PORTS_PER_SLOT - 1) /
+                    MAXIMUM_PORTS_PER_SLOT
             assertEquals(connectionCount, router.interfaces.size)
             assertEquals(expectedEngineCount, router.slots.size)
             assertEquals(expectedEngineCount, router.hardware.forwardingEngines.size)
-            assertTrue(router.slots.all { it.interfaces.size <= GalaxyGeneratorSettings.MAXIMUM_PORTS_PER_SLOT })
+            assertTrue(router.slots.all { it.interfaces.size <= MAXIMUM_PORTS_PER_SLOT })
             assertEquals(
                 expectedEngineCount,
                 router.interfaces
@@ -153,22 +149,20 @@ class TopologyEmitterTest {
         val topology = TopologyEmitter(Random(53L)).emit("setting-variance", plan)
         val hardware = topology.routers.map { it.hardware }
         val buffers = hardware.flatMap { it.forwardingEngines }.map { it.buffer }
-        val hybridBuffers = buffers.filterIsInstance<HybridBuffer>()
+        val sharedBuffers = buffers.filterIsInstance<SharedBuffer>()
         val qosPolicies = topology.routers.map { it.qos }
 
         assertEquals(Defaults.SWITCH_FABRIC_BANDWIDTH, mostCommon(hardware.map { it.switchFabricBandwidth }))
         assertEquals(Defaults.FORWARDING_RATE, mostCommon(hardware.map { it.forwardingRate }))
         assertEquals(Defaults.REPLICATION_THROUGHPUT, mostCommon(hardware.map { it.replication.throughput }))
         assertEquals(Defaults.REPLICATION_RATE, mostCommon(hardware.map { it.replication.rate }))
-        assertEquals(Defaults.SWITCHING_MODE, mostCommon(hardware.map { it.switchingMode }))
+        assertTrue(hardware.all { it.switchingMode == Defaults.SWITCHING_MODE }, "the generator always stores and forwards")
         assertEquals(Defaults.HARDWARE_MODEL, mostCommon(hardware.map { it.model }))
-        assertEquals(HybridBuffer::class, mostCommon(buffers.map { it::class }))
-        assertEquals(Defaults.SHARED_BUFFER_CAPACITY, mostCommon(hybridBuffers.map { it.capacity }))
-        assertEquals(Defaults.HYBRID_PER_PORT_GUARANTEED, mostCommon(hybridBuffers.map { it.perPortGuaranteed }))
-        assertEquals(DataSize.ZERO, mostCommon(hybridBuffers.map { it.perQueueGuaranteed }))
-        assertEquals(DataSize.ZERO, mostCommon(hybridBuffers.map { it.headroom }))
-        assertEquals(Defaults.BUFFER_ALPHA, mostCommon(hybridBuffers.map { it.alpha }))
-        assertEquals(DataSize.ZERO, mostCommon(hybridBuffers.map { it.multicastReserved }))
+        assertEquals(SharedBuffer::class, mostCommon(buffers.map { it::class }))
+        assertEquals(Defaults.SHARED_BUFFER_CAPACITY, mostCommon(sharedBuffers.map { it.capacity }))
+        assertEquals(Defaults.PER_PORT_GUARANTEED_BUFFER, mostCommon(sharedBuffers.map { it.perPortGuaranteed }))
+        assertEquals(Defaults.BUFFER_ALPHA, mostCommon(sharedBuffers.map { it.alpha }))
+        assertEquals(DataSize.ZERO, mostCommon(sharedBuffers.map { it.multicastReserved }))
         assertEquals(QosPolicy.DEFAULT.scheduler, mostCommon(qosPolicies.map { it.scheduler }))
         assertEquals(
             QosPolicy.DEFAULT.queues
@@ -186,14 +180,9 @@ class TopologyEmitterTest {
         assertTrue(hardware.map { it.switchFabricBandwidth }.toSet().size > 3)
         assertTrue(hardware.map { it.forwardingRate }.toSet().size > 3)
         assertTrue(hardware.map { it.baselineLatency }.toSet().size > 3)
-        assertTrue(hardware.map { it.switchingMode }.toSet().size > 1)
-        assertTrue(buffers.map { it::class }.toSet().size >= 3)
-        assertTrue(buffers.any { it is SharedBuffer })
-        assertTrue(buffers.any { it is DedicatedBuffer })
         assertTrue(buffers.any { it is VoqBuffer })
         assertTrue(
-            buffers
-                .filterIsInstance<HybridBuffer>()
+            sharedBuffers
                 .map { it.alpha }
                 .toSet()
                 .size > 1,
@@ -215,7 +204,7 @@ class TopologyEmitterTest {
             defaultClassification,
             mostCommon(qosPolicies.map { policy -> policy.queues.flatMap { it.dscp }.toSet() }),
         )
-        assertTrue(qosPolicies.any { it.scheduler == SchedulerAlgorithm.STRICT_PRIORITY })
+        assertTrue(qosPolicies.any { it.scheduler == SchedulerAlgorithm.DWRR })
 
         val repeated = TopologyEmitter(Random(53L)).emit("setting-variance", plan)
         assertEquals(topology, repeated)
@@ -258,12 +247,12 @@ class TopologyEmitterTest {
         assertTrue(
             topology.routers
                 .filter { it.id.startsWith("access-") }
-                .any { it.qos.queue(GalaxyGeneratorSettings.ACCESS_VIDEO_QUEUE_ID).strictPriority },
+                .any { it.qos.queue(VIDEO_QUEUE_ID).strictPriority },
         )
         assertTrue(
             topology.routers
                 .filter { it.id.startsWith("transport-") }
-                .any { it.qos.queue(GalaxyGeneratorSettings.ACCESS_VIDEO_QUEUE_ID).strictPriority },
+                .any { it.qos.queue(VIDEO_QUEUE_ID).strictPriority },
         )
     }
 
@@ -350,7 +339,8 @@ class TopologyEmitterTest {
         region: LinkRegion,
         seed: Long,
     ): Topology =
-        TopologyEmitter(Random(seed)).emit(
+        // Many parallel links between two routers: lengths drawn per link, not from the routers' one distance.
+        TopologyEmitter(Random(seed), GalaxySettings(links = GalaxyLinkSettings(geographicLengths = false))).emit(
             name,
             TopologyPlan(
                 routers = listOf(PlannedRouter("first", RouterTierRole.CORE), PlannedRouter("second", RouterTierRole.CORE)),
@@ -367,8 +357,8 @@ class TopologyEmitterTest {
 
             when (val medium = link.medium) {
                 is SingleModeFibre -> {
-                    if (link.length > GalaxyGeneratorSettings.SINGLE_MODE_LONG_REACH_LIMIT_KILOMETERS.kilometers) {
-                        assertEquals(GalaxyGeneratorSettings.SINGLE_MODE_LONG_REACH_SPEED_GBPS.gbps, firstSpeed, link.id)
+                    if (link.length > LONG_REACH_LIMIT) {
+                        assertEquals(LONG_REACH_SPEED, firstSpeed, link.id)
                     } else {
                         assertTrue(firstSpeed in listOf(1.gbps, 10.gbps, 25.gbps, 40.gbps, 100.gbps), link.id)
                     }
@@ -376,18 +366,18 @@ class TopologyEmitterTest {
 
                 is MultiModeFibre -> {
                     assertEquals(MultiModeGrade.OM4, medium.grade, link.id)
-                    assertEquals(GalaxyGeneratorSettings.SHORT_REACH_COPPER_AND_MULTIMODE_SPEED_GBPS.gbps, firstSpeed, link.id)
+                    assertEquals(SHORT_REACH_SPEED, firstSpeed, link.id)
                     assertTrue(link.length <= 400.meters, link.id)
                 }
 
                 is TwistedPair -> {
                     assertEquals(TwistedPairCategory.CAT6A, medium.category, link.id)
-                    assertEquals(GalaxyGeneratorSettings.SHORT_REACH_COPPER_AND_MULTIMODE_SPEED_GBPS.gbps, firstSpeed, link.id)
+                    assertEquals(SHORT_REACH_SPEED, firstSpeed, link.id)
                     assertTrue(link.length <= 100.meters, link.id)
                 }
 
                 is RadioRelay, is FreeSpaceOptics -> {
-                    assertEquals(GalaxyGeneratorSettings.WIRELESS_SPEED_GBPS.gbps, firstSpeed, link.id)
+                    assertEquals(WIRELESS_SPEED, firstSpeed, link.id)
                 }
 
                 else -> {
@@ -405,16 +395,14 @@ class TopologyEmitterTest {
             assertTrue(router.hardware.forwardingRate >= minimumFramePacketRate, router.id)
             assertTrue(router.hardware.replication.throughput >= bandwidth, router.id)
             assertTrue(router.hardware.replication.rate >= minimumFramePacketRate, router.id)
-            assertTrue(router.packetRateOversubscription <= 1.0, router.id)
 
             router.hardware.forwardingEngines.forEach { engine ->
                 val portCount = router.interfacesOn(engine.id).size
-                val queueCount = portCount * router.qos.queues.size
-                assertTrue(engine.buffer.totalCapacity(portCount) > DataSize.ZERO, router.id)
-                assertTrue(engine.buffer.reserved(portCount, queueCount) <= engine.buffer.totalCapacity(portCount), router.id)
-                if (engine.buffer is HybridBuffer) {
-                    val buffer = engine.buffer
-                    assertTrue(buffer.sharedPool(portCount, queueCount).bytes * 2 >= buffer.capacity.bytes, router.id)
+                assertTrue(engine.buffer.totalCapacity > DataSize.ZERO, router.id)
+                assertTrue(engine.buffer.reserved(portCount) <= engine.buffer.totalCapacity, router.id)
+                val buffer = engine.buffer
+                if (buffer is SharedBuffer) {
+                    assertTrue(buffer.sharedPool(portCount).bytes * 2 >= buffer.capacity.bytes, router.id)
                 }
                 assertTrue(router.fabricUplinkOf(engine.id) >= aggregateBandwidth(router.interfacesOn(engine.id).map { it.speed }))
             }
@@ -438,7 +426,7 @@ class TopologyEmitterTest {
             speeds.fold(0L) { total, speed ->
                 Math.addExact(
                     total,
-                    speed.wireRatePacketRate(GalaxyGeneratorSettings.MINIMUM_ETHERNET_FRAME_SIZE_BYTES.bytes).packetsPerSecond,
+                    speed.wireRatePacketRate(MINIMUM_FRAME_SIZE).packetsPerSecond,
                 )
             },
         )

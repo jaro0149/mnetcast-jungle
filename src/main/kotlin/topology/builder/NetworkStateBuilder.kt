@@ -4,11 +4,15 @@ import sk.open.topology.model.Defaults
 import sk.open.topology.model.InterfaceRef
 import sk.open.topology.model.RouterId
 import sk.open.topology.model.Topology
+import sk.open.topology.routing.MulticastControlPlane
+import sk.open.topology.routing.Routing
 import sk.open.topology.runtime.InterfaceLoad
 import sk.open.topology.runtime.MulticastForwardingEntry
+import sk.open.topology.runtime.MulticastIntent
 import sk.open.topology.runtime.MulticastStream
 import sk.open.topology.runtime.NetworkState
 import sk.open.topology.runtime.TrafficProfile
+import sk.open.topology.runtime.UnicastTrafficMatrix
 import sk.open.topology.units.Bandwidth
 import sk.open.topology.units.DataSize
 import sk.open.topology.units.sum
@@ -16,7 +20,7 @@ import kotlin.time.Duration
 
 /**
  * Entry point of the runtime-state DSL: builds a [NetworkState] snapshot for [topology]
- * and validates every reference against it ([NetworkState.validateAgainst]).
+ * and, unless [validate] is `false`, validates every reference against it ([NetworkState.validateAgainst]).
  *
  * Example:
  * ```
@@ -36,23 +40,53 @@ import kotlin.time.Duration
  * }
  * ```
  *
- * @throws IllegalArgumentException if a stream is incomplete or a reference does not exist in [topology].
+ * @param topology the topology the snapshot belongs to.
+ * @param validate `false` skips [NetworkState.validateAgainst], for callers whose states are valid by
+ * construction (e.g. trees from [sk.open.topology.routing.MulticastTreeBuilder]) and that build many states,
+ * such as a simulation loop. An invalid unchecked state can make later analysis throw or report nonsense.
+ * @throws IllegalArgumentException if a stream is incomplete, or (when validating) a reference does not exist
+ * in [topology].
  */
 fun networkState(
     topology: Topology,
+    validate: Boolean = true,
     block: NetworkStateBuilder.() -> Unit,
-): NetworkState = NetworkStateBuilder(topology).apply(block).build()
+): NetworkState = NetworkStateBuilder(topology).apply(block).build(validate)
 
 /** Top-level builder of a [NetworkState]. Obtain via [networkState]. */
 @TopologyDsl
 class NetworkStateBuilder internal constructor(
     private val topology: Topology,
 ) {
+    /**
+     * Routing used for streams that declare an intent ([StreamBuilder.sourcePort], [StreamBuilder.receivers])
+     * but no forwarding entries: their tree is computed with it. Default: `Routing(topology)`, created when
+     * first needed. Set it before declaring such streams to use failed links or another ECMP tie-break.
+     */
+    var routing: Routing? = null
+
+    /**
+     * Unicast demands behind the background ([NetworkState.backgroundMatrix]); `null` = background given only
+     * per interface. Setting it does not fill the interface loads: apply
+     * [sk.open.topology.routing.MulticastControlPlane.rerouteBackground] to the built state to derive them.
+     */
+    var backgroundMatrix: UnicastTrafficMatrix? = null
+
     private val streams = mutableListOf<MulticastStream>()
     private val interfaceLoads = LinkedHashMap<InterfaceRef, InterfaceLoad>()
 
     /**
-     * Declares an active multicast stream with its forwarding tree.
+     * Declares an active multicast stream with its forwarding tree. A stream that declares its intent
+     * ([StreamBuilder.sourcePort] and [StreamBuilder.receivers]) and no forwarding entries gets the tree the
+     * intent asks for, computed with [routing]:
+     * ```
+     * stream("tv") {
+     *     group = "232.1.1.1"; source = "10.0.0.1"; bandwidth = 8.mbps
+     *     sourcePort = InterfaceRef("headend", "eth0/0")
+     *     receivers(InterfaceRef("edge1", "eth0/1"), InterfaceRef("edge2", "eth0/1"))
+     *     rendezvousPoint = "core2"                       // optional: shared tree through core2
+     * }
+     * ```
      *
      * @param id stream id ([MulticastStream.id]), unique within the snapshot.
      * @param block stream settings; [StreamBuilder.group] and [StreamBuilder.bandwidth] are mandatory.
@@ -61,7 +95,13 @@ class NetworkStateBuilder internal constructor(
         id: String,
         block: StreamBuilder.() -> Unit,
     ) {
-        streams += StreamBuilder(id).apply(block).build()
+        val stream = StreamBuilder(id).apply(block).build()
+        streams += if (stream.intent != null && stream.forwarding.isEmpty()) controlPlane().rebuild(stream) else stream
+    }
+
+    private fun controlPlane(): MulticastControlPlane {
+        val routing = routing ?: Routing(topology).also { routing = it }
+        return MulticastControlPlane(routing)
     }
 
     /**
@@ -79,9 +119,9 @@ class NetworkStateBuilder internal constructor(
         interfaceLoads[InterfaceRef(routerId, interfaceName)] = InterfaceLoadBuilder().apply(block).build()
     }
 
-    internal fun build() =
-        NetworkState(topology.name, streams.toList(), interfaceLoads.toMap())
-            .also { it.validateAgainst(topology) }
+    internal fun build(validate: Boolean = true) =
+        NetworkState(topology.name, streams.toList(), interfaceLoads.toMap(), backgroundMatrix)
+            .also { if (validate) it.validateAgainst(topology) }
 }
 
 /**
@@ -117,6 +157,27 @@ class StreamBuilder internal constructor(
     /** Delay budget from the first router to each receiver port ([MulticastStream.maxDelay]); `null` = none. */
     var maxDelay: Duration? = null
 
+    /**
+     * Edge port the stream enters on ([MulticastIntent.sourcePort]). Setting it gives the stream an intent,
+     * so its tree can be rebuilt by [sk.open.topology.routing.MulticastControlPlane].
+     */
+    var sourcePort: InterfaceRef? = null
+
+    /** Rendezvous point of a shared tree ([MulticastIntent.rendezvousPoint]); `null` = shortest-path tree. Needs [sourcePort]. */
+    var rendezvousPoint: RouterId? = null
+
+    private val receiverPorts = linkedSetOf<InterfaceRef>()
+
+    /** Adds receiver ports to the intent ([MulticastIntent.receivers]). Needs [sourcePort]. */
+    fun receivers(vararg ports: InterfaceRef) {
+        receiverPorts += ports
+    }
+
+    /** Adds receiver ports to the intent ([MulticastIntent.receivers]). Needs [sourcePort]. */
+    fun receivers(ports: Iterable<InterfaceRef>) {
+        receiverPorts += ports
+    }
+
     private val entries = mutableListOf<MulticastForwardingEntry>()
 
     /**
@@ -139,6 +200,26 @@ class StreamBuilder internal constructor(
         entries += MulticastForwardingEntry(routerId, from, to.toSet())
     }
 
+    /**
+     * Adds ready-made forwarding entries, e.g. the [sk.open.topology.routing.MulticastTree.entries] of a tree
+     * computed by [sk.open.topology.routing.MulticastTreeBuilder]:
+     * ```
+     * forward(MulticastTreeBuilder(routing).sourceTree(source, receivers, FlowKey(source = "10.0.0.1", group = "232.1.1.1")).entries)
+     * ```
+     */
+    fun forward(entries: Iterable<MulticastForwardingEntry>) {
+        this.entries += entries
+    }
+
+    private fun intent(): MulticastIntent? {
+        val port = sourcePort
+        if (port == null) {
+            require(receiverPorts.isEmpty() && rendezvousPoint == null) { "Stream $id: receivers and rendezvous point need a source port" }
+            return null
+        }
+        return MulticastIntent(port, receiverPorts.toSet(), rendezvousPoint)
+    }
+
     internal fun build() =
         MulticastStream(
             id = id,
@@ -151,6 +232,7 @@ class StreamBuilder internal constructor(
             burst = burst ?: packetSize,
             peakRate = peakRate,
             maxDelay = maxDelay,
+            intent = intent(),
         )
 }
 

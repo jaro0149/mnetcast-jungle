@@ -6,6 +6,7 @@ import sk.open.topology.units.Length
 import sk.open.topology.units.bytes
 import sk.open.topology.units.sum
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.nanoseconds
 
 /*
  * Static infrastructure / configuration part of the model. Nothing in this package
@@ -91,19 +92,6 @@ data class InterfaceRef(
  * @property description free-form description. Informational only.
  * @property forwardingEngine id of the forwarding engine serving this port, for line cards with several
  * chips; `null` = the engine of the slot ([Slot.forwardingEngine]). Use [Router.engineOf] to resolve it.
- * @property l2Overhead bytes this port adds to every layer-3 packet it sends: Ethernet header and FCS
- * plus any tags or labels pushed on egress. Not negative. Common values:
- *
- * | Encapsulation                         | Overhead |
- * |---------------------------------------|----------|
- * | untagged Ethernet (default)           | 18 B     |
- * | 802.1Q VLAN                           | 22 B     |
- * | QinQ (802.1ad)                        | 26 B     |
- * | MPLS, n labels                        | 18 + 4n B |
- * | VXLAN over IPv4, untagged underlay    | 68 B     |
- *
- * The 8 B preamble and the 12 B inter-frame gap are not part of it; see
- * [Bandwidth.ETHERNET_OVERHEAD_BYTES].
  * @property shapingRate port shaper: the most the port sends in total, e.g. a 10G port sold as a
  * 2 Gbps service; `null` = the full [speed]. Positive and at most [speed]. Frames still leave at
  * [speed]; the shaper only spaces them out.
@@ -117,7 +105,6 @@ data class NetworkInterface(
     val qos: QosPolicy? = null,
     val description: String = "",
     val forwardingEngine: Int? = null,
-    val l2Overhead: DataSize = Defaults.L2_OVERHEAD,
     val shapingRate: Bandwidth? = null,
 ) {
     init {
@@ -125,7 +112,6 @@ data class NetworkInterface(
         require(port >= 0) { "Interface $name: port must be >= 0" }
         require(speed > Bandwidth.ZERO) { "Interface $name: speed must be positive" }
         require(mtu in 68..65535) { "Interface $name: MTU $mtu out of range" }
-        require(l2Overhead >= DataSize.ZERO) { "Interface $name: L2 overhead must not be negative" }
         require(shapingRate == null || (shapingRate > Bandwidth.ZERO && shapingRate <= speed)) {
             "Interface $name: shaping rate $shapingRate not in (0, $speed]"
         }
@@ -135,20 +121,22 @@ data class NetworkInterface(
     val egressRate: Bandwidth get() = shapingRate ?: speed
 
     /**
-     * Size of the frame this port sends for a layer-3 [packet]: `packet + l2Overhead`.
+     * Size of the frame this port sends for a layer-3 [packet]: `packet + `[Defaults.L2_OVERHEAD] (untagged
+     * Ethernet header and FCS). VLAN tags, MPLS labels or tunnel headers are not modelled: they change the
+     * serialization by nanoseconds.
      *
-     * Example: a 1400 B IP packet on an 802.1Q port (22 B overhead) is a 1422 B frame.
+     * Example: a 1400 B IP packet is a 1418 B frame.
      */
-    fun frameSize(packet: DataSize): DataSize = packet + l2Overhead
+    fun frameSize(packet: DataSize): DataSize = packet + Defaults.L2_OVERHEAD
 
-    /** Largest frame this port sends: [mtu] + [l2Overhead]. */
+    /** Largest frame this port sends: [mtu] + [Defaults.L2_OVERHEAD]. */
     val maxFrameSize: DataSize get() = frameSize(mtu.bytes)
 
     /**
      * Time to send the frame of a layer-3 [packet] out of this port, first bit to last bit:
      * `frameSize(packet) * 8 / speed`. The preamble is not included.
      *
-     * Example: a 1482 B packet on a 10G port with the default 18 B overhead takes 1.2 us.
+     * Example: a 1482 B packet (1500 B frame) on a 10G port takes 1.2 us.
      */
     fun serializationDelay(packet: DataSize): Duration = speed.serializationDelay(frameSize(packet))
 }
@@ -164,7 +152,6 @@ data class NetworkInterface(
  * Slot(
  *     number = 1,
  *     lineCard = "36x100G",
- *     lineCardBandwidth = 3.6.tbps,
  *     interfaces = List(36) { NetworkInterface("eth1/$it", slot = 1, port = it, speed = 100.gbps) },
  *     forwardingEngine = 1,
  * )
@@ -172,9 +159,6 @@ data class NetworkInterface(
  *
  * @property number slot number (>= 0), unique within the router.
  * @property lineCard line-card type label. Informational only.
- * @property lineCardBandwidth per-card traffic ceiling: the most the card can send out of all its ports
- * together; `null` = the card is non-blocking for its ports. If set lower than the sum of its port
- * speeds the card itself is oversubscribed. Positive.
  * @property interfaces ports of this slot. Every interface's [NetworkInterface.slot] must equal [number];
  * port numbers must be unique.
  * @property forwardingEngine id of the forwarding engine serving this slot's ports, unless an interface
@@ -183,7 +167,6 @@ data class NetworkInterface(
 data class Slot(
     val number: Int,
     val lineCard: String = Defaults.LINE_CARD,
-    val lineCardBandwidth: Bandwidth? = null,
     val interfaces: List<NetworkInterface> = emptyList(),
     val forwardingEngine: Int = Defaults.FORWARDING_ENGINE_ID,
 ) {
@@ -191,7 +174,6 @@ data class Slot(
         require(number >= 0) { "Slot number must be >= 0" }
         interfaces.forEach { require(it.slot == number) { "Interface ${it.name} declares slot ${it.slot}, but is in slot $number" } }
         requireUnique(interfaces.map { it.port }) { "Slot $number: duplicate port numbers $it" }
-        require(lineCardBandwidth == null || lineCardBandwidth > Bandwidth.ZERO) { "Slot $number: line-card bandwidth must be positive" }
     }
 }
 
@@ -214,16 +196,31 @@ data class Slot(
  * ```
  *
  * @property id identifier unique within the topology. Must not be blank.
- * @property hardware forwarding-plane capabilities .
+ * @property hardware forwarding-plane capabilities.
  * @property qos router-wide QoS policy, applied to every interface without its own policy.
  * @property slots line-card slots with their interfaces.
+ * @property rendezvousPointCandidate whether the router is configured as a candidate rendezvous point
+ * (C-RP / static RP), i.e. whether a stream's shared tree may be rooted here. Only candidates can be chosen
+ * as [sk.open.topology.runtime.MulticastIntent.rendezvousPoint]; see [Topology.rendezvousPointCandidates].
  */
 data class Router(
     val id: RouterId,
     val hardware: RouterHardware = RouterHardware(),
     val qos: QosPolicy = QosPolicy.DEFAULT,
     val slots: List<Slot> = emptyList(),
+    val rendezvousPointCandidate: Boolean = false,
 ) {
+    /** All interfaces of all slots, in slot order. */
+    val interfaces: List<NetworkInterface> = slots.flatMap { it.interfaces }
+
+    // Lookup indices, built once: a router is immutable.
+    private val interfaceByName: Map<String, NetworkInterface> = interfaces.associateBy { it.name }
+    private val slotEngine: Map<Int, Int> = slots.associate { it.number to it.forwardingEngine }
+    private val interfacesByEngine: Map<Int, List<NetworkInterface>> =
+        slots
+            .flatMap { slot -> slot.interfaces.map { (it.forwardingEngine ?: slot.forwardingEngine) to it } }
+            .groupBy({ it.first }, { it.second })
+
     init {
         require(id.isNotBlank()) { "Router id must not be blank" }
         requireUnique(slots.map { it.number }) { "Router $id: duplicate slot numbers $it" }
@@ -237,17 +234,14 @@ data class Router(
         }
         for ((fwEngineId, buffer) in hardware.forwardingEngines) {
             val ports = interfacesOn(fwEngineId)
-            val reserved = buffer.reserved(ports.size, queueCountOn(fwEngineId))
-            val total = buffer.totalCapacity(ports.size)
+            val reserved = buffer.reserved(ports.size)
+            val total = buffer.totalCapacity
             require(reserved <= total) { "Router $id, engine $fwEngineId: reserved buffer $reserved exceeds capacity $total" }
         }
     }
 
-    /** All interfaces of all slots, in slot order. */
-    val interfaces: List<NetworkInterface> get() = slots.flatMap { it.interfaces }
-
     /** The interface named [name], or `null` if there is none. */
-    fun interfaceOrNull(name: String): NetworkInterface? = interfaces.firstOrNull { it.name == name }
+    fun interfaceOrNull(name: String): NetworkInterface? = interfaceByName[name]
 
     /**
      * The interface named [name].
@@ -264,12 +258,10 @@ data class Router(
      * Forwarding engine serving [iface]: the interface's own [NetworkInterface.forwardingEngine]
      * if set, otherwise its slot's [Slot.forwardingEngine].
      */
-    fun engineOf(iface: NetworkInterface): ForwardingEngine =
-        hardware.engine(iface.forwardingEngine ?: slots.first { it.number == iface.slot }.forwardingEngine)
+    fun engineOf(iface: NetworkInterface): ForwardingEngine = hardware.engine(iface.forwardingEngine ?: slotEngine.getValue(iface.slot))
 
     /** All interfaces served by the forwarding engine [engineId]. */
-    fun interfacesOn(engineId: Int): List<NetworkInterface> =
-        slots.flatMap { slot -> slot.interfaces.filter { (it.forwardingEngine ?: slot.forwardingEngine) == engineId } }
+    fun interfacesOn(engineId: Int): List<NetworkInterface> = interfacesByEngine[engineId].orEmpty()
 
     /**
      * Capacity of the fabric links of forwarding engine [engineId]: the speed of its ports times
@@ -298,8 +290,8 @@ data class Router(
      * cut-through:        latency + max(0, egress serialization - ingress serialization)
      * ```
      * Cut-through needs an egress port that is not faster than the ingress port; with a faster
-     * egress the packet is stored and forwarded. Serializations use each port's own
-     * [NetworkInterface.l2Overhead].
+     * egress the packet is stored and forwarded. Serializations include the Ethernet framing
+     * ([NetworkInterface.frameSize]).
      *
      * Summed along a path together with [Link.delay], this gives the delay from the last bit
      * received by the first router to the last bit sent by the last one; queueing comes on top
@@ -332,11 +324,52 @@ data class Router(
         }
     }
 
+    /**
+     * [transitDelay] of a multicast copy: plus the [MulticastReplication.softwareLatency] of a router that
+     * replicates in software.
+     */
+    fun multicastTransitDelay(
+        ingress: NetworkInterface,
+        egress: NetworkInterface,
+        packet: DataSize,
+    ): Duration = transitDelay(ingress, egress, packet) + (hardware.replication.softwareLatency ?: Duration.ZERO)
+
+    /**
+     * Most the copy of a multicast [packet] for [egress] waits for the other copies made before it, when the
+     * copies are made one after another. [outgoing] are all ports the packet is replicated to, [egress] among them.
+     *
+     * | Replication                              | Copies made one after another               | Skew                                        |
+     * |------------------------------------------|---------------------------------------------|---------------------------------------------|
+     * | software ([MulticastReplication.isSoftware]) | all, on the CPU at [MulticastReplication.rate] | `(fan-out − 1) / rate`                   |
+     * | [ReplicationArchitecture.INGRESS]        | those to other engines than [ingress]'s, sent into the fabric | `(remote copies − 1) x frame / fabric uplink` |
+     * | otherwise                                | none: copies are made in parallel           | 0                                           |
+     *
+     * For INGRESS the skew applies only to [egress] ports on another engine; copies to the ingress engine's own
+     * ports do not wait for the fabric. The frame is serialized at the ingress engine's [fabricUplinkOf].
+     *
+     * Example: INGRESS replication of 1500 B frames to 8 remote ports over a 400 Gbps fabric uplink: the last
+     * copy leaves 7 x 30 ns = 210 ns after the first.
+     */
+    fun replicationSkew(
+        ingress: NetworkInterface,
+        egress: NetworkInterface,
+        outgoing: Collection<NetworkInterface>,
+        packet: DataSize,
+    ): Duration {
+        require(egress in outgoing) { "Router $id: ${egress.name} is not among the outgoing ports" }
+        val replication = hardware.replication
+        if (replication.isSoftware) {
+            return ((outgoing.size - 1) * NANOS_PER_SECOND / replication.rate.packetsPerSecond).nanoseconds
+        }
+        if (replication.architecture != ReplicationArchitecture.INGRESS) return Duration.ZERO
+        val ingressEngine = engineOf(ingress).id
+        if (engineOf(egress).id == ingressEngine) return Duration.ZERO
+        val remote = outgoing.count { engineOf(it).id != ingressEngine }
+        return fabricUplinkOf(ingressEngine).serializationDelay(ingress.frameSize(packet)) * (remote - 1)
+    }
+
     /** Effective QoS policy of [iface]: its own [NetworkInterface.qos], or the router-wide [qos]. */
     fun qosOf(iface: NetworkInterface): QosPolicy = iface.qos ?: qos
-
-    /** Total number of egress queues over all interfaces of the forwarding engine [engineId]. */
-    private fun queueCountOn(engineId: Int): Int = interfacesOn(engineId).sumOf { qosOf(it).queues.size }
 
     /**
      * Depth that [queue] on [iface] can actually reach with multicast copies in it: the configured
@@ -355,7 +388,7 @@ data class Router(
     ): DataSize {
         require(queue in qosOf(iface).queues) { "Router $id: queue ${queue.name} is not in the QoS policy of ${iface.name}" }
         val engine = engineOf(iface)
-        val ceiling = engine.buffer.multicastDepthCeiling(interfacesOn(engine.id).size, queueCountOn(engine.id))
+        val ceiling = engine.buffer.multicastDepthCeiling(interfacesOn(engine.id).size)
         return queue.maxDepth?.let { minOf(it, ceiling) } ?: ceiling
     }
 
@@ -368,20 +401,29 @@ data class Router(
      *   ([QueueConfig.shapedRate]); if any of them is **not shaped** it can take the whole port, and the
      *   guaranteed rate is zero,
      * - a priority queue gets what is left,
-     * - a weighted queue gets its weight's share of what is left: `left x weight / sum of weights`,
+     * - a weighted queue gets its share of what is left,
      * - finally the queue's own shaper caps the result.
      *
-     * For [SchedulerAlgorithm.WRR] the weight share is exact only when all queues have the same packet size.
+     * The weighted share depends on the scheduler. DWRR weights are bytes, so the share is
+     * `weight / sum of weights`. WRR weights are packets, so a queue of small packets gets less: in the
+     * worst case every other weighted queue sends frames of [NetworkInterface.maxFrameSize], and the share is
+     * ```
+     * weight x frame(packetSize) / (weight x frame(packetSize) + sum of other weights x maxFrameSize)
+     * ```
      *
      * Example: the default policy on a 10G port. Network control (priority, shaped to 5 %) gets
-     * 0.5 Gbps; multicast video (DWRR weight 50 of 100) gets `(10 - 0.5) x 0.5` = 4.75 Gbps.
+     * 0.5 Gbps; multicast video (DWRR weight 50 of 100) gets `(10 - 0.5) x 0.5` = 4.75 Gbps. Under WRR with
+     * 1500 B MTU and 500 B video packets it gets `9.5 x 50 x 518 / (50 x 518 + 50 x 1518)` = 2.42 Gbps.
      *
      * @param iface an interface of this router.
      * @param queue a queue of [iface]'s effective QoS policy ([qosOf]).
+     * @param packetSize smallest layer-3 packet of [queue]'s traffic; matters only for WRR. Default: the MTU,
+     * which gives the same share as DWRR.
      */
     fun minimumServiceRate(
         iface: NetworkInterface,
         queue: QueueConfig,
+        packetSize: DataSize = iface.mtu.bytes,
     ): Bandwidth {
         val policy = qosOf(iface)
         require(queue in policy.queues) { "Router $id: queue ${queue.name} is not in the QoS policy of ${iface.name}" }
@@ -394,12 +436,77 @@ data class Router(
                 Bandwidth.ZERO
             }
         val share =
-            if (policy.isPriority(queue)) {
-                left
-            } else {
-                left * (queue.weight.toDouble() / policy.weightedQueues.sumOf { it.weight })
+            when {
+                policy.isPriority(queue) -> {
+                    left
+                }
+
+                policy.scheduler == SchedulerAlgorithm.WRR -> {
+                    val own = queue.weight * iface.frameSize(packetSize).bytes.toDouble()
+                    val others = policy.weightedQueues.filter { it != queue }.sumOf { it.weight } * iface.maxFrameSize.bytes.toDouble()
+                    left * (own / (own + others))
+                }
+
+                else -> {
+                    left * (queue.weight.toDouble() / policy.weightedQueues.sumOf { it.weight })
+                }
             }
         return minOf(share, queue.shapedRate(port))
+    }
+
+    /**
+     * Rate [queue] on [iface] actually gets while the queues offer [demand] (rates by queue id; missing = idle):
+     * the work-conserving share, which uses capacity the other queues leave idle. [minimumServiceRate] is the
+     * same with every other queue busy, so this is never lower.
+     *
+     * - The queues served before it ([QosPolicy.servedBefore]) take what they offer, up to their shapers.
+     * - A priority queue gets what is left.
+     * - The weighted queues share what is left max-min fairly by weight (water-filling): a queue offering less
+     *   than its share keeps only what it offers, and the rest goes to the others in proportion to their
+     *   weights. [queue] itself is treated as offering as much as it can take, so the result is the capacity
+     *   available to it (compare it with its own demand to see whether it is overloaded).
+     * - Finally the queue's own shaper caps the result.
+     *
+     * Weights are bytes for DWRR; for WRR they are packets, turned into bytes with each queue's packet size
+     * from [packetSizes] (missing = the MTU).
+     *
+     * Example: the default policy on a 10G port with 6 Gbps of video (weight 50), 1 Gbps of best effort
+     * (weight 50) and idle network control: video can get 9 Gbps, while its guaranteed rate is 4.75 Gbps.
+     *
+     * @param iface an interface of this router.
+     * @param queue a queue of [iface]'s effective QoS policy ([qosOf]).
+     * @param demand offered rate of each queue of the port, by queue id.
+     * @param packetSizes typical layer-3 packet of each queue, by queue id; matters only for WRR.
+     */
+    fun workConservingServiceRate(
+        iface: NetworkInterface,
+        queue: QueueConfig,
+        demand: Map<Int, Bandwidth>,
+        packetSizes: Map<Int, DataSize> = emptyMap(),
+    ): Bandwidth {
+        val policy = qosOf(iface)
+        require(queue in policy.queues) { "Router $id: queue ${queue.name} is not in the QoS policy of ${iface.name}" }
+        val port = iface.egressRate
+
+        fun offered(q: QueueConfig) = minOf(demand[q.id] ?: Bandwidth.ZERO, q.shapedRate(port))
+        val left = maxOf(Bandwidth.ZERO, port - policy.servedBefore(queue).map { offered(it) }.sum())
+        if (policy.isPriority(queue)) return minOf(left, queue.shapedRate(port))
+
+        fun weightOf(q: QueueConfig): Double =
+            if (policy.scheduler == SchedulerAlgorithm.WRR) {
+                q.weight * iface.frameSize(packetSizes[q.id] ?: iface.mtu.bytes).bytes.toDouble()
+            } else {
+                q.weight.toDouble()
+            }
+        var remaining = left.bitsPerSecond.toDouble()
+        var active = policy.weightedQueues
+        while (true) {
+            val level = remaining / active.sumOf { weightOf(it) }
+            val satisfied = active.filter { it != queue && offered(it).bitsPerSecond < weightOf(it) * level }
+            if (satisfied.isEmpty()) return minOf(Bandwidth((weightOf(queue) * level).toLong()), queue.shapedRate(port))
+            remaining -= satisfied.sumOf { offered(it).bitsPerSecond.toDouble() }
+            active = active - satisfied.toSet()
+        }
     }
 
     /**
@@ -451,6 +558,11 @@ data class Router(
      * @param peakRate the fastest the queue's traffic arrives; `null` = no limit. At least [rate].
      * @param maxPacket the data that can arrive at once on top of [peakRate]; at most [burst]. Used only
      * with [peakRate].
+     * @param packetSize smallest layer-3 packet of the queue's traffic, for the WRR share of
+     * [minimumServiceRate]. Default: the MTU.
+     * @param serviceRate rate `R` the queue is served at. Default: [minimumServiceRate], which gives the
+     * guaranteed bound; with [workConservingServiceRate] the bound holds as long as the other queues stay at
+     * the demand it was computed for.
      */
     fun queueingDelayBound(
         iface: NetworkInterface,
@@ -459,10 +571,12 @@ data class Router(
         rate: Bandwidth = Bandwidth.ZERO,
         peakRate: Bandwidth? = null,
         maxPacket: DataSize = DataSize.ZERO,
+        packetSize: DataSize = iface.mtu.bytes,
+        serviceRate: Bandwidth = minimumServiceRate(iface, queue, packetSize),
     ): Duration {
         require(peakRate == null || peakRate >= rate) { "Peak rate $peakRate below rate $rate" }
         require(maxPacket <= burst) { "Max packet $maxPacket above burst $burst" }
-        val service = minimumServiceRate(iface, queue)
+        val service = serviceRate
         if (service == Bandwidth.ZERO || rate > service) return Duration.INFINITE
         val latency = nonPreemptionDelay(iface, queue)
         return when {
@@ -481,17 +595,6 @@ data class Router(
             }
         }
     }
-
-    /**
-     * Packet-rate oversubscription: the wire-rate packet rate of all ports at minimum-size
-     * (64 B) frames divided by [RouterHardware.forwardingRate]. `> 1.0` means the router cannot
-     * forward small packets at line rate on all ports (switching capacity is
-     * not forwarding rate: ten 10G ports need 148.8 Mpps).
-     */
-    val packetRateOversubscription: Double
-        get() =
-            interfaces.sumOf { it.speed.wireRatePacketRate(64.bytes).packetsPerSecond }.toDouble() /
-                hardware.forwardingRate.packetsPerSecond
 }
 
 /**
@@ -521,6 +624,12 @@ data class Router(
  * Not negative and at most [LinkMedium.maxLength] of the medium.
  * @property medium transmission medium; determines how [length] translates into [delay].
  * @property bundle id of the [LinkBundle] this link is a member of; `null` = standalone link. Not blank.
+ * @property metric routing cost (IGP metric) of sending from [a] to [b], in `1..`[MAX_METRIC]; `null` =
+ * derived from the link capacity ([autoMetric], see [Topology.metricOf]). Members of one bundle must
+ * have the same metrics, because the bundle is a single routing adjacency.
+ * @property reverseMetric routing cost of sending from [b] to [a]; `null` = the same as [metric].
+ * Asymmetric metrics change multicast trees: a router chooses the interface it accepts a stream on
+ * (RPF) by its own route *towards* the source, i.e. against the direction the stream flows.
  */
 data class Link(
     val id: String,
@@ -529,23 +638,23 @@ data class Link(
     val length: Length = Defaults.LINK_LENGTH,
     val medium: LinkMedium = Defaults.LINK_MEDIUM,
     val bundle: String? = null,
+    val metric: Int? = null,
+    val reverseMetric: Int? = null,
 ) {
     init {
         require(a.routerId != b.routerId) { "Link $id: both ends on router ${a.routerId}" }
         require(bundle == null || bundle.isNotBlank()) { "Link $id: bundle id must not be blank" }
+        require(metric == null || metric in 1..MAX_METRIC) { "Link $id: metric $metric not in 1..$MAX_METRIC" }
+        require(reverseMetric == null || reverseMetric in 1..MAX_METRIC) {
+            "Link $id: reverse metric $reverseMetric not in 1..$MAX_METRIC"
+        }
         require(length >= Length.ZERO) { "Link $id: length must not be negative" }
         medium.maxLength?.let { max ->
             require(length <= max) { "Link $id: length $length exceeds $max supported by $medium" }
         }
     }
 
-    /** Signal time of flight over the link, one way. */
-    val propagationDelay: Duration get() = medium.propagationDelay(length)
-
-    /** Delay added by transmission equipment (PHYs, modems, FEC, regenerators, ...), one way. */
-    val equipmentDelay: Duration get() = medium.equipmentDelay(length)
-
-    /** Total one-way delay of the link: [propagationDelay] + [equipmentDelay]. */
+    /** One-way delay of the link: [LinkMedium.delay] over its [length]. */
     val delay: Duration get() = medium.delay(length)
 
     /** Both endpoints, `[a, b]`. */
@@ -562,6 +671,52 @@ data class Link(
             b -> a
             else -> throw IllegalArgumentException("$ref is not an endpoint of link $id")
         }
+
+    /**
+     * The end of this link on router [routerId].
+     *
+     * @throws IllegalArgumentException if the link does not touch [routerId].
+     */
+    fun endOn(routerId: RouterId): InterfaceRef =
+        when (routerId) {
+            a.routerId -> a
+            b.routerId -> b
+            else -> throw IllegalArgumentException("Link $id does not touch router $routerId")
+        }
+
+    /**
+     * The configured metric for sending from router [routerId] over this link: [metric] from the [a] side,
+     * [reverseMetric] (or [metric]) from the [b] side; `null` if not configured.
+     *
+     * @throws IllegalArgumentException if the link does not touch [routerId].
+     */
+    fun configuredMetricFrom(routerId: RouterId): Int? =
+        when (endOn(routerId)) {
+            a -> metric
+            else -> reverseMetric ?: metric
+        }
+
+    companion object {
+        /** Largest metric: the IS-IS wide-metric maximum, 2^24 - 1. */
+        const val MAX_METRIC = 16_777_215
+
+        /**
+         * Automatic metric of a link or bundle with [capacity], like OSPF / IS-IS auto-cost:
+         * `reference / capacity`, rounded down, at least 1 and at most [MAX_METRIC].
+         *
+         * Example with the default 1 Tbps reference: 10 Gbps = 100, 2 x 10 Gbps bundle = 50, 400 Gbps = 2.
+         *
+         * @param capacity positive capacity.
+         * @param reference capacity that costs 1.
+         */
+        fun autoMetric(
+            capacity: Bandwidth,
+            reference: Bandwidth = Defaults.REFERENCE_BANDWIDTH,
+        ): Int {
+            require(capacity > Bandwidth.ZERO) { "Capacity must be positive" }
+            return (reference.bitsPerSecond / capacity.bitsPerSecond).coerceIn(1L, MAX_METRIC.toLong()).toInt()
+        }
+    }
 }
 
 /**
@@ -597,6 +752,10 @@ data class LinkBundle(
         require(members.all { it.bundle == id }) { "Bundle $id: every member link must have bundle = '$id'" }
         val pairs = members.map { setOf(it.a.routerId, it.b.routerId) }.toSet()
         require(pairs.size == 1) { "Bundle $id: member links connect different router pairs $pairs" }
+        for (router in pairs.single()) {
+            val metrics = members.map { it.configuredMetricFrom(router) }.toSet()
+            require(metrics.size == 1) { "Bundle $id: members have different metrics $metrics from $router" }
+        }
     }
 
     /** The two routers connected by the bundle. */
@@ -639,13 +798,16 @@ data class Topology(
     val routers: List<Router>,
     val links: List<Link>,
 ) {
+    // Lookup indices, built once: a topology is immutable.
+    private val routerById: Map<RouterId, Router> = routers.associateBy { it.id }
+    private val linkByEndpoint: Map<InterfaceRef, Link> = links.flatMap { link -> link.endpoints.map { it to link } }.toMap()
+
     init {
         requireUnique(routers.map { it.id }) { "Duplicate router ids $it" }
         requireUnique(links.map { it.id }) { "Duplicate link ids $it" }
-        val byId = routers.associateBy { it.id }
         for (link in links) {
             for (ref in link.endpoints) {
-                val router = requireNotNull(byId[ref.routerId]) { "Link ${link.id}: unknown router '${ref.routerId}'" }
+                val router = requireNotNull(routerById[ref.routerId]) { "Link ${link.id}: unknown router '${ref.routerId}'" }
                 requireNotNull(router.interfaceOrNull(ref.interfaceName)) { "Link ${link.id}: unknown interface '$ref'" }
             }
         }
@@ -659,14 +821,16 @@ data class Topology(
             .groupBy { it.bundle!! }
             .map { (id, members) -> LinkBundle(id, members) }
 
+    private val bundleById: Map<String, LinkBundle> = bundles.associateBy { it.id }
+
     /** The bundle with [id], or `null` if there is none. */
-    fun bundleOrNull(id: String): LinkBundle? = bundles.firstOrNull { it.id == id }
+    fun bundleOrNull(id: String): LinkBundle? = bundleById[id]
 
     /** The bundle [link] is a member of, or `null` if it is standalone. */
     fun bundleOf(link: Link): LinkBundle? = link.bundle?.let(::bundleOrNull)
 
     /** The router with [id], or `null` if there is none. */
-    fun routerOrNull(id: RouterId): Router? = routers.firstOrNull { it.id == id }
+    fun routerOrNull(id: RouterId): Router? = routerById[id]
 
     /**
      * The router with [id].
@@ -682,8 +846,11 @@ data class Topology(
      */
     fun interfaceAt(ref: InterfaceRef): NetworkInterface = router(ref.routerId).interfaceNamed(ref.interfaceName)
 
+    /** Routers that may be rendezvous points ([Router.rendezvousPointCandidate]): the choices of an RP-placement action. */
+    val rendezvousPointCandidates: List<RouterId> = routers.filter { it.rendezvousPointCandidate }.map { it.id }
+
     /** The link attached to [ref], or `null` if it is an edge port. */
-    fun linkAt(ref: InterfaceRef): Link? = links.firstOrNull { ref in it.endpoints }
+    fun linkAt(ref: InterfaceRef): Link? = linkByEndpoint[ref]
 
     /** Usable capacity of [link]: the slower of its two ports. */
     fun capacityOf(link: Link): Bandwidth = minOf(interfaceAt(link.a).speed, interfaceAt(link.b).speed)
@@ -693,6 +860,33 @@ data class Topology(
      * only one member, see [LinkBundle].
      */
     fun capacityOf(bundle: LinkBundle): Bandwidth = bundle.members.map { capacityOf(it) }.sum()
+
+    /**
+     * Routing cost of sending from router [from] over [link]. A bundle member costs what its bundle costs
+     * ([metricOf] of the bundle); a standalone link costs its [Link.configuredMetricFrom], or
+     * [Link.autoMetric] of [capacityOf] if none is configured.
+     *
+     * @throws IllegalArgumentException if [link] does not touch [from].
+     */
+    fun metricOf(
+        link: Link,
+        from: RouterId,
+    ): Int =
+        bundleOf(link)?.let { metricOf(it, from) }
+            ?: link.configuredMetricFrom(from)
+            ?: Link.autoMetric(capacityOf(link))
+
+    /**
+     * Routing cost of sending from router [from] over [bundle]: the members' configured metric, or
+     * [Link.autoMetric] of the bundle's aggregate capacity. With members down the automatic metric rises;
+     * see [sk.open.topology.routing.Routing].
+     *
+     * @throws IllegalArgumentException if [bundle] does not touch [from].
+     */
+    fun metricOf(
+        bundle: LinkBundle,
+        from: RouterId,
+    ): Int = bundle.members.first().configuredMetricFrom(from) ?: Link.autoMetric(capacityOf(bundle))
 }
 
 /**
@@ -711,3 +905,5 @@ internal fun <T> requireUnique(
             .keys
     require(duplicates.isEmpty()) { message(duplicates) }
 }
+
+private const val NANOS_PER_SECOND = 1e9

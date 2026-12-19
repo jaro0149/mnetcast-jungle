@@ -6,8 +6,9 @@ import sk.open.topology.units.DataSize
  * Packet buffer of one forwarding engine.
  *
  * Buffers belong to a chip, not to the whole router: two engines with 16 MB each
- * are not one 32 MB pool. Each architecture is a separate class carrying only the
- * parameters that are meaningful for it.
+ * are not one 32 MB pool. Two architectures are modelled: a shallow on-chip pool shared by the
+ * ports ([SharedBuffer]) and deep virtual output queues ([VoqBuffer]). For multicast only the
+ * depth one congested queue can reach matters ([PacketBuffer.multicastDepthCeiling]).
  */
 
 /**
@@ -39,40 +40,29 @@ enum class MulticastQueueing {
  *
  * Implementations:
  *
- * | Class             | Typical use                                   | Key trade-off                                  |
- * |-------------------|-----------------------------------------------|------------------------------------------------|
- * | [SharedBuffer]    | single-chip fixed switches, shallow buffers   | great burst absorption, ports interfere        |
- * | [DedicatedBuffer] | older / simple designs                        | fully isolated, wastes memory, small bursts    |
- * | [HybridBuffer]    | most modern "shared-buffer" ASICs             | guaranteed minimum + shared pool               |
- * | [VoqBuffer]       | modular chassis, deep-buffer routers          | GBs at ingress, no HOL blocking for unicast    |
+ * | Class          | Typical use                                        | Key trade-off                                 |
+ * |----------------|----------------------------------------------------|-----------------------------------------------|
+ * | [SharedBuffer] | fixed switches and routers, on-chip memory (MBs)   | great burst absorption, ports interfere       |
+ * | [VoqBuffer]    | modular chassis, deep-buffer routers (GBs)         | deep for unicast; multicast may not benefit   |
  *
  * Larger buffers absorb bursts (microbursts, fan-in) but do not help against sustained
  * overload, and full queues increase latency.
  *
- * Because some sizes depend on how many ports/queues are attached to the engine, the
- * capacity functions take those counts as arguments; [Router] supplies them.
+ * Because some sizes depend on how many ports are attached to the engine, the capacity
+ * functions take that count as an argument; [Router] supplies it.
  */
 sealed interface PacketBuffer {
-    /**
-     * Total buffer memory of the engine.
-     *
-     * @param ports number of interfaces attached to the engine (only [DedicatedBuffer] depends on it).
-     */
-    fun totalCapacity(ports: Int): DataSize
+    /** Total buffer memory of the engine. */
+    val totalCapacity: DataSize
 
     /**
-     * Memory that is reserved, i.e. *not* available to a dynamically shared pool:
-     * per-port/per-queue guarantees, PFC headroom and multicast reservations.
-     * [Router] validates that `reserved(...) <= totalCapacity(...)` for every engine.
+     * Memory that is reserved, i.e. *not* available to the dynamically shared pool: per-port
+     * guarantees and the multicast reservation. [Router] validates that `reserved(ports) <=`
+     * [totalCapacity] for every engine.
      *
      * @param ports number of interfaces attached to the engine.
-     * @param queues total number of egress queues over all those interfaces (sum of the
-     * queue counts of their effective QoS policies).
      */
-    fun reserved(
-        ports: Int,
-        queues: Int,
-    ): DataSize
+    fun reserved(ports: Int): DataSize
 
     /**
      * Hardware limit on the depth of one egress queue holding multicast copies when it is the
@@ -80,113 +70,26 @@ sealed interface PacketBuffer {
      * says. Includes the slice reserved for multicast, if the buffer has one.
      *
      * @param ports number of interfaces attached to the engine.
-     * @param queues total number of egress queues over all those interfaces.
      */
-    fun multicastDepthCeiling(
-        ports: Int,
-        queues: Int,
-    ): DataSize
+    fun multicastDepthCeiling(ports: Int): DataSize
 }
 
-/** Share of a dynamically shared pool that a single congested queue settles at: `alpha / (1 + alpha)`. */
-private fun singleQueueShare(
-    pool: DataSize,
-    alpha: Double,
-): DataSize = DataSize(maxOf(0L, pool.bytes)) * (alpha / (1 + alpha))
-
 /**
- * One memory pool per chip, dynamically shared by all ports and queues.
+ * One on-chip memory pool per engine: a guaranteed minimum per port, an optional slice reserved
+ * for multicast, and the rest dynamically shared by all ports and queues.
  *
  * To keep one congested port from taking everything, the chip applies a **dynamic
- * threshold**: a queue may grow to at most `alpha x (currently free buffer)`. With a single
- * congested queue it settles at `alpha / (1 + alpha)` of the pool, i.e. ~1/2 for alpha = 1,
+ * threshold**: a queue may grow to at most `alpha x (currently free shared memory)`. With a single
+ * congested queue it settles at `alpha / (1 + alpha)` of the shared pool, i.e. ~1/2 for alpha = 1,
  * ~1/3 for alpha = 0.5, ~8/9 for alpha = 8. Smaller alpha = fairer, but less burst absorption
- * per queue.
- *
- * Example:
+ * per queue. The shared pool is
  * ```
- * SharedBuffer(capacity = 12.megabytes, alpha = 0.5, multicastReserved = 1.megabytes)
+ * sharedPool = capacity - perPortGuaranteed x ports - multicastReserved
  * ```
  *
- * @property capacity total pool size. Must be positive.
- * @property alpha dynamic threshold factor (> 0). See class description.
- * @property multicastReserved slice set aside for multicast copies ("multicast buffer
- * allocation"); zero = multicast competes freely. Must not exceed [capacity].
- */
-data class SharedBuffer(
-    val capacity: DataSize = Defaults.SHARED_BUFFER_CAPACITY,
-    val alpha: Double = Defaults.BUFFER_ALPHA,
-    val multicastReserved: DataSize = DataSize.ZERO,
-) : PacketBuffer {
-    init {
-        require(capacity > DataSize.ZERO) { "Shared buffer: capacity must be positive" }
-        require(alpha > 0.0) { "Shared buffer: alpha must be positive" }
-        require(multicastReserved <= capacity) { "Shared buffer: multicast reservation exceeds capacity" }
-    }
-
-    /** Always [capacity], regardless of the number of ports. */
-    override fun totalCapacity(ports: Int) = capacity
-
-    /** Only the [multicastReserved] slice is reserved. */
-    override fun reserved(
-        ports: Int,
-        queues: Int,
-    ) = multicastReserved
-
-    /** The [multicastReserved] slice plus `alpha / (1 + alpha)` of the pool left after it. */
-    override fun multicastDepthCeiling(
-        ports: Int,
-        queues: Int,
-    ) = multicastReserved + singleQueueShare(DataSize(capacity.bytes - multicastReserved.bytes), alpha)
-}
-
-/**
- * Fixed buffer slice per port; nothing is shared.
- *
- * Fully predictable, ports cannot affect each other, but memory of idle ports is wasted
- * while a busy port drops packets, and the per-port burst tolerance is small.
- * The total memory therefore depends on the number of ports attached to the engine.
- *
- * Example: `DedicatedBuffer(perPort = 1.megabytes)` on an engine with 48 ports = 48 MB.
- *
- * @property perPort memory available to each attached port. Must be positive.
- */
-data class DedicatedBuffer(
-    val perPort: DataSize = Defaults.DEDICATED_BUFFER_PER_PORT,
-) : PacketBuffer {
-    init {
-        require(perPort > DataSize.ZERO) { "Dedicated buffer: per-port size must be positive" }
-    }
-
-    /** `perPort x ports`. */
-    override fun totalCapacity(ports: Int) = perPort * ports
-
-    /** Everything is reserved: there is no shared pool. */
-    override fun reserved(
-        ports: Int,
-        queues: Int,
-    ) = totalCapacity(ports)
-
-    /** The whole [perPort] slice of the queue's port. */
-    override fun multicastDepthCeiling(
-        ports: Int,
-        queues: Int,
-    ) = perPort
-}
-
-/**
- * Guaranteed minimum per port and/or queue, plus a dynamically shared remainder.
- *
- * This is how most modern "shared-buffer" ASICs actually work: no port can be starved to
- * zero, yet bursts still benefit from the large shared pool. The shared pool is
+ * Example (52 ports):
  * ```
- * sharedPool = capacity - (perPortGuaranteed * ports + perQueueGuaranteed * queues + headroom + multicastReserved)
- * ```
- * and is governed by the same dynamic threshold [alpha] as in [SharedBuffer].
- *
- * Example (52 ports, 4 queues each):
- * ```
- * HybridBuffer(
+ * SharedBuffer(
  *     capacity = 12.megabytes,
  *     perPortGuaranteed = 32.kilobytes,   // 52 x 32 KB = 1.664 MB
  *     multicastReserved = 1.megabytes,    // shared pool = 12 - 1.664 - 1 = 9.336 MB
@@ -194,53 +97,40 @@ data class DedicatedBuffer(
  * ```
  *
  * @property capacity total memory of the engine. Must be positive.
- * @property perPortGuaranteed minimum memory guaranteed to every attached port.
- * @property perQueueGuaranteed minimum memory guaranteed to every egress queue of every attached port.
- * @property headroom memory reserved to absorb in-flight packets after a PFC pause is sent
- * (lossless traffic classes); zero if no lossless classes are configured.
- * @property alpha dynamic threshold factor (> 0) of the shared pool. See [SharedBuffer.alpha].
- * @property multicastReserved slice set aside for multicast copies; zero = multicast uses the shared pool.
+ * @property perPortGuaranteed minimum memory guaranteed to every attached port; zero = everything is shared.
+ * @property alpha dynamic threshold factor (> 0). See class description.
+ * @property multicastReserved slice set aside for multicast copies ("multicast buffer allocation");
+ * zero = multicast competes freely for the shared pool.
  */
-data class HybridBuffer(
+data class SharedBuffer(
     val capacity: DataSize = Defaults.SHARED_BUFFER_CAPACITY,
-    val perPortGuaranteed: DataSize = Defaults.HYBRID_PER_PORT_GUARANTEED,
-    val perQueueGuaranteed: DataSize = DataSize.ZERO,
-    val headroom: DataSize = DataSize.ZERO,
+    val perPortGuaranteed: DataSize = Defaults.PER_PORT_GUARANTEED_BUFFER,
     val alpha: Double = Defaults.BUFFER_ALPHA,
     val multicastReserved: DataSize = DataSize.ZERO,
 ) : PacketBuffer {
     init {
-        require(capacity > DataSize.ZERO) { "Hybrid buffer: capacity must be positive" }
-        require(alpha > 0.0) { "Hybrid buffer: alpha must be positive" }
+        require(capacity > DataSize.ZERO) { "Shared buffer: capacity must be positive" }
+        require(perPortGuaranteed >= DataSize.ZERO) { "Shared buffer: per-port guarantee must not be negative" }
+        require(alpha > 0.0) { "Shared buffer: alpha must be positive" }
+        require(multicastReserved in DataSize.ZERO..capacity) { "Shared buffer: multicast reservation not in [0, capacity]" }
     }
 
-    /** Always [capacity], regardless of the number of ports. */
-    override fun totalCapacity(ports: Int) = capacity
+    override val totalCapacity get() = capacity
 
-    /** Sum of all guarantees, headroom and the multicast reservation. */
-    override fun reserved(
-        ports: Int,
-        queues: Int,
-    ) = perPortGuaranteed * ports + perQueueGuaranteed * queues + headroom + multicastReserved
+    /** `perPortGuaranteed x ports + multicastReserved`. */
+    override fun reserved(ports: Int) = perPortGuaranteed * ports + multicastReserved
 
     /**
      * Size of the dynamically shared pool: [capacity] minus [reserved]. Negative if the
      * guarantees do not fit (which [Router] rejects).
      */
-    fun sharedPool(
-        ports: Int,
-        queues: Int,
-    ): DataSize = DataSize(capacity.bytes - reserved(ports, queues).bytes)
+    fun sharedPool(ports: Int): DataSize = DataSize(capacity.bytes - reserved(ports).bytes)
 
     /**
-     * The queue's own guarantee, its port's guarantee, the [multicastReserved] slice and
-     * `alpha / (1 + alpha)` of the [sharedPool]. Assumes the port guarantee and the multicast
-     * reservation are available to the single congested queue.
+     * The port's guarantee, the [multicastReserved] slice and `alpha / (1 + alpha)` of the [sharedPool].
      */
-    override fun multicastDepthCeiling(
-        ports: Int,
-        queues: Int,
-    ) = perQueueGuaranteed + perPortGuaranteed + multicastReserved + singleQueueShare(sharedPool(ports, queues), alpha)
+    override fun multicastDepthCeiling(ports: Int) =
+        perPortGuaranteed + multicastReserved + DataSize(maxOf(0L, sharedPool(ports).bytes)) * (alpha / (1 + alpha))
 }
 
 /**
@@ -279,20 +169,14 @@ data class VoqBuffer(
         require(egressCapacity > DataSize.ZERO) { "VOQ buffer: egress capacity must be positive" }
     }
 
-    /** `ingressCapacity + egressCapacity`, regardless of the number of ports. */
-    override fun totalCapacity(ports: Int) = ingressCapacity + egressCapacity
+    /** `ingressCapacity + egressCapacity`. */
+    override val totalCapacity get() = ingressCapacity + egressCapacity
 
     /** Nothing is modelled as reserved. */
-    override fun reserved(
-        ports: Int,
-        queues: Int,
-    ) = DataSize.ZERO
+    override fun reserved(ports: Int) = DataSize.ZERO
 
     /** [multicastUsableCapacity]: multicast does not use the per-port VOQs. */
-    override fun multicastDepthCeiling(
-        ports: Int,
-        queues: Int,
-    ) = multicastUsableCapacity
+    override fun multicastDepthCeiling(ports: Int) = multicastUsableCapacity
 
     /**
      * Buffer that multicast traffic can actually use: [ingressCapacity] with
@@ -323,7 +207,7 @@ data class VoqBuffer(
  */
 data class ForwardingEngine(
     val id: Int,
-    val buffer: PacketBuffer = HybridBuffer(),
+    val buffer: PacketBuffer = SharedBuffer(),
 ) {
     init {
         require(id >= 0) { "Forwarding engine id must be >= 0" }

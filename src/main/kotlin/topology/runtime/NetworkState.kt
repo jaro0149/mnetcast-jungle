@@ -9,6 +9,7 @@ import sk.open.topology.units.Bandwidth
 import sk.open.topology.units.DataSize
 import sk.open.topology.units.PacketRate
 import sk.open.topology.units.sum
+import kotlin.math.floor
 import kotlin.time.Duration
 
 /*
@@ -61,8 +62,9 @@ data class MulticastForwardingEntry(
  * expressed as one [MulticastForwardingEntry] per router the stream traverses.
  *
  * The forwarding tree is runtime state: it changes with receiver joins/leaves and with
- * routing changes. It is supplied as input here (e.g. taken from MFIB dumps or computed
- * by a separate PIM/RPF model).
+ * routing changes. It is supplied as input here (e.g. taken from MFIB dumps), or computed from the
+ * stream's [intent] (source port, receivers, rendezvous point) by
+ * [sk.open.topology.routing.MulticastControlPlane], which also rebuilds it after an action.
  *
  * Example: a 2 Gbps stream of 1000 B packets replicated to 8 ports on
  * one router has [packetRate] 250 kpps and causes 2 M copies/s and 16 Gbps of replication load.
@@ -82,7 +84,7 @@ data class MulticastForwardingEntry(
  * @property source source address for source-specific (S,G) state; `null` for shared-tree (*,G) state.
  * @property bandwidth average layer-3 stream rate (positive), excluding Ethernet framing overhead.
  * @property packetSize average layer-3 packet size (IP header and payload; positive). The frame on each
- * port adds that port's [sk.open.topology.model.NetworkInterface.l2Overhead]. Together with [bandwidth]
+ * port adds Ethernet framing ([sk.open.topology.model.NetworkInterface.frameSize]). Together with [bandwidth]
  * it determines [packetRate], which matters for forwarding-rate and replication-rate limits.
  * @property dscp DSCP marking (0..63); decides the egress queue via [sk.open.topology.model.QosPolicy.queueFor].
  * @property forwarding per-router forwarding state; at most one entry per router.
@@ -98,6 +100,9 @@ data class MulticastForwardingEntry(
  * @property maxDelay delay budget: the most a packet may take from arriving at the first router of the
  * tree to leaving the port towards a receiver; `null` = no budget. Positive. Checked by
  * [endToEndDelay].
+ * @property intent source port, receiver ports and tree type the [forwarding] implements; `null` for streams
+ * known only by their forwarding state, which cannot be rebuilt. Receivers it lists but the tree does not
+ * reach are reported by [endToEndDelay].
  */
 data class MulticastStream(
     val id: String,
@@ -110,7 +115,10 @@ data class MulticastStream(
     val burst: DataSize = packetSize,
     val peakRate: Bandwidth? = null,
     val maxDelay: Duration? = null,
+    val intent: MulticastIntent? = null,
 ) {
+    private val entryByRouter: Map<RouterId, MulticastForwardingEntry> = forwarding.associateBy { it.routerId }
+
     init {
         require(bandwidth > Bandwidth.ZERO) { "Stream $id: bandwidth must be positive" }
         require(packetSize > DataSize.ZERO) { "Stream $id: packet size must be positive" }
@@ -118,8 +126,7 @@ data class MulticastStream(
         require(burst >= packetSize) { "Stream $id: burst $burst must be at least the packet size $packetSize" }
         require(peakRate == null || peakRate >= bandwidth) { "Stream $id: peak rate must be at least the bandwidth" }
         require(maxDelay == null || maxDelay.isPositive()) { "Stream $id: delay budget must be positive" }
-        val routers = forwarding.map { it.routerId }
-        require(routers.size == routers.toSet().size) { "Stream $id: more than one forwarding entry per router" }
+        require(entryByRouter.size == forwarding.size) { "Stream $id: more than one forwarding entry per router" }
     }
 
     /**
@@ -132,10 +139,20 @@ data class MulticastStream(
     val packetRate: PacketRate get() = bandwidth.packetRate(packetSize)
 
     /** The forwarding entry of this stream on [routerId], or `null` if the stream does not traverse it. */
-    fun entryAt(routerId: RouterId): MulticastForwardingEntry? = forwarding.firstOrNull { it.routerId == routerId }
+    fun entryAt(routerId: RouterId): MulticastForwardingEntry? = entryByRouter[routerId]
 
     /** Number of outgoing copies on [routerId]; 0 if the stream does not traverse it. */
     fun fanOutAt(routerId: RouterId): Int = entryAt(routerId)?.fanOut ?: 0
+
+    /** Routers where the tree branches: forwarding entries with more than one outgoing interface. */
+    val replicationPoints: List<RouterId> get() = forwarding.filter { it.fanOut > 1 }.map { it.routerId }
+
+    /** Ports where copies leave the network: outgoing interfaces without a link in [topology]. */
+    fun receiverPorts(topology: Topology): Set<InterfaceRef> =
+        forwarding.flatMap { it.outgoingRefs }.filter { topology.linkAt(it) == null }.toSet()
+
+    /** Receivers of the [intent] that the tree does not reach (e.g. no route after a failure); empty without an intent. */
+    fun unreachedReceivers(topology: Topology): Set<InterfaceRef> = intent?.let { it.receivers - receiverPorts(topology) }.orEmpty()
 
     /**
      * Forwarding entries where the stream enters the tree: those whose incoming interface is not fed by
@@ -225,6 +242,14 @@ fun Iterable<TrafficProfile>.sum(): TrafficProfile = fold(TrafficProfile.NONE, T
  * Gives [backgroundPacketRate], which counts towards the router's forwarding load
  * ([NetworkState.forwardingDemand]). Typical values: ~350 B for an Internet mix (IMIX), ~1400 B for bulk
  * transfers, 64-128 B for VoIP or market data.
+ * @property backgroundMix reference queue mix used when the background rate changes ([withBackground]); `null`
+ * = the current [backgroundByQueue]. Set by [withBackground], so a port whose background was squeezed to zero
+ * gets its mix back when the background returns.
+ * @property backgroundFromFabric the part of [backgroundTraffic] that reaches the port from another forwarding
+ * engine of its router, through the switch fabric; `null` = unknown, then all of it is assumed to
+ * ([NetworkState.fabricDemand]). Set by re-routing the [NetworkState.backgroundMatrix].
+ * @property ingressBackgroundToFabric the part of [ingressBackgroundTraffic] that the port's engine sends into
+ * the fabric towards ports on other engines; `null` = unknown, then none is counted.
  *
  * Example: 7 Gbps of background, of which 1 Gbps of unmodelled IPTV is in queue 1 and 100 Mbps of
  * routing protocols in queue 2; the remaining 5.9 Gbps is best effort in the default queue. Packets
@@ -245,9 +270,18 @@ data class InterfaceLoad(
     val backgroundByQueue: Map<Int, TrafficProfile> = emptyMap(),
     val backgroundPacketSize: DataSize? = null,
     val ingressBackgroundTraffic: Bandwidth = Bandwidth.ZERO,
+    val backgroundMix: BackgroundMix? = null,
+    val backgroundFromFabric: Bandwidth? = null,
+    val ingressBackgroundToFabric: Bandwidth? = null,
 ) {
     init {
         require(backgroundTraffic >= Bandwidth.ZERO) { "Background traffic must not be negative" }
+        require(backgroundFromFabric == null || backgroundFromFabric in Bandwidth.ZERO..backgroundTraffic) {
+            "Background from the fabric ($backgroundFromFabric) must be in 0..$backgroundTraffic"
+        }
+        require(ingressBackgroundToFabric == null || ingressBackgroundToFabric in Bandwidth.ZERO..ingressBackgroundTraffic) {
+            "Ingress background to the fabric ($ingressBackgroundToFabric) must be in 0..$ingressBackgroundTraffic"
+        }
         require(ingressBackgroundTraffic >= Bandwidth.ZERO) { "Ingress background traffic must not be negative" }
         require(backgroundPacketSize == null || backgroundPacketSize > DataSize.ZERO) { "Background packet size must be positive" }
         val assigned = backgroundByQueue.values.map { it.rate }.sum()
@@ -261,6 +295,71 @@ data class InterfaceLoad(
 
     /** Packet rate of [backgroundTraffic] at [backgroundPacketSize]; `null` if the packet size is unknown. */
     val backgroundPacketRate: PacketRate? get() = backgroundPacketSize?.let { backgroundTraffic.packetRate(it) }
+
+    /**
+     * This load with the background changed to [egress] and [ingress], e.g. after it was re-routed. The traffic
+     * keeps its queue mix: the per-queue profiles of the [backgroundMix] (or, the first time, of this load) are
+     * scaled by `egress / mix total`, with their bursts and peak rates (never below their largest packet). The
+     * mix is kept in the result, so it survives a background squeezed to zero and every change scales from the
+     * same reference. A port that never had background puts it in the default queue (and keeps that as its mix),
+     * so applying the same change twice gives the same load. [fromFabric] and [toFabric] replace
+     * [backgroundFromFabric] and [ingressBackgroundToFabric] (capped at [egress] and [ingress]).
+     */
+    fun withBackground(
+        egress: Bandwidth,
+        ingress: Bandwidth,
+        fromFabric: Bandwidth? = null,
+        toFabric: Bandwidth? = null,
+    ): InterfaceLoad {
+        val mix = backgroundMix ?: BackgroundMix.of(this) ?: egress.takeIf { it > Bandwidth.ZERO }?.let { BackgroundMix(it, emptyMap()) }
+        return copy(
+            backgroundTraffic = egress,
+            backgroundByQueue = mix?.scaledTo(egress).orEmpty(),
+            ingressBackgroundTraffic = ingress,
+            backgroundMix = mix,
+            backgroundFromFabric = fromFabric?.let { minOf(it, egress) },
+            ingressBackgroundToFabric = toFabric?.let { minOf(it, ingress) },
+        )
+    }
+}
+
+/**
+ * How background traffic splits over the egress queues of a port, kept as a reference while its rate changes
+ * ([InterfaceLoad.withBackground]).
+ *
+ * @property total background rate the profiles belong to; positive.
+ * @property byQueue per-queue profiles at [total]; their rates add up to at most [total], the rest is in the
+ * default queue.
+ */
+data class BackgroundMix(
+    val total: Bandwidth,
+    val byQueue: Map<Int, TrafficProfile>,
+) {
+    init {
+        require(total > Bandwidth.ZERO) { "Background mix total must be positive" }
+        require(byQueue.values.map { it.rate }.sum() <= total) { "Background mix queues exceed its total $total" }
+    }
+
+    /** [byQueue] scaled from [total] to [rate]; queues that round to zero are left out. */
+    fun scaledTo(rate: Bandwidth): Map<Int, TrafficProfile> {
+        val factor = rate.bitsPerSecond.toDouble() / total.bitsPerSecond
+        return byQueue
+            .mapValues { (_, profile) ->
+                val scaled = Bandwidth(floor(profile.rate.bitsPerSecond * factor).toLong())
+                TrafficProfile(
+                    rate = scaled,
+                    burst = maxOf(profile.maxPacket, DataSize(floor(profile.burst.bytes * factor).toLong())),
+                    peakRate = profile.peakRate?.let { maxOf(scaled, Bandwidth(floor(it.bitsPerSecond * factor).toLong())) },
+                    maxPacket = profile.maxPacket,
+                )
+            }.filterValues { it.rate > Bandwidth.ZERO }
+    }
+
+    companion object {
+        /** The mix of [load]'s current background; `null` if it has none. */
+        fun of(load: InterfaceLoad): BackgroundMix? =
+            load.backgroundTraffic.takeIf { it > Bandwidth.ZERO }?.let { BackgroundMix(it, load.backgroundByQueue) }
+    }
 }
 
 /**
@@ -277,6 +376,12 @@ data class InterfaceLoad(
  * | replication bandwidth       | [replicationThroughputDemand]      | [sk.open.topology.model.MulticastReplication.throughput] |
  * | engine fabric links, core   | [fabricDemand]                     | [sk.open.topology.model.Router.fabricUplinkOf], [sk.open.topology.model.RouterHardware.switchFabricBandwidth] |
  * | forwarding packet rate      | [forwardingDemand]                 | [sk.open.topology.model.RouterHardware.forwardingRate] |
+ * | multicast routing entries   | [multicastRoutes]                  | [sk.open.topology.model.MulticastReplication.maxRoutes] |
+ * | outgoing-interface entries  | [outgoingInterfaceEntries]         | [sk.open.topology.model.MulticastReplication.maxOutgoingInterfaces] |
+ *
+ * The bandwidth and packet-rate demands take a [StreamDelivery]. By default ([StreamDelivery.OFFERED]) every
+ * stream counts at its full rate: the offered load. With [delivery] a stream counts only with the share that
+ * gets there, so packets dropped upstream do not load the hops behind.
  *
  * Example:
  * ```
@@ -288,31 +393,141 @@ data class InterfaceLoad(
  * @property topologyName [Topology.name] of the topology this snapshot belongs to.
  * @property streams active multicast streams with their forwarding trees; ids must be unique.
  * @property interfaceLoads load per interface; interfaces not listed are idle.
+ * @property backgroundMatrix the unicast demands the background of [interfaceLoads] was routed from; `null` if
+ * the background is given only per interface, in which case it cannot follow routing changes
+ * ([sk.open.topology.routing.MulticastControlPlane.rerouteBackground]).
  */
 data class NetworkState(
     val topologyName: String,
     val streams: List<MulticastStream> = emptyList(),
     val interfaceLoads: Map<InterfaceRef, InterfaceLoad> = emptyMap(),
+    val backgroundMatrix: UnicastTrafficMatrix? = null,
 ) {
-    /** Streams replicated out of interface [ref] (`S_j` in the per-link bandwidth formula). */
-    fun streamsOut(ref: InterfaceRef): List<MulticastStream> =
-        streams.filter { s -> s.entryAt(ref.routerId)?.outgoing?.contains(ref.interfaceName) == true }
+    /**
+     * Result of the last evaluation of this instance against a topology (e.g. [delivery]); not part of the state,
+     * equality or [copy]. A state is immutable, so the result stays valid while the topology is the same object.
+     */
+    @Volatile
+    private var evaluation: Pair<Topology, Any>? = null
 
-    /** Streams arriving on interface [ref] at their forwarding router. */
-    fun streamsIn(ref: InterfaceRef): List<MulticastStream> = streams.filter { s -> s.entryAt(ref.routerId)?.incoming == ref.interfaceName }
+    /**
+     * Where the next evaluation's fixed point starts: the delivery a predecessor of this state settled on, with
+     * the streams that changed since taken out ([withStream], [withInterfaceLoads]). Not part of the state.
+     */
+    @Volatile
+    private var startDelivery: Pair<Topology, StreamDelivery>? = null
 
-    /** Multicast egress load of interface j: `B_egress,j = sum of B_s over all streams s in S_j`. */
-    fun multicastEgress(ref: InterfaceRef): Bandwidth = streamsOut(ref).map { it.bandwidth }.sum()
+    /** The delivery [settle]-like evaluations of this state against [topology] start from. */
+    internal fun startingDelivery(topology: Topology): StreamDelivery =
+        startDelivery?.takeIf { it.first === topology }?.second ?: StreamDelivery.OFFERED
 
-    /** Multicast receive load of interface [ref]: the sum of streams whose forwarding entry arrives there. */
-    fun multicastIngress(ref: InterfaceRef): Bandwidth = streamsIn(ref).map { it.bandwidth }.sum()
+    /** This state's settled delivery, or else the one it would start from, minus streams [changed]. */
+    private fun handOver(changed: Set<String>): Pair<Topology, StreamDelivery>? {
+        val settled = evaluation?.let { (topology, result) -> (result as? Delivered)?.let { topology to it.delivery } }
+        return (settled ?: startDelivery)?.let { (topology, delivery) -> topology to delivery.without(changed) }
+    }
+
+    /** Lookup index over [streams] and [interfaceLoads]; built on first use, or handed over by [withStream]. */
+    @Volatile
+    private var indexCache: StateIndex? = null
+
+    private val index: StateIndex get() = indexCache ?: StateIndex.of(streams, interfaceLoads).also { indexCache = it }
+
+    /** [compute] for [topology], or the result of the last call with the same topology object. */
+    internal fun <T : Any> evaluated(
+        topology: Topology,
+        compute: () -> T,
+    ): T {
+        evaluation?.let { (cachedFor, result) ->
+            @Suppress("UNCHECKED_CAST")
+            if (cachedFor === topology) return result as T
+        }
+        return compute().also { evaluation = topology to it }
+    }
+
+    /**
+     * The stream with [id].
+     *
+     * @throws NoSuchElementException if there is none.
+     */
+    fun stream(id: String): MulticastStream = index.position[id]?.let(streams::get) ?: throw NoSuchElementException("No stream '$id'")
+
+    /**
+     * This state with [stream] in place of the stream with the same id. Equal to `copy(streams = …)` with that
+     * one stream replaced, but cheaper to evaluate: the lookup index of this state, if it was built, is updated
+     * for the one stream instead of being rebuilt, and the evaluation ([endToEndDelays], [delivery]) starts
+     * from the delivery this state settled on, with only [stream] starting over from its offered load. The fixed
+     * point is then reached in a few rounds; it may differ from a cold start within the fixed point's tolerance.
+     * Use it for actions that change a single stream.
+     *
+     * @throws NoSuchElementException if there is no stream with that id.
+     */
+    fun withStream(stream: MulticastStream): NetworkState {
+        val position = index.position[stream.id] ?: throw NoSuchElementException("No stream '${stream.id}'")
+        val old = streams[position]
+        val next = copy(streams = streams.toMutableList().also { it[position] = stream })
+        next.indexCache = index.replaced(position, old, stream)
+        next.startDelivery = handOver(setOf(stream.id))
+        return next
+    }
+
+    /**
+     * This state with [loads] as its [interfaceLoads]; like `copy(interfaceLoads = loads)`, but keeping the
+     * lookup index of the streams, and starting the evaluation from the delivery this state settled on (see
+     * [withStream]).
+     */
+    fun withInterfaceLoads(loads: Map<InterfaceRef, InterfaceLoad>): NetworkState {
+        val next = copy(interfaceLoads = loads)
+        indexCache?.let { next.indexCache = it.withLoads(loads) }
+        next.startDelivery = handOver(emptySet())
+        return next
+    }
+
+    /** Streams replicated out of interface [ref] (`S_j` in the per-link bandwidth formula), in [streams] order. */
+    fun streamsOut(ref: InterfaceRef): List<MulticastStream> = index.out[ref].orEmpty().map(streams::get)
+
+    /** Streams arriving on interface [ref] at their forwarding router, in [streams] order. */
+    fun streamsIn(ref: InterfaceRef): List<MulticastStream> = index.into[ref].orEmpty().map(streams::get)
+
+    /** Streams with a forwarding entry on [routerId], in [streams] order. */
+    fun streamsAt(routerId: RouterId): List<MulticastStream> = index.at[routerId].orEmpty().map(streams::get)
+
+    /**
+     * Streams that need multicast state on [routerId], in [streams] order: those with a forwarding entry there and
+     * those whose [MulticastIntent.rendezvousPoint] it is.
+     */
+    fun streamsWithStateAt(routerId: RouterId): List<MulticastStream> =
+        (index.at[routerId].orEmpty() + index.rendezvous[routerId].orEmpty()).distinct().sorted().map(streams::get)
+
+    /**
+     * Multicast egress load of interface j: `B_egress,j = sum of B_s over all streams s in S_j`, each with the
+     * share [StreamDelivery.offeredAt] the queue of j.
+     */
+    fun multicastEgress(
+        ref: InterfaceRef,
+        delivery: StreamDelivery = StreamDelivery.OFFERED,
+    ): Bandwidth = streamsOut(ref).map { it.bandwidth * delivery.offeredAt(it, ref) }.sum()
+
+    /**
+     * Multicast receive load of interface [ref]: the sum of streams whose forwarding entry arrives there, each
+     * with the share [StreamDelivery.arrivingAt] the router.
+     */
+    fun multicastIngress(
+        ref: InterfaceRef,
+        delivery: StreamDelivery = StreamDelivery.OFFERED,
+    ): Bandwidth = streamsIn(ref).map { it.bandwidth * delivery.arrivingAt(it, ref.routerId) }.sum()
 
     /** Total egress demand of [ref]: [multicastEgress] + [InterfaceLoad.backgroundTraffic]. */
-    fun egressDemand(ref: InterfaceRef): Bandwidth = multicastEgress(ref) + (interfaceLoads[ref]?.backgroundTraffic ?: Bandwidth.ZERO)
+    fun egressDemand(
+        ref: InterfaceRef,
+        delivery: StreamDelivery = StreamDelivery.OFFERED,
+    ): Bandwidth = multicastEgress(ref, delivery) + (interfaceLoads[ref]?.backgroundTraffic ?: Bandwidth.ZERO)
 
     /** Total receive demand of [ref]: [multicastIngress] + [InterfaceLoad.ingressBackgroundTraffic]. */
-    fun ingressDemand(ref: InterfaceRef): Bandwidth =
-        multicastIngress(ref) + (interfaceLoads[ref]?.ingressBackgroundTraffic ?: Bandwidth.ZERO)
+    fun ingressDemand(
+        ref: InterfaceRef,
+        delivery: StreamDelivery = StreamDelivery.OFFERED,
+    ): Bandwidth = multicastIngress(ref, delivery) + (interfaceLoads[ref]?.ingressBackgroundTraffic ?: Bandwidth.ZERO)
 
     /**
      * [egressDemand] relative to the [sk.open.topology.model.NetworkInterface.egressRate] of [ref] in
@@ -324,7 +539,8 @@ data class NetworkState(
     fun egressUtilization(
         topology: Topology,
         ref: InterfaceRef,
-    ): Double = egressDemand(ref) / topology.interfaceAt(ref).egressRate
+        delivery: StreamDelivery = StreamDelivery.OFFERED,
+    ): Double = egressDemand(ref, delivery) / topology.interfaceAt(ref).egressRate
 
     /**
      * [ingressDemand] relative to the physical [sk.open.topology.model.NetworkInterface.speed] of [ref] in
@@ -336,7 +552,8 @@ data class NetworkState(
     fun ingressUtilization(
         topology: Topology,
         ref: InterfaceRef,
-    ): Double = ingressDemand(ref) / topology.interfaceAt(ref).speed
+        delivery: StreamDelivery = StreamDelivery.OFFERED,
+    ): Double = ingressDemand(ref, delivery) / topology.interfaceAt(ref).speed
 
     /**
      * Streams replicated out of [ref] that are classified into queue [queueId] of the port's effective
@@ -376,18 +593,49 @@ data class NetworkState(
     /**
      * Logical replication demand on router [routerId]: `R_copies = sum of PPS_s * F_s`, where `F_s`
      * is the stream's fan-out on that router. A workload metric, not necessarily the number of
-     * physical ASIC copy operations.
+     * physical ASIC copy operations. Each stream counts with the share [StreamDelivery.arrivingAt] the router.
      */
-    fun replicationDemand(routerId: RouterId): PacketRate = streams.map { it.packetRate * it.fanOutAt(routerId) }.sum()
+    fun replicationDemand(
+        routerId: RouterId,
+        delivery: StreamDelivery = StreamDelivery.OFFERED,
+    ): PacketRate = streamsAt(routerId).map { it.packetRate * (it.fanOutAt(routerId) * delivery.arrivingAt(it, routerId)) }.sum()
 
-    /** Aggregate replicated output bandwidth on router [routerId]: `sum of B_s * F_s`. */
-    fun replicationThroughputDemand(routerId: RouterId): Bandwidth = streams.map { it.bandwidth * it.fanOutAt(routerId) }.sum()
+    /** Aggregate replicated output bandwidth on router [routerId]: `sum of B_s * F_s`, with the share arriving there. */
+    fun replicationThroughputDemand(
+        routerId: RouterId,
+        delivery: StreamDelivery = StreamDelivery.OFFERED,
+    ): Bandwidth = streamsAt(routerId).map { it.bandwidth * (it.fanOutAt(routerId) * delivery.arrivingAt(it, routerId)) }.sum()
+
+    /**
+     * Multicast routing entries on router [routerId]: one per stream it forwards, plus one per stream it is the
+     * [MulticastIntent.rendezvousPoint] of without forwarding it (the RP keeps the group's state even when the
+     * shared tree was pruned past it). Compare with [sk.open.topology.model.MulticastReplication.maxRoutes].
+     */
+    fun multicastRoutes(routerId: RouterId): Int = streamsWithStateAt(routerId).size
+
+    /**
+     * Outgoing-interface entries on router [routerId]: `sum of F_s`, the size of all its outgoing interface
+     * lists. Compare with [sk.open.topology.model.MulticastReplication.maxOutgoingInterfaces].
+     */
+    fun outgoingInterfaceEntries(routerId: RouterId): Int = streamsAt(routerId).sumOf { it.fanOutAt(routerId) }
+
+    /**
+     * Routers of [topology] whose multicast state tables overflow: more [multicastRoutes] or
+     * [outgoingInterfaceEntries] than their [sk.open.topology.model.MulticastReplication] limits allow. Streams
+     * beyond the limit cannot be installed there and are not forwarded.
+     */
+    fun multicastStateOverflows(topology: Topology): List<RouterId> =
+        topology.routers
+            .filter {
+                val limits = it.hardware.replication
+                multicastRoutes(it.id) > limits.maxRoutes || outgoingInterfaceEntries(it.id) > limits.maxOutgoingInterfaces
+            }.map { it.id }
 
     /**
      * Packets per second router [routerId] has to forward, compared with
      * [sk.open.topology.model.RouterHardware.forwardingRate]:
      * - the [MulticastStream.packetRate] of every stream it has forwarding state for (one lookup per packet
-     *   received, however many copies are made),
+     *   received, however many copies are made), with the share [StreamDelivery.arrivingAt] the router,
      * - the [InterfaceLoad.backgroundPacketRate] of each of its ports: every background packet sent out of a
      *   port was forwarded once by this router.
      *
@@ -397,12 +645,14 @@ data class NetworkState(
      * Example: a 2 Gbps stream of 1000 B packets (250 kpps) plus 7 Gbps of 500 B background on one port
      * (1.75 Mpps) gives 2 Mpps.
      */
-    fun forwardingDemand(routerId: RouterId): PacketRate {
-        val multicast = streams.filter { it.entryAt(routerId) != null }.map { it.packetRate }.sum()
+    fun forwardingDemand(
+        routerId: RouterId,
+        delivery: StreamDelivery = StreamDelivery.OFFERED,
+    ): PacketRate {
+        val multicast = streamsAt(routerId).map { it.packetRate * delivery.arrivingAt(it, routerId) }.sum()
         val background =
-            interfaceLoads
-                .filterKeys { it.routerId == routerId }
-                .values
+            index.loadsAt[routerId]
+                .orEmpty()
                 .mapNotNull { it.backgroundPacketRate }
                 .sum()
         return multicast + background
@@ -424,11 +674,12 @@ data class NetworkState(
      * | `EGRESS`     | `B x remote engines`                       | `B`                                    |
      * | `FABRIC`     | `B` (if there is any remote engine)        | `B`                                    |
      *
-     * **Unicast** (credited). [InterfaceLoad.backgroundTraffic] of each port, capped at the port
-     * speed, is counted as delivered from the fabric to the port's engine. Where it enters the
-     * router is unknown, so it is assumed to come from another engine (worst case). It is not
-     * counted in the to-fabric direction. On a single-engine router there is no fabric, so
-     * nothing is counted.
+     * **Unicast** (credited). Delivered from the fabric to a port's engine: the port's
+     * [InterfaceLoad.backgroundFromFabric], the part of its background that comes from another engine (known
+     * once the [backgroundMatrix] was routed); where that is unknown, all its
+     * [InterfaceLoad.backgroundTraffic] (worst case). Sent into the fabric by a port's engine: its
+     * [InterfaceLoad.ingressBackgroundToFabric], or nothing where unknown. Both are capped at the port speed.
+     * On a single-engine router there is no fabric, so nothing is counted.
      *
      * Example: on `core1` (FABRIC replication, speedup 1.5), a 2 Gbps stream enters on engine 1
      * and leaves on two ports of engine 1 and one port each of engines 2 and 3:
@@ -439,12 +690,15 @@ data class NetworkState(
      * core:     4 Gbps delivered
      * ```
      *
+     * Each stream counts with the share [StreamDelivery.arrivingAt] the router.
+     *
      * @throws NoSuchElementException if [routerId], or an interface this snapshot refers to on
      * it, does not exist in [topology].
      */
     fun fabricDemand(
         topology: Topology,
         routerId: RouterId,
+        delivery: StreamDelivery = StreamDelivery.OFFERED,
     ): FabricDemand {
         val router = topology.router(routerId)
         val hw = router.hardware
@@ -452,7 +706,7 @@ data class NetworkState(
         val multicastTo = engineIds.associateWith { Bandwidth.ZERO }.toMutableMap()
         val multicastFrom = engineIds.associateWith { Bandwidth.ZERO }.toMutableMap()
 
-        for (stream in streams) {
+        for (stream in streamsAt(routerId)) {
             val entry = stream.entryAt(routerId) ?: continue
             val ingressEngine = router.engineOf(router.interfaceNamed(entry.incoming)).id
             val remotePortsByEngine =
@@ -460,7 +714,7 @@ data class NetworkState(
                     .groupBy { router.engineOf(router.interfaceNamed(it)).id }
                     .filterKeys { it != ingressEngine }
             if (remotePortsByEngine.isEmpty()) continue
-            val b = stream.bandwidth
+            val b = stream.bandwidth * delivery.arrivingAt(stream, routerId)
             val (toFabric, perEngine) =
                 when (hw.replication.architecture) {
                     ReplicationArchitecture.INGRESS -> {
@@ -483,20 +737,19 @@ data class NetworkState(
         val engines =
             engineIds.map { id ->
                 val ports = router.interfacesOn(id)
-                val unicast =
+
+                fun unicast(part: (InterfaceLoad) -> Bandwidth) =
                     if (!hasFabric) {
                         Bandwidth.ZERO
                     } else {
-                        ports
-                            .map { iface ->
-                                minOf(interfaceLoads[router.ref(iface.name)]?.backgroundTraffic ?: Bandwidth.ZERO, iface.speed)
-                            }.sum()
+                        ports.map { iface -> minOf(interfaceLoads[router.ref(iface.name)]?.let(part) ?: Bandwidth.ZERO, iface.speed) }.sum()
                     }
                 EngineFabricDemand(
                     engineId = id,
                     uplinkCapacity = router.fabricUplinkOf(id),
                     multicastToFabric = multicastTo.getValue(id),
-                    unicastFromFabric = unicast,
+                    unicastFromFabric = unicast { it.backgroundFromFabric ?: it.backgroundTraffic },
+                    unicastToFabric = unicast { it.ingressBackgroundToFabric ?: Bandwidth.ZERO },
                     multicastFromFabric = multicastFrom.getValue(id),
                     priority = hw.multicastFabricPriority,
                 )
@@ -506,10 +759,12 @@ data class NetworkState(
 
     /**
      * Checks that this snapshot belongs to [topology] ([topologyName] equals [Topology.name]) and that
-     * every reference in it exists there: routers and interfaces of all forwarding entries and
-     * interface-load keys. Also checks that stream ids are unique. All problems are reported at once.
+     * every reference in it exists there: routers and interfaces of all forwarding entries, stream intents,
+     * interface-load keys and the [backgroundMatrix] (whose ports must be edge ports). Also checks that stream ids are unique and that each [MulticastStream.intent]
+     * fits its stream: its ports are edge ports, its rendezvous point is a candidate router, the tree enters on its source
+     * port and leaves only on its receivers. All problems are reported at once.
      *
-     * The builder ([sk.open.topology.builder.networkState]) calls this automatically.
+     * The builder ([sk.open.topology.builder.networkState]) calls this unless told not to.
      *
      * @throws IllegalArgumentException listing all problems found.
      */
@@ -532,9 +787,31 @@ data class NetworkState(
                     }
                 }
                 for (s in streams) {
+                    val before = size
                     for (e in s.forwarding) {
                         check(e.incomingRef, "stream ${s.id}")
                         e.outgoingRefs.forEach { check(it, "stream ${s.id}") }
+                    }
+                    val intent = s.intent ?: continue
+                    val ports = intent.receivers + intent.sourcePort
+                    ports.forEach { check(it, "stream ${s.id} intent") }
+                    ports
+                        .filter { topology.linkAt(it) != null }
+                        .forEach { add("stream ${s.id} intent: $it is connected by a link, not an edge port") }
+                    intent.rendezvousPoint?.let { rp ->
+                        when (topology.routerOrNull(rp)?.rendezvousPointCandidate) {
+                            null -> add("stream ${s.id} intent: unknown rendezvous point '$rp'")
+                            false -> add("stream ${s.id} intent: '$rp' is not a rendezvous point candidate")
+                            true -> Unit
+                        }
+                    }
+                    if (size == before && s.forwarding.isNotEmpty()) {
+                        if (s.forwarding.none { it.incomingRef == intent.sourcePort }) {
+                            add("stream ${s.id}: the tree does not enter on the intent's source port ${intent.sourcePort}")
+                        }
+                        (s.receiverPorts(topology) - intent.receivers).forEach {
+                            add("stream ${s.id}: the tree sends copies to $it, which is not a receiver of its intent")
+                        }
                     }
                 }
                 interfaceLoads.keys.forEach { check(it, "interface load") }
@@ -542,8 +819,13 @@ data class NetworkState(
                     val router = topology.routerOrNull(ref.routerId) ?: continue
                     val iface = router.interfaceOrNull(ref.interfaceName) ?: continue
                     val policy = router.qosOf(iface)
-                    load.backgroundByQueue.keys
-                        .filter { id -> policy.queues.none { it.id == id } }
+                    (
+                        load.backgroundByQueue.keys +
+                            load.backgroundMix
+                                ?.byQueue
+                                ?.keys
+                                .orEmpty()
+                    ).filter { id -> policy.queues.none { it.id == id } }
                         .forEach { add("interface load $ref: queue $it is not in QoS policy ${policy.name}") }
                 }
                 streams
@@ -552,7 +834,123 @@ data class NetworkState(
                     .filterValues { it > 1 }
                     .keys
                     .forEach { add("duplicate stream id '$it'") }
+                backgroundMatrix?.let { matrix ->
+                    (matrix.demands.flatMap { listOf(it.from, it.to) }.toSet() + matrix.transitRouters)
+                        .filter { topology.routerOrNull(it) == null }
+                        .forEach { add("background matrix: unknown router '$it'") }
+                    (matrix.ingressShares.keys + matrix.egressShares.keys).forEach { ref ->
+                        check(ref, "background matrix")
+                        if (topology.linkAt(ref) != null) add("background matrix: $ref is connected by a link, not an edge port")
+                    }
+                }
             }
         require(problems.isEmpty()) { "Network state does not match topology '${topology.name}':\n  " + problems.joinToString("\n  ") }
     }
+}
+
+/**
+ * Lookup index of a [NetworkState]: stream positions in [NetworkState.streams] per port and router, kept in
+ * ascending order so that results come in stream order. [replaced] updates it for one changed stream.
+ */
+private class StateIndex(
+    val position: Map<String, Int>,
+    val out: Map<InterfaceRef, List<Int>>,
+    val into: Map<InterfaceRef, List<Int>>,
+    val at: Map<RouterId, List<Int>>,
+    val rendezvous: Map<RouterId, List<Int>>,
+    val loadsAt: Map<RouterId, List<InterfaceLoad>>,
+) {
+    /** This index with the stream at [position] changed from [old] to [new]. */
+    fun replaced(
+        position: Int,
+        old: MulticastStream,
+        new: MulticastStream,
+    ): StateIndex {
+        val out = this.out.toMutableMap()
+        val into = this.into.toMutableMap()
+        val at = this.at.toMutableMap()
+        val rendezvous = this.rendezvous.toMutableMap()
+        keys(old).let { (o, i, a, r) ->
+            o.forEach { out.without(it, position) }
+            i.forEach { into.without(it, position) }
+            a.forEach { at.without(it, position) }
+            r.forEach { rendezvous.without(it, position) }
+        }
+        keys(new).let { (o, i, a, r) ->
+            o.forEach { out.with(it, position) }
+            i.forEach { into.with(it, position) }
+            a.forEach { at.with(it, position) }
+            r.forEach { rendezvous.with(it, position) }
+        }
+        val ids = if (old.id == new.id) this.position else this.position - old.id + (new.id to position)
+        return StateIndex(ids, out, into, at, rendezvous, loadsAt)
+    }
+
+    /** This index with the loads of [loads]. */
+    fun withLoads(loads: Map<InterfaceRef, InterfaceLoad>): StateIndex =
+        StateIndex(position, out, into, at, rendezvous, loadsByRouter(loads))
+
+    companion object {
+        fun of(
+            streams: List<MulticastStream>,
+            loads: Map<InterfaceRef, InterfaceLoad>,
+        ): StateIndex {
+            val out = HashMap<InterfaceRef, MutableList<Int>>()
+            val into = HashMap<InterfaceRef, MutableList<Int>>()
+            val at = HashMap<RouterId, MutableList<Int>>()
+            val rendezvous = HashMap<RouterId, MutableList<Int>>()
+            streams.forEachIndexed { position, stream ->
+                val (o, i, a, r) = keys(stream)
+                o.forEach { out.getOrPut(it, ::mutableListOf) += position }
+                i.forEach { into.getOrPut(it, ::mutableListOf) += position }
+                a.forEach { at.getOrPut(it, ::mutableListOf) += position }
+                r.forEach { rendezvous.getOrPut(it, ::mutableListOf) += position }
+            }
+            val positions = HashMap<String, Int>()
+            streams.forEachIndexed { position, stream -> positions.putIfAbsent(stream.id, position) }
+            return StateIndex(positions, out, into, at, rendezvous, loadsByRouter(loads))
+        }
+
+        private fun loadsByRouter(loads: Map<InterfaceRef, InterfaceLoad>): Map<RouterId, List<InterfaceLoad>> =
+            loads.entries.groupBy({ it.key.routerId }, { it.value })
+
+        /** Outgoing ports, incoming ports, routers with an entry and rendezvous point of [stream]. */
+        private fun keys(stream: MulticastStream): Keys =
+            Keys(
+                stream.forwarding.flatMap { it.outgoingRefs }.distinct(),
+                stream.forwarding.map { it.incomingRef },
+                stream.forwarding.map { it.routerId },
+                listOfNotNull(stream.intent?.rendezvousPoint),
+            )
+
+        private fun <K> MutableMap<K, List<Int>>.without(
+            key: K,
+            position: Int,
+        ) {
+            val list = get(key) ?: return
+            val left = list - position
+            if (left.isEmpty()) remove(key) else put(key, left)
+        }
+
+        private fun <K> MutableMap<K, List<Int>>.with(
+            key: K,
+            position: Int,
+        ) {
+            val list = get(key).orEmpty()
+            val at = list.binarySearch(position)
+            if (at < 0) put(key, list.toMutableList().also { it.add(-at - 1, position) })
+        }
+    }
+
+    private data class Keys(
+        val out: List<InterfaceRef>,
+        val into: List<InterfaceRef>,
+        val at: List<RouterId>,
+        val rendezvous: List<RouterId>,
+    )
+}
+
+/** An evaluation result that carries the settled [StreamDelivery] of its state, handed on to successors. */
+internal interface Delivered {
+    val delivery: StreamDelivery
 }

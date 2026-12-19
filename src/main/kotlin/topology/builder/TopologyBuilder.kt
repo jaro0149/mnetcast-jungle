@@ -3,7 +3,6 @@ package sk.open.topology.builder
 import sk.open.topology.model.CongestionManagement
 import sk.open.topology.model.Defaults
 import sk.open.topology.model.ForwardingEngine
-import sk.open.topology.model.HybridBuffer
 import sk.open.topology.model.InterfaceRef
 import sk.open.topology.model.Link
 import sk.open.topology.model.LinkMedium
@@ -18,6 +17,7 @@ import sk.open.topology.model.Router
 import sk.open.topology.model.RouterHardware
 import sk.open.topology.model.RouterId
 import sk.open.topology.model.SchedulerAlgorithm
+import sk.open.topology.model.SharedBuffer
 import sk.open.topology.model.Slot
 import sk.open.topology.model.SwitchingMode
 import sk.open.topology.model.Topology
@@ -205,6 +205,7 @@ class TopologyBuilder internal constructor(
      * ```
      * link("r1" port "eth0/0", "r2" port "eth0/0") { length = 10.kilometers }
      * link("r1" port "eth0/1", "r3" port "eth0/0") { length = 120.kilometers; medium = RadioRelay() }
+     * link("r2" port "eth0/1", "r3" port "eth0/1") { metric = 50; reverseMetric = 200 }   // asymmetric routing cost
      * ```
      *
      * @param a one endpoint.
@@ -225,7 +226,7 @@ class TopologyBuilder internal constructor(
         lb: LinkBuilder,
         bundle: String?,
     ) {
-        links += Link(lb.id ?: "$a--$b", a, b, lb.length, lb.medium, bundle)
+        links += Link(lb.id ?: "$a--$b", a, b, lb.length, lb.medium, bundle, lb.metric, lb.reverseMetric)
     }
 
     /**
@@ -241,6 +242,8 @@ class TopologyBuilder internal constructor(
      *     member("eth3/0", "eth3/0") { length = 3.kilometers; medium = SingleModeFibre() }
      * }
      * ```
+     * The bundle is one routing adjacency: [BundleBuilder.metric] and [BundleBuilder.reverseMetric] apply to
+     * every member, and a member block must not set different ones.
      *
      * @param routerA router of the first member ends.
      * @param routerB router of the second member ends.
@@ -258,7 +261,11 @@ class TopologyBuilder internal constructor(
     ): String {
         val bb = BundleBuilder(routerA, routerB, defaultLinkLength, defaultLinkMedium).apply(block)
         require(bb.members.isNotEmpty()) { "Bundle $id: no member links" }
-        bb.members.forEach { (a, b, lb) -> addLink(a, b, lb, bundle = id) }
+        bb.members.forEach { (a, b, lb) ->
+            lb.metric = lb.metric ?: bb.metric
+            lb.reverseMetric = lb.reverseMetric ?: bb.reverseMetric
+            addLink(a, b, lb, bundle = id)
+        }
         return id
     }
 
@@ -300,6 +307,10 @@ class TopologyBuilder internal constructor(
  *
  * @property length length of the following members ([Link.length]).
  * @property medium medium of the following members ([Link.medium]).
+ * @property metric routing cost from the first router to the second, for all members ([Link.metric]);
+ * `null` = automatic from the bundle's aggregate capacity.
+ * @property reverseMetric routing cost from the second router to the first ([Link.reverseMetric]);
+ * `null` = the same as [metric].
  */
 @TopologyDsl
 class BundleBuilder internal constructor(
@@ -308,6 +319,9 @@ class BundleBuilder internal constructor(
     var length: Length,
     var medium: LinkMedium,
 ) {
+    var metric: Int? = null
+    var reverseMetric: Int? = null
+
     internal val members = mutableListOf<Triple<InterfaceRef, InterfaceRef, LinkBuilder>>()
 
     /**
@@ -341,6 +355,15 @@ class LinkBuilder internal constructor(
 ) {
     /** Link id ([Link.id]); `null` = generated as `"routerA:ifA--routerB:ifB"`. */
     var id: String? = null
+
+    /**
+     * Routing cost from the first endpoint to the second ([Link.metric]); `null` = automatic from the
+     * link capacity ([Link.autoMetric]).
+     */
+    var metric: Int? = null
+
+    /** Routing cost from the second endpoint to the first ([Link.reverseMetric]); `null` = the same as [metric]. */
+    var reverseMetric: Int? = null
 }
 
 /**
@@ -371,6 +394,9 @@ class RouterBuilder internal constructor(
      * or build one with the [qos] function. Default: [QosPolicy.DEFAULT].
      */
     var qos: QosPolicy = QosPolicy.DEFAULT
+
+    /** Whether the router may be a rendezvous point ([Router.rendezvousPointCandidate]). Default: `false`. */
+    var rendezvousPointCandidate: Boolean = false
 
     private val hardware = HardwareBuilder()
     private val slots = LinkedHashMap<Int, SlotBuilder>()
@@ -411,7 +437,7 @@ class RouterBuilder internal constructor(
      * ```
      * slot(0) { ports(48) }                                    // 48 ports at defaultPortSpeed on engine 0
      * slot(1, lineCard = "36x100G", engine = 1) { ports(36, 100.gbps) }
-     * slot(1) { lineCardBandwidth = 3.tbps }                   // reopen: only change one setting
+     * slot(1) { lineCard = "36x100G-rev2" }                   // reopen: only change one setting
      * ```
      *
      * @param number slot number ([Slot.number]).
@@ -440,7 +466,7 @@ class RouterBuilder internal constructor(
                 .flatMap { slot ->
                     slot.interfaces.map { it.forwardingEngine ?: slot.forwardingEngine }
                 }.toSet()
-        return Router(id, hardware.build(referencedEngines), qos, builtSlots)
+        return Router(id, hardware.build(referencedEngines), qos, builtSlots, rendezvousPointCandidate)
     }
 }
 
@@ -458,7 +484,7 @@ class RouterBuilder internal constructor(
  *     fabricLatency = 2.microseconds
  *     replication { architecture = ReplicationArchitecture.FABRIC; throughput = 7.2.tbps; rate = 3.bpps }
  *     buffer = VoqBuffer(ingressCapacity = 8.gigabytes, multicastQueueing = MulticastQueueing.EGRESS)
- *     engine(0) { buffer = DedicatedBuffer(perPort = 1.megabytes) }   // small management engine
+ *     engine(0) { buffer = SharedBuffer(capacity = 4.megabytes) }   // small management engine
  * }
  * ```
  */
@@ -497,14 +523,13 @@ class HardwareBuilder internal constructor() {
      * [PacketBuffer] implementations using named constructor arguments:
      * ```
      * buffer = SharedBuffer(capacity = 12.megabytes, alpha = 0.5)
-     * buffer = DedicatedBuffer(perPort = 1.megabytes)
-     * buffer = HybridBuffer(capacity = 32.megabytes, perPortGuaranteed = 32.kilobytes, multicastReserved = 2.megabytes)
+     * buffer = SharedBuffer(capacity = 32.megabytes, perPortGuaranteed = 32.kilobytes, multicastReserved = 2.megabytes)
      * buffer = VoqBuffer(ingressCapacity = 8.gigabytes, multicastQueueing = MulticastQueueing.INGRESS_FABRIC_QUEUES)
      * ```
      * The value is read when the router is built, so the last assignment wins (a router block
-     * can override a template's buffer). Default: `HybridBuffer()` with default parameters.
+     * can override a template's buffer). Default: `SharedBuffer()` with default parameters.
      */
-    var buffer: PacketBuffer = HybridBuffer()
+    var buffer: PacketBuffer = SharedBuffer()
 
     private var replication = MulticastReplication()
     private val engines = LinkedHashMap<Int, EngineBuilder>()
@@ -531,7 +556,7 @@ class HardwareBuilder internal constructor() {
      * creates an extra engine.
      *
      * ```
-     * engine(0) { buffer = DedicatedBuffer(perPort = 1.megabytes) }
+     * engine(0) { buffer = SharedBuffer(capacity = 4.megabytes) }
      * ```
      *
      * @param id engine id ([ForwardingEngine.id]).
@@ -591,10 +616,16 @@ class ReplicationBuilder internal constructor(
     /** Where copies are made ([MulticastReplication.architecture]). */
     var architecture: ReplicationArchitecture = initial.architecture
 
-    /** `true` = ASIC fast path, `false` = CPU/software path ([MulticastReplication.hardwareAccelerated]). */
-    var hardwareAccelerated: Boolean = initial.hardwareAccelerated
+    /** Multicast routing entries the router can hold ([MulticastReplication.maxRoutes]). */
+    var maxRoutes: Int = initial.maxRoutes
 
-    internal fun build() = MulticastReplication(throughput, rate, architecture, hardwareAccelerated)
+    /** Outgoing-interface entries over all multicast routes ([MulticastReplication.maxOutgoingInterfaces]). */
+    var maxOutgoingInterfaces: Int = initial.maxOutgoingInterfaces
+
+    /** CPU-path latency of software replication, `null` = hardware ([MulticastReplication.softwareLatency]). */
+    var softwareLatency: Duration? = initial.softwareLatency
+
+    internal fun build() = MulticastReplication(throughput, rate, architecture, maxRoutes, maxOutgoingInterfaces, softwareLatency)
 }
 
 /**
@@ -621,9 +652,6 @@ class SlotBuilder internal constructor(
 ) {
     /** Line-card label ([Slot.lineCard]). Default: [Defaults.LINE_CARD]. */
     var lineCard: String = Defaults.LINE_CARD
-
-    /** Per-card traffic ceiling ([Slot.lineCardBandwidth]); `null` = non-blocking card. */
-    var lineCardBandwidth: Bandwidth? = null
 
     /** Forwarding engine serving this slot's ports ([Slot.forwardingEngine]). Default: [Defaults.FORWARDING_ENGINE_ID]. */
     var forwardingEngine: Int = Defaults.FORWARDING_ENGINE_ID
@@ -668,7 +696,6 @@ class SlotBuilder internal constructor(
                 qos = ib.qos,
                 description = ib.description,
                 forwardingEngine = ib.forwardingEngine,
-                l2Overhead = ib.l2Overhead,
                 shapingRate = ib.shapingRate,
             )
         interfaces += iface
@@ -694,7 +721,7 @@ class SlotBuilder internal constructor(
         block: InterfaceBuilder.() -> Unit = {},
     ): List<String> = List(count) { port(speed = speed, block = block) }
 
-    internal fun build() = Slot(number, lineCard, lineCardBandwidth, interfaces.toList(), forwardingEngine)
+    internal fun build() = Slot(number, lineCard, interfaces.toList(), forwardingEngine)
 }
 
 /**
@@ -707,12 +734,6 @@ class InterfaceBuilder internal constructor() {
 
     /** Free-form description ([NetworkInterface.description]). */
     var description: String = ""
-
-    /**
-     * Bytes added to every packet sent: header, FCS, tags and labels ([NetworkInterface.l2Overhead]).
-     * Default: [Defaults.L2_OVERHEAD] (untagged Ethernet). E.g. `l2Overhead = 22.bytes` for an 802.1Q trunk.
-     */
-    var l2Overhead: DataSize = Defaults.L2_OVERHEAD
 
     /** Port shaper ([NetworkInterface.shapingRate]); `null` = send at the full port speed. */
     var shapingRate: Bandwidth? = null

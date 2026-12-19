@@ -1,0 +1,338 @@
+# Gap analysis: topology + network-state model as an RL simulation environment
+
+Goal: use `TopologyBuilder` / `NetworkStateBuilder` (fed by `GalaxyTopologyGenerator` and
+`NetworkStateGenerator`) as a near-realistic environment in which an RL agent **moves multicast replication
+points** (in a native multicast network: rendezvous points and tree types) and is rewarded by the stream quality
+the evaluation (`endToEndDelay`, `ReceiverQuality`) measures.
+
+Paths below are relative to `src/main/kotlin/topology/`. Section 10 collects everything still open; section 11
+is the roadmap built from it.
+
+## 1. Verdict
+
+The library is now **sufficient to train an agent on**: the static model is detailed where it matters, actions
+change streams the way PIM would, the background reacts to them, the evaluation gives a graded, per-receiver
+result with quantified loss, and one evaluation of a 500-stream network takes about a second.
+
+What is missing is mostly **around** the simulation, not in it:
+
+1. There is no **environment layer** (observation encoding, action space and masks, reward, reconfiguration
+   cost); section 8 sketches the reward, but nothing implements it. This is the next step (roadmap 1).
+2. **Speed** is adequate for experiments, not for large-scale training: ~0.8 s per full evaluation and ~1.2 s
+   per action at 500 streams (section 7; roadmap 2).
+3. **Realism** gaps remain in the generators: subscriber counts per port, background per traffic class,
+   popularity per class (section 9; roadmaps 3–5).
+
+Deliberately out of scope (decision): a **time dimension** (churn, load variation over time, switchover
+transients). Every state is a steady state; failures and repairs are new states.
+
+## 2. Architecture
+
+| Layer | Where | What |
+|---|---|---|
+| Static model | `model/` | `Topology` of `Router`s (hardware, buffers, QoS, slots, interfaces, RP eligibility, state limits) and `Link`s (medium, length, metrics, bundles) |
+| Runtime state | `runtime/` | Immutable `NetworkState`: `MulticastStream`s (forwarding entries + `MulticastIntent`), `InterfaceLoad`s (background), `UnicastTrafficMatrix` |
+| Routing and control | `routing/` | `Routing` (SPF, ECMP, RPF, link and router failures), `MulticastTreeBuilder`, `MulticastControlPlane` (the actions), traffic-matrix routing, RPF validation |
+| Evaluation | `runtime/StreamDelay.kt`, `NetworkSummary.kt`, `FabricDemand.kt` | Per-stream, per-receiver delay, jitter and loss; network summary; demand functions |
+| Builders | `builder/` | DSL: `topology { … }`, `networkState(topology) { … }` |
+| Generators | `generator/topology/`, `generator/state/` | Seeded galaxy topologies and network states, all distributions in public settings |
+
+Strengths worth keeping:
+
+- Static `Topology` and runtime `NetworkState` referencing it by id: one topology, many snapshots.
+- Constraints are separate functions (`egressDemand`, `replicationDemand`, `fabricDemand`, `forwardingDemand`)
+  rather than a single throughput number.
+- `FabricDemand` contention per `MulticastFabricPriority`; network-calculus queueing bounds with burst growth;
+  per-hop decomposition (`HopDelay`).
+- Deterministic seeds everywhere.
+
+## 3. Multicast control plane
+
+### 3.1 Replication semantics: native multicast trees (decision 2026-12-19)
+
+mnetcast uses **native multicast trees** (PIM-SSM / PIM-SM style), not overlay replication segments. Every router
+on a tree holds forwarding state, at most one copy of a stream crosses a link, and copies are made where the tree
+branches (`MulticastForwardingEntry`: one entry per router, a set of outgoing interfaces). Replication points
+are not placed freely; they emerge where the receivers' paths split. The agent steers them with the levers a real
+network has: **RP placement per group** and the **SPT switch** (shared tree or source tree).
+
+### 3.2 Streams, intents and actions
+
+- `MulticastIntent(sourcePort, receivers, rendezvousPoint)` says what a stream should do; `rendezvousPoint = null`
+  is the shortest-path tree. `MulticastStream.intent` is optional: streams known only by their forwarding state
+  are evaluated but cannot be rebuilt. Derived: `replicationPoints`, `receiverPorts`, `unreachedReceivers`.
+- `MulticastTreeBuilder.sourceTree` / `sharedTree` / `tree(intent, flow)` build trees from RPF joins. Shared trees
+  apply PIM's (S,G,rpt) prune rule, so a router on both the source → RP path and the RP tree keeps one entry.
+- `MulticastControlPlane` is the action interface: `moveRendezvousPoint`, `useSourceTree`, `join`, `leave`,
+  `apply(intent)`, `rebuild`, `rebuildAll` (after failures), `rerouteBackground`. States are immutable; an action
+  returns a new state in which one stream changed (`NetworkState.withStream`, which keeps the indices and the
+  evaluation's starting point, see section 7) and the background was re-routed.
+- **RP eligibility:** `Router.rendezvousPointCandidate`; `rendezvousPointCandidates` (live candidates) is the RP
+  action space; other routers are refused.
+- **Multicast state limits:** `MulticastReplication.maxRoutes` / `maxOutgoingInterfaces`; usage
+  `NetworkState.multicastRoutes` (one per stream forwarded or RP'd) and `outgoingInterfaceEntries`. Limits are
+  reported, not enforced: streams that do not fit (in `streams` order) are not installed, which the evaluation
+  reports as a loss.
+- **Failures:** `rebuildAll` with a `Routing` that has failed links or routers re-converges every stream. A
+  stream whose RP failed is re-mapped to `fallbackRendezvousPoint` (highest hash of group and candidate among the
+  live candidates that reach the source, as PIM's bootstrap router does), or to its source tree if there is none.
+  Receivers on failed routers stay in the intent and are reported as not reached.
+- **RPF validation:** `MulticastControlPlane.validateRpf(state)` (`routing/RpfValidation.kt`) compares every
+  stream's entries with the tree the network would converge to and reports `RpfMismatch`es: `ROUTER_FAILED`,
+  `UPSTREAM_DOWN` (traffic lost now), `WRONG_INTERFACE`, `NOT_ON_TREE`, `MISSING_STATE`, `OUTGOING_DIFFERS`
+  (stale), with the receivers below. A separate check: the evaluation knows no routing.
+- `validateAgainst` checks references and intents (edge ports, RP candidates, tree enters on the source and
+  leaves only on receivers); `networkState(topology, validate = false)` skips it in simulation loops.
+
+## 4. Routing
+
+- `Link.metric` / `reverseMetric` (`null` = automatic, `Link.autoMetric(capacity)` against a 1 Tbps reference);
+  a bundle is one adjacency costed by its aggregate capacity.
+- `Routing(topology, failedLinks, tieBreak, failedRouters)`: Dijkstra per destination, lazy and cached; ECMP
+  next-hop sets; `distance`, `path`, `rpf`; `EcmpTieBreak.HIGHEST_NEIGHBOR` (classic PIM) or `FLOW_HASH`; bundle
+  members by a stable (S,G) hash. A failed router takes its links down and cannot be reached.
+- `Routing.spread(from, to)` splits unicast evenly over equal-cost next hops and bundle members (used by the
+  background). Multicast takes one path per flow, as RPF does.
+
+## 5. Background traffic
+
+A routed unicast traffic matrix (`generator/state/BackgroundTrafficPlanner.kt`, `runtime/UnicastTrafficMatrix.kt`,
+`routing/TrafficMatrixRouting.kt`), independent of the multicast placement, so moving a tree frees or squeezes
+background only where it really would:
+
+- **Demands:** per connected component a gravity matrix between routers from the edge ports' offered rates
+  (`meanInterfaceLoad`), weighted by **Internet transit** (`transitShare` of the traffic from up to
+  `transitGateways` best-connected routers without edge ports, `transitUpstreamRatio` back) and **hot spots**
+  (`hotSpotProbability`, `hotSpotFactor`). Scaled down if the busiest link would exceed
+  `maximumLinkUtilization` (0.8).
+- **Routing:** each demand is spread over its equal-cost paths; flow is conserved at every router; demands to
+  unreachable routers are not sent (`RoutedTraffic.unroutable`).
+- **Back-off:** background (TCP) gets only what multicast (UDP) leaves on each interface, shared weighted max-min
+  fairly; background never overloads an interface, multicast can. Routed around the **delivered** multicast
+  (packets dropped upstream leave room behind).
+- **Re-routing:** the matrix is kept in `NetworkState.backgroundMatrix`; every control-plane action and
+  `rebuildAll` re-route it (`rerouteBackground`). Queue mix, bursts and packet sizes of each port survive
+  (`InterfaceLoad.backgroundMix`).
+- **Fabric:** the routed matrix tells which part of each port's background comes from / goes to another
+  forwarding engine (`backgroundFromFabric`, `ingressBackgroundToFabric`), which `fabricDemand` uses.
+
+## 6. Evaluation (`StreamDelay`)
+
+`endToEndDelay` / `endToEndDelays` walk each stream's tree hop by hop (fixed transit, queueing, link delay,
+replication skew) and give a `StreamDelayReport` with one `ReceiverPath` and one `ReceiverQuality` per receiver,
+plus structured `QosFinding`s.
+
+- **Service rate:** `Router.workConservingServiceRate` gives a queue what it really gets with the other queues at
+  their demand (priority queues first, then weighted max-min sharing, shapers respected). Guaranteed figures are
+  kept separately (`guaranteedServiceRate`, `guaranteedDelayBound`); exceeding the guarantee within the actual
+  share is a warning.
+- **Delay and jitter:** per hop `expectedQueueingDelay` (M/D/1 wait + half the own burst + blocking by other
+  queues' frames) and its deviation; per receiver `expectedDelay`, `jitter` = 2.33·sqrt(Σ deviation²), and
+  `delayBound` (network-calculus bound at the current load).
+- **Loss per cause** (`HopDelay.losses`): ingress overload, queue overload, buffer overflow, fabric, replication,
+  forwarding, state tables, MTU. `ReceiverPath.lossRate = 1 − Π(1 − hop loss)`.
+- **Delivery fixed point:** dropped packets do not load later hops. `NetworkState.delivery(topology)` gives the
+  share of each stream arriving at each router and each queue, and the bursts streams bring into each queue;
+  every demand function takes it. All streams are analysed together until shares and bursts settle (tolerance
+  1e-6, at most 50 rounds; rounds are taken undamped while they converge fast and averaged when they stall or
+  oscillate). Bursts grow per hop by carried rate × queueing delay, capped by the queue depth; competing streams
+  bring their own grown bursts. Peak rate behind the entry router is what the upstream queue can send.
+- **Replication:** software replication (`MulticastReplication.softwareLatency`) adds CPU-path latency and
+  sequential copies; ingress replication skews copies to other engines (`Router.replicationSkew`).
+- **Findings:** `QosFinding(code, severity, at, magnitude, affectedReceivers, message)`, one `FindingCode` per
+  check, magnitude mostly a loss rate.
+- **Network summary:** `NetworkState.networkSummary(topology)`: link utilization (max, p95), multicast link
+  bandwidth (tree cost), active RPs, replication and state-table headroom per router.
+- Results are cached with the state instance (per topology object), so reports, `delivery` and
+  `networkSummary` of one state share one evaluation.
+
+## 7. Evaluation speed
+
+Benchmark: `./gradlew benchmark` (`src/test/kotlin/topology/benchmark/EvaluationBenchmark.kt`, `-Pstreams=…`,
+`-Prounds=…`, `-Pjfr=file` for a flight recording): a generated galaxy topology of 4 clusters (117 routers) with
+a generated state; a full evaluation of a fresh state, and an RP move with its evaluation.
+
+| Streams | Forwarding entries | Full evaluation | RP move + evaluation | Before the work below |
+|---|---|---|---|---|
+| 100 | 2 376 | 0.18 s | 0.61 s | 17.5 s / 74 s |
+| 500 | 11 961 | 0.78 s | 1.15 s | did not finish in minutes |
+
+What made the difference:
+
+- **Indices.** `Topology` (router by id, link by endpoint, bundle by id), `Router` (interface by name, interfaces
+  per engine, engine per slot) and `MulticastStream` (entry by router) build their lookups once. `NetworkState`
+  has a lazy index of stream positions per outgoing port, incoming port, router and RP, and of loads per router
+  (`streamsOut`, `streamsIn`, `streamsAt`, `streamsWithStateAt`), in stream order, so results are unchanged.
+- **Evaluation context.** One `Evaluation` per state shares the streams per queue, installed state, entry
+  routers and upstream peak rates; one `Round` per delivery round shares utilizations, replication, forwarding,
+  fabric and queue demands, and the aggregate profile of every queue (each stream takes its own part out,
+  exactly, in integer units).
+- **Incremental update.** `NetworkState.withStream` updates the index for the one changed stream, and the new
+  state's fixed point starts from the delivery the old state settled on, with only the changed stream starting
+  over (`withInterfaceLoads` likewise for re-routed background). The control plane uses both. A cold fixed point
+  takes ~9 rounds, a warm one 5–7.
+- **Convergence.** Adaptive damping instead of averaging every round: 26 → 9 rounds for a cold evaluation.
+
+Caveat: a warm-started evaluation may differ from a cold one within the fixed point's tolerance; a finding
+exactly at a threshold (e.g. a port at 100 % + 1e-8) can then appear in one and not the other. Tests compare
+both on significant findings and loss rates (`IncrementalEvaluationTest`).
+
+## 8. Suggested reward composition (starting point)
+
+Per step, over all streams `s` and receivers `r` weighted by subscribers `w_r`:
+
+```
+reward = − Σ w_r · [ α·lossRate(r) + β·max(0, expectedDelay(r) − budget_s)/budget_s + γ·jitter(r)/budget_s ]
+         − δ · Σ_links multicast bandwidth (efficiency, NetworkSummary.multicastLinkBandwidth)
+         − ε · max link/engine/replication utilization above a threshold (headroom)
+         − ζ · reconfiguration cost of the action (routers whose entries changed)
+```
+
+Loss should dominate (α ≫ β, γ). Hard violations (RPF failure, loop, state-table exhaustion) are better
+expressed as action masks than as penalties. None of this is implemented yet (roadmap 1).
+
+## 9. Generators
+
+### 9.1 Topology (`GalaxyTopologyGenerator`, `GalaxySettings`)
+
+Galaxies (core, transport, access tiers) in clusters, bridges and island chains, with sampled bundles, media,
+port speeds, MTUs, shapers, QoS overrides, router hardware, buffers (shared or VOQ), RP candidates, state limits
+and optional software replication. All distributions are public settings.
+
+- **Metrics:** Gaussian around the automatic metric (σ 25 %), biased by place and medium: core-to-core × 0.5,
+  inter-galaxy × 1.5, inter-cluster × 2, island chains × 3, radio relay / FSO a further × 2.
+  `GalaxyLinkSettings.UNBIASED_METRICS` turns the biases off.
+- **Geography** (`geographicLengths`, default on; `generator/topology/RouterPlacement.kt`): routers are placed on a
+  plane (galaxy centres a random walk ~`interGalaxyLength` apart, a galaxy's core routers in one site, its other
+  routers scattered by `intraGalaxyLength`, bridges and islands next to their neighbours). A link's length is the
+  distance × a route factor (1.2–1.5), so lengths are consistent with each other; a medium is used only where its
+  reach covers the length (short in-site links may be multi-mode or twisted pair). Off: lengths drawn per link.
+
+### 9.2 Network state (`NetworkStateGenerator`, `NetworkStateSettings`)
+
+| Area | Now |
+|---|---|
+| Service classes | `StreamClass` mix (`streamClasses`, default `StreamClass.DEFAULT_MIX`): SD 3.5 / HD 10 / UHD 30 Mbps TV (AF41/AF42, 100–150 ms), contribution feeds 300 Mbps (CS5, 10 ms), market data 5 Mbps (CS4, 1 ms). Tiers are scaled so that the mix averages to `meanStreamBandwidth` |
+| DSCP | The class's real marking; all default classes land in the multicast-video queue of the default QoS policy |
+| Delay budget | The class's budget ± `maxDelayDeviation` |
+| Burst | Video: one I-frame, `bandwidth / frameRate × iFrameFactor`, capped by `maximumStreamBurst` (256 kB); other classes a few packets |
+| Popularity | Zipf: random ranks, subscriber target ∝ `1 / rank^popularityExponent` (0.8), averaging `meanSubscribersPerStream` |
+| Sources | `sourceSites` (2) headends per component: the routers with edge ports closest to all others; 0 = any edge port |
+| Trees | Routed source trees, or with `sharedTreeProbability` (0.3) shared trees through a sampled RP candidate |
+| Background | Routed traffic matrix (section 5) |
+
+## 10. Leftovers
+
+Everything known to be open, by area. IDs are referenced by the roadmap.
+
+**Environment (not started)**
+
+- **E1 — Environment layer.** No observation encoding (per-router / per-link / per-stream features), action space
+  (stream × RP candidate, SPT switch), action masks or reward function exists; section 8 is a sketch. A step /
+  episode API over time is excluded with the time dimension (section 1); the layer maps one state to one
+  observation and one action to the next state.
+- **E2 — Reconfiguration cost.** No helper that diffs two states' forwarding (routers / entries changed by an
+  action) for the ζ term.
+- **E3 — Subscriber weights.** `ReceiverQuality` has no subscriber weight; the reward needs one per receiver port
+  (see G1).
+
+**Evaluation speed**
+
+- **P1 — Dirty tracking per round.** Every round re-analyses every stream; only streams whose queues, routers or
+  upstream shares changed by more than the tolerance need to.
+- **P2 — Parallel rounds.** Within a round the streams' analyses are independent (they read the previous round);
+  they run on one thread. The memo maps of `Evaluation` / `Round` would need to be concurrent or per thread.
+- **P3 — Background re-routing.** `Routing.route` and its fair sharing are ~17 % of an action's time and run up to
+  10 times per action; only demands crossing interfaces whose multicast changed need re-filling.
+- **P4 — History dependence.** A warm-started evaluation agrees with a cold one only within tolerance; an exact
+  mode (cold start on demand) or a tighter tolerance for warm starts may be wanted for reproducible rewards.
+
+**Control plane**
+
+- **C1 — State accounting.** One route per stream; (*,G) and (S,G) entries of a shared tree, and streams of one
+  group from several sources, are not told apart.
+- **C2 — Static RPF overrides** (`ip mroute`-style) as a lever that shifts branch points without touching unicast.
+- **C3 — SPT switchover thresholds** between "never" (`sharedTree`) and "always" (`sourceTree`).
+- **C4 — Bidir-PIM, MoFRR** (protection trees).
+
+**Routing**
+
+- **R1 — Neighbor addresses.** `HIGHEST_NEIGHBOR` compares router ids, not interface addresses: deterministic, not
+  identical to a real network's choice.
+
+**Background**
+
+- **B1 — Background per queue by class.** A port's background is split over **all** its queues by random weights,
+  including the strict-priority network-control queue (~25 % of background as control traffic, far above its 5 %
+  shaper). Should follow a class profile: mostly best effort, a small control share within its shaper.
+- **B2 — Transit providers.** Gateways are chosen by structure and transit volume is a share of the edge offers;
+  no modelled providers or per-gateway volumes.
+
+**Generators**
+
+- **G1 — Subscriber abstraction.** One edge port = one receiver; receiver counts are capped by ports and there is
+  no notion of how many users sit behind a port. Proposed: edge port = subscriber site with a `subscriberCount`,
+  receivers weighted by site size, quality weighted by it (E3).
+- **G2 — Popularity per class.** Zipf ranks are independent of the stream class (UHD and contribution feeds are as
+  likely to be popular as SD); channel line-ups (the same channels to most sites) are not modelled.
+- **G3 — Shared-tree receivers.** Receivers are chosen to meet the replication-point target on the *source* tree,
+  so a shared tree may branch elsewhere or less.
+- **G4 — Geography.** A planar random walk: no real sites, terrain or rings; media choice depends on length only.
+
+**Evaluation**
+
+- **V1 — CPU-path jitter** of software replication is not modelled (latency and sequential copies are).
+
+## 11. Roadmap
+
+| # | Item | Leftovers | Priority | Effort |
+|---|---|---|---|---|
+| 1 | Environment layer: observations, actions and masks, reward (section 8), reconfiguration cost (no step / episode API) | E1, E2 | P0 | M |
+| 2 | Evaluation speed II: dirty tracking per round, parallel analyses, incremental background re-routing; exact mode for reproducible rewards | P1–P4 | P0 | M |
+| 3 | Subscriber sites: `subscriberCount` per edge port, receivers weighted by site size, weights in the result | G1, E3 | P1 | M |
+| 4 | Background per queue by class profile | B1 | P1 | S |
+| 5 | Popularity per class and channel line-ups; shared-tree-aware receiver choice | G2, G3 | P1 | S |
+| 6 | Multicast state accounting for (*,G) / (S,G) | C1 | P1 | S |
+| 7 | More control levers: static RPF overrides, SPT switchover thresholds | C2, C3 | P2 | M |
+| 8 | Protection and bidirectional trees (MoFRR, Bidir-PIM) | C4 | P2 | L |
+| 9 | Realism details: transit providers, neighbor addresses, CPU-path jitter, site-based geography | B2, R1, V1, G4 | P2 | S each |
+
+Items 1–2 are what training needs next; 3–6 make rewards realistic; 7–9 widen the action space and details.
+
+### 11.1 Completed (previous roadmap)
+
+| Item | Where |
+|---|---|
+| Replication semantics decided: native trees | 3.1 |
+| Link metrics, routing service (SPF, ECMP, RPF, link failures) | 4 |
+| Tree builder; source / receivers / RP on the stream; action API | 3.2 |
+| Generator: routed source trees, sampled and role-biased metrics, sampled-RP shared trees | 3.2, 9.1 |
+| Work-conserving service rate, quantified loss, structured findings, `ReceiverQuality` | 6 |
+| Traffic-matrix background, routed and re-routed after failures; ECMP splitting; weighted gravity; fabric engines | 5 |
+| Indices, evaluation context, incremental update; benchmark | 7 |
+| Generator realism: bitrate tiers, DSCP, budgets, frame bursts, Zipf popularity, source sites, geography | 9 |
+| Multicast state limits and RP eligibility | 3.2 |
+| RPF validation, router failures with RP failover | 3.2, 4 |
+| Clean-ups (section 12) | 12 |
+
+## 12. Removed or simplified (not needed for the RL use case)
+
+Yardstick: does the piece change a quantity the agent is rewarded on (loss, delay against a budget, jitter,
+utilization headroom, replication load) in topologies the generators produce? Typical magnitudes: link delay
+5–40 µs, router transit ~1–3 µs, queueing tens to hundreds of µs, budgets 1–150 ms.
+
+| Piece | What changed | Why |
+|---|---|---|
+| `Main.kt`; `Coax`, `Dsl`, `HollowCoreFibre`, `Satellite` media | Deleted | Unused / never generated |
+| `Slot.lineCardBandwidth`, `MulticastReplication.hardwareAccelerated` | Deleted | Checks never fired; software replication is now modelled properly (6) |
+| `NetworkInterface.l2Overhead` and VLAN / QinQ / VXLAN profiles | Every frame is `packet + Defaults.L2_OVERHEAD` (18 B) | Changed serialization by nanoseconds |
+| Cut-through switching | Generator always uses store-and-forward; the model keeps the mode | At most ~1.2 µs per hop |
+| `SchedulerAlgorithm.WRR` | Packet-based WRR, distinct from DWRR | WRR was computed like DWRR, hiding the small-packet penalty |
+| Buffers | Two types: `SharedBuffer` and `VoqBuffer` | Only the multicast depth ceiling reaches the evaluation |
+| Internal generator constants | Public `GalaxySettings` and `NetworkStateSettings` | Experiments vary distributions without code changes |
+| `Router.packetRateOversubscription`; propagation / equipment delay split; regenerators | Deleted | No caller; only `Link.delay` is used |
+| Validation on every state build | `networkState(topology, validate = false)` | Full reference check per state, wasted in a loop |
+
+Kept although complex, because they decide where replication is cheap or lossy: the fabric model (speedup,
+multicast priority, replication architecture), replication and forwarding limits, QoS with shapers, the
+token-bucket `TrafficProfile` with burst growth, MTU checks, link bundles, and routing.

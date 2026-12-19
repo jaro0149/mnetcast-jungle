@@ -20,7 +20,28 @@ kotlin {
 }
 
 test {
-    useJUnitPlatform()
+    useJUnitPlatform {
+        excludeTags 'benchmark'
+    }
+}
+
+tasks.register('benchmark', Test) {
+    description = 'Times the evaluation of a generated network (tests tagged "benchmark").'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform {
+        includeTags 'benchmark'
+    }
+    outputs.upToDateWhen { false }
+    systemProperty 'benchmark.streams', findProperty('streams') ?: '500'
+    systemProperty 'benchmark.rounds', findProperty('rounds') ?: '10'
+    if (findProperty('jfr')) {
+        jvmArgs "-XX:StartFlightRecording=filename=${findProperty('jfr')},settings=profile"
+    }
+    testLogging {
+        showStandardStreams = true
+    }
 }
 
 jacocoTestReport {
@@ -34,6 +55,7 @@ jacocoTestReport {
             'sk/open/topology/builder/**',
             'sk/open/topology/generator/**',
             'sk/open/topology/model/**',
+            'sk/open/topology/routing/**',
             'sk/open/topology/runtime/**',
         ])
     }))

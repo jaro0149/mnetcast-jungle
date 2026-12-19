@@ -1,0 +1,83 @@
+package sk.open.topology.runtime
+
+import sk.open.topology.model.RouterId
+import sk.open.topology.model.Topology
+import sk.open.topology.units.Bandwidth
+import sk.open.topology.units.sum
+import kotlin.math.ceil
+
+/**
+ * Network-wide figures of a [NetworkState], for the efficiency and headroom parts of a reward. Loads are those that
+ * arrive ([NetworkState.delivery]): multicast dropped upstream is not counted on the links and routers behind.
+ *
+ * @property maxLinkUtilization highest [NetworkState.egressUtilization] of a port with a link; 0 without links.
+ * @property p95LinkUtilization 95th percentile (nearest rank) of the same; 0 without links.
+ * @property multicastLinkBandwidth multicast on links: the sum over linked ports of [NetworkState.multicastEgress],
+ * i.e. bandwidth x hops of all trees. Lower means more efficient trees.
+ * @property activeRendezvousPoints routers that are the rendezvous point of at least one stream's intent.
+ * @property replicationHeadroom for every router that replicates: `1 − max(rate, throughput utilization)` of its
+ * replication; negative when overloaded.
+ * @property stateTableHeadroom for every router with multicast state: `1 − max(route, outgoing-interface
+ * utilization)` of its tables; negative when they overflow.
+ */
+data class NetworkSummary(
+    val maxLinkUtilization: Double,
+    val p95LinkUtilization: Double,
+    val multicastLinkBandwidth: Bandwidth,
+    val activeRendezvousPoints: Set<RouterId>,
+    val replicationHeadroom: Map<RouterId, Double>,
+    val stateTableHeadroom: Map<RouterId, Double>,
+) {
+    /** Smallest [replicationHeadroom]; 1 if no router replicates. */
+    val minReplicationHeadroom: Double get() = replicationHeadroom.values.minOrNull() ?: 1.0
+
+    /** Smallest [stateTableHeadroom]; 1 if no router holds state. */
+    val minStateTableHeadroom: Double get() = stateTableHeadroom.values.minOrNull() ?: 1.0
+}
+
+/**
+ * Computes the [NetworkSummary] of this state over [topology].
+ *
+ * Example:
+ * ```
+ * val summary = state.networkSummary(topology)
+ * summary.p95LinkUtilization          // e.g. 0.62
+ * summary.multicastLinkBandwidth      // e.g. 84 Gbps over all links
+ * ```
+ */
+fun NetworkState.networkSummary(topology: Topology): NetworkSummary {
+    val delivery = delivery(topology)
+    val linked = topology.links.flatMap { it.endpoints }
+    val utilizations = linked.map { egressUtilization(topology, it, delivery) }.sorted()
+    val p95 = if (utilizations.isEmpty()) 0.0 else utilizations[ceil(utilizations.size * PERCENTILE).toInt() - 1]
+    val replicating = topology.routers.filter { r -> streams.any { it.fanOutAt(r.id) > 0 } }
+    val holdingState = topology.routers.filter { multicastRoutes(it.id) > 0 }
+    return NetworkSummary(
+        maxLinkUtilization = utilizations.lastOrNull() ?: 0.0,
+        p95LinkUtilization = p95,
+        multicastLinkBandwidth = linked.map { multicastEgress(it, delivery) }.sum(),
+        activeRendezvousPoints = streams.mapNotNull { it.intent?.rendezvousPoint }.toSet(),
+        replicationHeadroom =
+            replicating.associate { r ->
+                val limits = r.hardware.replication
+                r.id to
+                    1 -
+                    maxOf(
+                        replicationDemand(r.id, delivery) / limits.rate,
+                        replicationThroughputDemand(r.id, delivery) / limits.throughput,
+                    )
+            },
+        stateTableHeadroom =
+            holdingState.associate { r ->
+                val limits = r.hardware.replication
+                r.id to
+                    1 -
+                    maxOf(
+                        multicastRoutes(r.id).toDouble() / limits.maxRoutes,
+                        outgoingInterfaceEntries(r.id).toDouble() / limits.maxOutgoingInterfaces,
+                    )
+            },
+    )
+}
+
+private const val PERCENTILE = 0.95
