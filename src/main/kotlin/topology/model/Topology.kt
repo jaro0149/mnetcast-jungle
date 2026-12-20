@@ -458,7 +458,7 @@ data class Router(
         packetSize: DataSize = iface.mtu.bytes,
     ): Bandwidth {
         val policy = qosOf(iface)
-        require(queue in policy.queues) { "Router $id: queue ${queue.name} is not in the QoS policy of ${iface.name}" }
+        requireQueueOf(policy, queue, iface)
         val port = iface.egressRate
         val before = policy.servedBefore(queue)
         val left =
@@ -523,6 +523,18 @@ data class Router(
         return Bandwidth(rates.rate(rates.queues.indexOf(queue), offered, sizes))
     }
 
+    /** Fails unless [queue] is one of [policy]'s queues, the policy of [iface]. */
+    private fun requireQueueOf(
+        policy: QosPolicy,
+        queue: QueueConfig,
+        iface: NetworkInterface,
+    ) {
+        // The identity check first: callers pass the policy's own queue, and a data-class comparison is slow.
+        require(policy.queues.any { it === queue } || queue in policy.queues) {
+            "Router $id: queue ${queue.name} is not in the QoS policy of ${iface.name}"
+        }
+    }
+
     /**
      * Longest a packet of [queue] can wait for a frame of another queue that is already being sent:
      * schedulers do not interrupt a frame, so this is one [NetworkInterface.maxFrameSize] at the port
@@ -538,7 +550,7 @@ data class Router(
         queue: QueueConfig,
     ): Duration {
         val policy = qosOf(iface)
-        require(queue in policy.queues) { "Router $id: queue ${queue.name} is not in the QoS policy of ${iface.name}" }
+        requireQueueOf(policy, queue, iface)
         return if (policy.queues.size > 1) iface.speed.serializationDelay(iface.maxFrameSize) else Duration.ZERO
     }
 

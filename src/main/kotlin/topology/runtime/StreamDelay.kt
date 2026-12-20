@@ -4,6 +4,7 @@ import sk.open.topology.model.CongestionManagement
 import sk.open.topology.model.InterfaceRef
 import sk.open.topology.model.Link
 import sk.open.topology.model.NetworkInterface
+import sk.open.topology.model.QosPolicy
 import sk.open.topology.model.QueueConfig
 import sk.open.topology.model.Router
 import sk.open.topology.model.RouterId
@@ -545,6 +546,7 @@ private class Evaluation(
     val backgroundPacketRates: Array<PacketRate> = Array(topology.routers.size) { state.backgroundPacketRateAt(topology.routers[it].id) }
     private val profiles = ConcurrentHashMap<String, Array<TrafficProfile>>(MEMO_CAPACITY)
     private val plans = ConcurrentHashMap<String, StreamPlan>(MEMO_CAPACITY)
+    private val installedEntries = ConcurrentHashMap<String, BooleanArray>(MEMO_CAPACITY)
 
     fun round(delivery: StreamDelivery) = Round(this, delivery)
 
@@ -595,6 +597,15 @@ private class Evaluation(
     ): TrafficProfile =
         s.layout.entryIndex[routerId]?.let { profileAtEntry(s, it) }
             ?: computeProfile(s, routerId, s.entryPoints(topology).map { it.routerId }.toSet())
+
+    /** For each entry of [s] (with [plan]): whether its router installed [s] ([installedStreams]). */
+    fun installedAt(
+        s: MulticastStream,
+        plan: StreamPlan,
+    ): BooleanArray =
+        installedEntries.memo(s.id) {
+            BooleanArray(s.layout.entries) { s.id in installedStreams(plan.ports.routers[it], plan.routers[it]) }
+        }
 
     /** [profileAt] the router of [s]'s entry at position [entry] of its [StreamLayout]. */
     fun profileAtEntry(
@@ -651,6 +662,10 @@ private class StreamPlan(
     val nextRefs: Array<InterfaceRef?> = Array(layout.slots) { slot -> links[slot]?.otherEnd(layout.slotRefs[slot]) }
     val nextEntries = IntArray(layout.slots) { slot -> nextRefs[slot]?.let { layout.entryIndex[it.routerId] } ?: -1 }
 
+    /** The QoS policy of each slot's interface ([Router.qosOf]) and the queue the stream takes there. */
+    val policies: Array<QosPolicy>
+    val queues: Array<QueueConfig>
+
     /** [Router.multicastTransitDelay] of each slot's copy. */
     val transitDelays: Array<Duration>
 
@@ -661,6 +676,8 @@ private class StreamPlan(
         val entryOfSlot = IntArray(layout.slots)
         for (i in 0 until layout.entries) for (slot in layout.firstSlot[i] until layout.firstSlot[i + 1]) entryOfSlot[slot] = i
         egress = Array(layout.slots) { routers[entryOfSlot[it]].interfaceNamed(layout.slotNames[it]) }
+        policies = Array(layout.slots) { routers[entryOfSlot[it]].qosOf(egress[it]) }
+        queues = Array(layout.slots) { policies[it].queueFor(stream.dscp) }
         transitDelays =
             Array(layout.slots) {
                 val e = entryOfSlot[it]
@@ -744,15 +761,19 @@ private class PortRound(
         port.streams.indices.map { q ->
             val inQueue = port.streams[q]
             QueueAggregate().apply {
-                inQueue.indices.forEach { k -> add(inQueue[k].id, round.member(inQueue[k], port.profiles[q][k], port.slots[q][k])) }
+                inQueue.indices.forEach { k ->
+                    val s = inQueue[k]
+                    val slot = port.slots[q][k]
+                    add(port.profiles[q][k], round.delivery.burstAtSlot(s, slot), round.delivery.offeredAtSlot(s, slot))
+                }
             }
         }
 
     /** Multicast sent out of the port: [NetworkState.multicastEgress] (the same integer sum, in another order). */
-    val multicast: Bandwidth = Bandwidth(aggregates.sumOf { it.without(null).rate.bitsPerSecond })
+    val multicast: Bandwidth = Bandwidth(aggregates.sumOf { it.rate })
 
     /** Rate of every queue in bps, by position. */
-    val demand = LongArray(port.queues.size) { i -> (aggregates[i].without(null).rate + port.background[i].rate).bitsPerSecond }
+    val demand = LongArray(port.queues.size) { i -> aggregates[i].rate + port.background[i].rate.bitsPerSecond }
 }
 
 /** The part of an [Evaluation] that depends on the [delivery] of one round. */
@@ -781,17 +802,13 @@ private class Round(
         entry: Int,
         slot: Int,
     ): TrafficProfile {
-        val all = port.aggregates[index]
-        val own = stream.takeIf { it.id in all.members }?.let { member(it, evaluation.profileAtEntry(it, entry), slot) }
-        return all.without(own)
+        // A stream that reaches a hop is one of the port's streams in its queue, so it was added there.
+        return port.aggregates[index].without(
+            evaluation.profileAtEntry(stream, entry),
+            delivery.burstAtSlot(stream, slot),
+            delivery.offeredAtSlot(stream, slot),
+        )
     }
-
-    /** [s], with [profile] on the router, as it reaches the queue of its egress [slot] in this round. */
-    fun member(
-        s: MulticastStream,
-        profile: TrafficProfile,
-        slot: Int,
-    ): TrafficProfile = profile.copy(burst = delivery.burstAtSlot(s, slot)).thinnedTo(delivery.offeredAtSlot(s, slot))
 
     /** [NetworkState.ingressUtilization] of the interface numbered [port]. */
     fun ingressUtilization(port: Int): Double =
@@ -818,46 +835,67 @@ private class Round(
  * and the sum has a peak rate only while no member lacks one.
  */
 private class QueueAggregate {
-    private var rate = 0L
+    /** Sum of the members' rates in bps. */
+    var rate = 0L
+        private set
     private var burst = 0L
     private var peak = 0L
     private var maxPacket = 0L
     private var count = 0
     private var unbounded = 0
 
-    /** Ids of the streams added. */
-    val members = HashSet<String>()
-
+    /**
+     * Adds a stream with [profile] on the router that reaches the queue with [burst] and [share] of its packets: the
+     * profile with that burst, its rate thinned to the share ([thinnedTo]), as plain numbers.
+     */
     fun add(
-        id: String,
-        p: TrafficProfile,
+        profile: TrafficProfile,
+        burst: DataSize,
+        share: Double,
     ) {
-        members += id
-        rate += p.rate.bitsPerSecond
-        burst += p.burst.bytes
+        val rate = thinnedRate(profile, share)
+        this.rate += rate
+        this.burst += burst.bytes
         count++
-        val effective = p.effectivePeakRate
-        if (effective == null) {
+        val effective = effectivePeak(profile, burst, rate)
+        if (effective < 0) {
             unbounded++
         } else {
-            peak += effective.bitsPerSecond
-            maxPacket += p.maxPacket.bytes
+            peak += effective
+            maxPacket += profile.maxPacket.bytes
         }
     }
 
-    /** The sum without [member] (which must have been added); the whole sum if [member] is `null`. */
-    fun without(member: TrafficProfile?): TrafficProfile {
-        if (member == null) return total(rate, burst, peak, maxPacket, unbounded, count)
-        val effective = member.effectivePeakRate
+    /** The sum without the member added with [profile], [burst] and [share] (see [add]). */
+    fun without(
+        profile: TrafficProfile,
+        burst: DataSize,
+        share: Double,
+    ): TrafficProfile {
+        val rate = thinnedRate(profile, share)
+        val effective = effectivePeak(profile, burst, rate)
         return total(
-            rate - member.rate.bitsPerSecond,
-            burst - member.burst.bytes,
-            peak - (effective?.bitsPerSecond ?: 0L),
-            maxPacket - (if (effective == null) 0L else member.maxPacket.bytes),
-            unbounded - (if (effective == null) 1 else 0),
+            this.rate - rate,
+            this.burst - burst.bytes,
+            peak - (if (effective < 0) 0L else effective),
+            maxPacket - (if (effective < 0) 0L else profile.maxPacket.bytes),
+            unbounded - (if (effective < 0) 1 else 0),
             count - 1,
         )
     }
+
+    /** The rate of [profile] thinned to [share], in bps: [thinnedTo]'s. */
+    private fun thinnedRate(
+        profile: TrafficProfile,
+        share: Double,
+    ): Long = if (share >= 1.0) profile.rate.bitsPerSecond else (profile.rate * share).bitsPerSecond
+
+    /** [TrafficProfile.effectivePeakRate] of [profile] with [burst] and [rate], in bps; -1 if unbounded. */
+    private fun effectivePeak(
+        profile: TrafficProfile,
+        burst: DataSize,
+        rate: Long,
+    ): Long = profile.peakRate?.bitsPerSecond ?: if (burst == DataSize.ZERO) rate else -1L
 
     private fun total(
         rate: Long,
@@ -905,7 +943,8 @@ private data class PendingFinding(
     val at: InterfaceRef,
     val magnitude: Double,
     val scope: Scope,
-    val message: String,
+    /** Built only for the reports of the round that settles. */
+    val message: () -> String,
 )
 
 /** Walks one stream's tree; see [endToEndDelay]. */
@@ -921,6 +960,9 @@ private class StreamDelayAnalysis(
 
     private val layout = stream.layout
     private val plan = context.evaluation.plan(stream)
+
+    /** Whether each entry's router installed the stream ([Evaluation.installedStreams]), by entry position. */
+    private val installed = context.evaluation.installedAt(stream, plan)
 
     /** Depth in bytes of the queue of each egress slot the walk reached ([Router.effectiveQueueDepth]). */
     private val depths = LongArray(layout.slots)
@@ -959,7 +1001,7 @@ private class StreamDelayAnalysis(
                 stream.forwarding.first().incomingRef,
                 1.0,
                 Scope.Nowhere,
-                "the stream has no entry point: its forwarding entries form a loop",
+                { "the stream has no entry point: its forwarding entries form a loop" },
             )
         }
         roots.forEach { visit(layout.entryIndex.getValue(it.routerId), stream.burst, emptyList(), 1.0) }
@@ -981,7 +1023,7 @@ private class StreamDelayAnalysis(
                 it,
                 1.0,
                 Scope.AtReceiver(it),
-                "receiver is not reached by the stream's tree (no route, or missing forwarding state)",
+                { "receiver is not reached by the stream's tree (no route, or missing forwarding state)" },
             )
         }
         stream.maxDelay?.let { budget ->
@@ -993,7 +1035,7 @@ private class StreamDelayAnalysis(
                         it.receiver,
                         it.delayBound / budget - 1,
                         Scope.AtReceiver(it.receiver),
-                        "delay bound ${it.delayBound} exceeds the budget $budget",
+                        { "delay bound ${it.delayBound} exceeds the budget $budget" },
                     )
                 }
         }
@@ -1026,7 +1068,7 @@ private class StreamDelayAnalysis(
                 is Scope.AtReceiver -> setOf(scope.ref)
                 Scope.Nowhere -> emptySet()
             }
-        return QosFinding(f.code, f.severity, f.at, f.magnitude, affected, f.message)
+        return QosFinding(f.code, f.severity, f.at, f.magnitude, affected, f.message())
     }
 
     private fun visit(
@@ -1061,7 +1103,7 @@ private class StreamDelayAnalysis(
                 }
 
                 nextIndex >= 0 && onPath[nextIndex] -> {
-                    error(FindingCode.FORWARDING_LOOP, hop.egressRef, 1.0, branch, "forwarding loop: copies return to ${next.routerId}")
+                    error(FindingCode.FORWARDING_LOOP, hop.egressRef, 1.0, branch) { "forwarding loop: copies return to ${next.routerId}" }
                 }
 
                 nextEntry == null -> {
@@ -1070,7 +1112,7 @@ private class StreamDelayAnalysis(
                         hop.egressRef,
                         1.0,
                         branch,
-                        "copies go to ${next.routerId}, which has no forwarding state for the stream and drops them",
+                        { "copies go to ${next.routerId}, which has no forwarding state for the stream and drops them" },
                     )
                 }
 
@@ -1080,7 +1122,7 @@ private class StreamDelayAnalysis(
                         hop.egressRef,
                         1.0,
                         branch,
-                        "copies arrive at $next, but ${next.routerId} expects the stream on ${nextEntry.incoming} (RPF) and drops them",
+                        { "copies arrive at $next, but ${next.routerId} expects the stream on ${nextEntry.incoming} (RPF) and drops them" },
                     )
                 }
 
@@ -1125,8 +1167,10 @@ private class StreamDelayAnalysis(
                 ingressRef,
                 loss,
                 scope,
-                "ingress overloaded: demand ${state.ingressDemand(ingressRef, delivery)} exceeds receive capacity " +
-                    "${topology.interfaceAt(ingressRef).speed}; ${percent(loss)} of the stream is dropped",
+                {
+                    "ingress overloaded: demand ${state.ingressDemand(ingressRef, delivery)} exceeds receive capacity " +
+                        "${topology.interfaceAt(ingressRef).speed}; ${percent(loss)} of the stream is dropped"
+                },
             )
         }
 
@@ -1141,21 +1185,26 @@ private class StreamDelayAnalysis(
                 ingressRef,
                 loss,
                 scope,
-                "replication on ${router.id} is overloaded ($rate of ${replication.rate}, $throughput of ${replication.throughput}); " +
-                    "${percent(loss)} of the copies are dropped",
+                {
+                    "replication on ${router.id} is overloaded ($rate of ${replication.rate}, $throughput of ${replication.throughput}); " +
+                        "${percent(loss)} of the copies are dropped"
+                },
             )
         }
 
-        if (stream.id !in context.evaluation.installedStreams(routerNumber, router)) {
+        if (!installed[index]) {
             losses[FindingCode.STATE_TABLE_FULL] = 1.0
             error(
                 FindingCode.STATE_TABLE_FULL,
                 ingressRef,
                 1.0,
                 scope,
-                "multicast state on ${router.id} is full (${state.multicastRoutes(router.id)} of ${replication.maxRoutes} routes, " +
-                    "${state.outgoingInterfaceEntries(router.id)} of ${replication.maxOutgoingInterfaces} outgoing-interface entries); " +
-                    "the stream is not installed and not forwarded",
+                {
+                    "multicast state on ${router.id} is full (${state.multicastRoutes(router.id)} of ${replication.maxRoutes} routes, " +
+                        "${state.outgoingInterfaceEntries(router.id)} of ${replication.maxOutgoingInterfaces} " +
+                        "outgoing-interface entries); " +
+                        "the stream is not installed and not forwarded"
+                },
             )
         }
 
@@ -1169,8 +1218,11 @@ private class StreamDelayAnalysis(
                 ingressRef,
                 loss,
                 scope,
-                "forwarding on ${router.id} is overloaded: $forwarding exceeds its forwarding rate ${router.hardware.forwardingRate}; " +
-                    "${percent(loss)} of the packets are dropped",
+                {
+                    "forwarding on ${router.id} is overloaded: $forwarding exceeds " +
+                        "its forwarding rate ${router.hardware.forwardingRate}; " +
+                        "${percent(loss)} of the packets are dropped"
+                },
             )
         }
         return losses
@@ -1190,8 +1242,8 @@ private class StreamDelayAnalysis(
     ): HopDelay {
         val ref = layout.slotRefs[slot]
         val scope = Scope.AtEgress(ref)
-        val policy = router.qosOf(egress)
-        val queue = policy.queueFor(stream.dscp)
+        val policy = plan.policies[slot]
+        val queue = plan.queues[slot]
 
         // Losses before the queue: the router's, the fabric's and the MTU's. What is left enters the queue.
         val losses = LinkedHashMap(routerLosses)
@@ -1202,7 +1254,7 @@ private class StreamDelayAnalysis(
                 ref,
                 1.0,
                 scope,
-                "packets of ${stream.packetSize} exceed the MTU of ${egress.mtu} B and are dropped",
+                { "packets of ${stream.packetSize} exceed the MTU of ${egress.mtu} B and are dropped" },
             )
         }
         if (router.crossesFabric(ingress, egress)) {
@@ -1260,7 +1312,10 @@ private class StreamDelayAnalysis(
                 FindingCode.UNCLASSIFIED_DSCP,
                 ref,
                 scope,
-                "DSCP ${stream.dscp} is not classified by QoS policy ${policy.name}; the stream falls into the default queue ${queue.name}",
+                {
+                    "DSCP ${stream.dscp} is not classified by QoS policy ${policy.name}; " +
+                        "the stream falls into the default queue ${queue.name}"
+                },
             )
         }
         when (queue.congestion) {
@@ -1269,7 +1324,7 @@ private class StreamDelayAnalysis(
                     FindingCode.EARLY_DROP,
                     ref,
                     scope,
-                    "queue ${queue.name} uses WRED: packets of the stream can be dropped before the queue is full",
+                    { "queue ${queue.name} uses WRED: packets of the stream can be dropped before the queue is full" },
                 )
             }
 
@@ -1278,7 +1333,7 @@ private class StreamDelayAnalysis(
                     FindingCode.EARLY_DROP,
                     ref,
                     scope,
-                    "queue ${queue.name} uses ECN, which UDP multicast ignores: packets are dropped as with tail drop",
+                    { "queue ${queue.name} uses ECN, which UDP multicast ignores: packets are dropped as with tail drop" },
                 )
             }
 
@@ -1290,7 +1345,7 @@ private class StreamDelayAnalysis(
                 FindingCode.EGRESS_OVERLOAD,
                 ref,
                 scope,
-                "port overloaded: demand ${state.egressDemand(ref, delivery)} exceeds ${egress.egressRate}",
+                { "port overloaded: demand ${state.egressDemand(ref, delivery)} exceeds ${egress.egressRate}" },
                 utilization - 1,
             )
         }
@@ -1302,14 +1357,17 @@ private class StreamDelayAnalysis(
                 ref,
                 loss,
                 scope,
-                "queue ${queue.name} is overloaded: traffic ${traffic.rate} exceeds the $service it gets; ${percent(loss)} is dropped",
+                { "queue ${queue.name} is overloaded: traffic ${traffic.rate} exceeds the $service it gets; ${percent(loss)} is dropped" },
             )
         } else if (guaranteed == Bandwidth.ZERO) {
             warning(
                 FindingCode.GUARANTEE_EXCEEDED,
                 ref,
                 scope,
-                "queue ${queue.name} can be starved by an unshaped queue served before it; it is served only while that queue leaves room",
+                {
+                    "queue ${queue.name} can be starved by an unshaped queue served before it; " +
+                        "it is served only while that queue leaves room"
+                },
                 1.0,
             )
         } else if (traffic.rate > guaranteed) {
@@ -1317,7 +1375,10 @@ private class StreamDelayAnalysis(
                 FindingCode.GUARANTEE_EXCEEDED,
                 ref,
                 scope,
-                "queue ${queue.name}: traffic ${traffic.rate} exceeds its guaranteed rate $guaranteed; it is served from capacity other queues leave idle",
+                {
+                    "queue ${queue.name}: traffic ${traffic.rate} exceeds its guaranteed rate $guaranteed; " +
+                        "it is served from capacity other queues leave idle"
+                },
                 1 - guaranteed / traffic.rate,
             )
         }
@@ -1329,7 +1390,7 @@ private class StreamDelayAnalysis(
                 ref,
                 loss,
                 scope,
-                "queue ${queue.name}: bursts of up to ${traffic.burst} exceed its depth $depth; up to ${percent(loss)} is dropped",
+                { "queue ${queue.name}: bursts of up to ${traffic.burst} exceed its depth $depth; up to ${percent(loss)} is dropped" },
             )
         }
         val wait = expectedWait(port.port.nonPreemptionDelays[index], egress, traffic.rate, service, burst, depth, otherQueues, queueing)
@@ -1408,9 +1469,9 @@ private class StreamDelayAnalysis(
             } else {
                 val md1 = service.serializationDelay(stream.packetSize) * (rho / (2 * (1 - rho)))
                 val own = service.serializationDelay(burst)
-                minOf(full, md1 + own / 2) to minOf(full, deviation(md1, own / sqrt(UNIFORM_VARIANCE_DIVISOR)))
+                shorter(full, md1 + own / 2) to shorter(full, deviation(md1, own / sqrt(UNIFORM_VARIANCE_DIVISOR)))
             }
-        return Wait(minOf(blocking + queued, bound), minOf(deviation(queuedDeviation, blockingDeviation), bound))
+        return Wait(shorter(blocking + queued, bound), shorter(deviation(queuedDeviation, blockingDeviation), bound))
     }
 
     /** `sqrt(a² + b²)`: the standard deviation of the sum of independent parts. */
@@ -1445,8 +1506,10 @@ private class StreamDelayAnalysis(
                 at,
                 linkLoss,
                 scope,
-                "the fabric of ${router.id} drops ${from.multicastLossToFabric + to.multicastLossFromFabric} of multicast between " +
-                    "engines ${from.engineId} and ${to.engineId}; ${percent(linkLoss)} of the stream",
+                {
+                    "the fabric of ${router.id} drops ${from.multicastLossToFabric + to.multicastLossFromFabric} of multicast between " +
+                        "engines ${from.engineId} and ${to.engineId}; ${percent(linkLoss)} of the stream"
+                },
             )
         }
         if (core > 0.0 && checkedFabricCores.add(router.id)) {
@@ -1455,8 +1518,10 @@ private class StreamDelayAnalysis(
                 at,
                 core,
                 Scope.AtRouter(router.id),
-                "the fabric core of ${router.id} is overloaded (${demand.coreDemand} of ${demand.coreCapacity}) " +
-                    "and drops ${demand.coreMulticastLoss} of multicast; ${percent(core)} of the stream",
+                {
+                    "the fabric core of ${router.id} is overloaded (${demand.coreDemand} of ${demand.coreCapacity}) " +
+                        "and drops ${demand.coreMulticastLoss} of multicast; ${percent(core)} of the stream"
+                },
             )
         }
         return combinedLoss(listOf(toFabric, fromFabric, core)).takeIf { it > 0.0 }
@@ -1466,7 +1531,7 @@ private class StreamDelayAnalysis(
         code: FindingCode,
         at: InterfaceRef,
         scope: Scope,
-        message: String,
+        message: () -> String,
         magnitude: Double = 0.0,
     ) {
         findings += PendingFinding(code, Severity.WARNING, at, magnitude, scope, message)
@@ -1477,7 +1542,7 @@ private class StreamDelayAnalysis(
         at: InterfaceRef,
         magnitude: Double,
         scope: Scope,
-        message: String,
+        message: () -> String,
     ) {
         findings += PendingFinding(code, Severity.ERROR, at, magnitude, scope, message)
     }
@@ -1513,6 +1578,12 @@ private const val FAST_CONVERGENCE = 0.9
 
 /** [delivery] stops when no share moves by more than this. */
 private const val DELIVERY_TOLERANCE = 1e-6
+
+/** The shorter of [a] and [b] ([minOf] without boxing the durations). */
+private fun shorter(
+    a: Duration,
+    b: Duration,
+): Duration = if (a <= b) a else b
 
 /** `1 − Π(1 − loss)`: the combined loss of independent drop points. */
 private fun combinedLoss(losses: Collection<Double>): Double = 1 - losses.fold(1.0) { kept, loss -> kept * (1 - loss) }

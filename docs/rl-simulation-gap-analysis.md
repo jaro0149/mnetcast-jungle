@@ -18,9 +18,9 @@ What is missing is mostly **around** the simulation, not in it:
 
 1. There is no **environment layer** (observation encoding, action space and masks, reward, reconfiguration
    cost); section 8 sketches the reward, but nothing implements it. This is the next step (roadmap 1).
-2. **Speed** is adequate for experiments and small-scale training: ~0.2 s per full evaluation and ~0.12 s
-   per action at 500 streams on a laptop, in parallel (~0.27 s and ~0.18 s on one thread; section 7). What is
-   left is the per-hop queueing arithmetic itself; no further speed work is planned (decision).
+2. **Speed** is adequate for experiments and small-scale training: ~0.15 s per full evaluation and ~0.1 s
+   per action at 500 streams on a laptop, in parallel (~0.19 s and ~0.13 s on one thread; section 7). What is
+   left is mostly the per-hop queueing arithmetic itself.
 3. **Realism and levers:** no known gaps in what is modelled remain open. The agent can move RPs, switch trees
    (source, shared or bidirectional), set static RPF routes and SPT thresholds, and turn MoFRR on per router; how
    well the result survives single failures is measured (`protection`, `NetworkSummary.unprotectedViewers`), and
@@ -288,8 +288,8 @@ a generated state; a full evaluation of a fresh state, and an RP move with its e
 
 | Streams | Forwarding entries | Full evaluation | RP move + evaluation | Before speed II | Before the first round of work |
 |---|---|---|---|---|---|
-| 100 | 2 320 | 0.06 s (0.07 s) | 0.05 s (0.06 s) | — | 17.5 s / 74 s |
-| 500 | 11 563 | 0.21–0.24 s (0.27 s) | 0.11–0.14 s (0.18 s) | 2.4 s / 2.4 s | did not finish in minutes |
+| 100 | 2 320 | 0.05 s (0.07 s) | 0.06 s (0.07 s) | — | 17.5 s / 74 s |
+| 500 | 11 563 | 0.14–0.16 s (0.19 s) | 0.10–0.13 s (0.13 s) | 2.4 s / 2.4 s | did not finish in minutes |
 
 Medians, analyses in parallel (on one thread in brackets), on a 6-core, 15 W laptop CPU (i3-1215U) with nothing
 else running. Parallel runs vary most, as the CPU lowers its clock under load on all cores. The benchmark runs
@@ -353,16 +353,33 @@ What made the difference:
   (shaped rates, queues served first, weighted queues) computed once per port (`ServiceRates`); per hop it runs
   on arrays of queue demands, with the same arithmetic in the same order as
   `Router.workConservingServiceRate`, which now delegates to it.
+- **Per-queue arithmetic** (~25 % less time per round). Three things allocated objects on every hop of every
+  round for nothing:
+  - finding messages were formatted (rates and sizes turned into text) in every round, although only the final
+    round's reports keep them; they are now built when the report is (`PendingFinding.message` is a function);
+  - each port's queue aggregates are added up from plain numbers instead of a thinned `TrafficProfile` per stream,
+    and no longer keep a set of member ids (a stream that reaches a hop is always in its queue);
+  - each slot's QoS policy and queue are looked up once per stream plan, and the expected wait takes the shorter
+    of two durations without boxing them.
+
+  Results stay bit-identical (fingerprint as below).
+- **Small leftovers** (a few per cent, within the laptop's noise). Queue checks in `Router.minimumServiceRate` and
+  `nonPreemptionDelay` compare by identity before the data-class comparison, and each walk fetches its stream's
+  installed flags per entry once instead of asking each router's set of installed streams per round.
 
 **Where the time goes.** An RP move is one warm settle of ~5 delivery rounds and two background routings; a full
-evaluation one cold settle of ~9 rounds. On one thread a round costs ~30 ms at 500 streams, nearly all of it the
-per-hop queueing arithmetic (traffic profiles of shared queues, service rates, delay bounds, waits, burst
-growth). Parallel analyses gain ~1.3–1.6x on the 6-core laptop, which lowers its clock under load on all cores;
-the main thread spends ~80 % of its time helping with analyses. Speed work stopped here (decision): what is left
-would need a different model, not faster code.
+evaluation one cold settle of ~9 rounds. On one thread a round costs ~20 ms at 500 streams, nearly all of it the
+per-hop queueing arithmetic (delay bounds, expected waits in `Duration` arithmetic, service rates, burst growth).
+Two options were left out because each would gain only a few per cent:
+- computing the waits in raw doubles: matching `Duration`'s rounding at every step is fiddly, and without it
+  results shift by a nanosecond;
+- sharing receiver paths instead of copying the upstream hops per hop: this needs a linked structure behind
+  `ReceiverPath`. Parallel analyses gain ~1.3–1.6x on the 6-core laptop, which lowers its clock
+under load on all cores; the main thread spends ~80 % of its time helping with analyses.
 
 Every step of speed IV was checked with a fingerprint of the benchmark results (end-to-end reports, summaries
-and interface loads before and after RP moves): it stayed bit-identical. The same holds for speed V.
+and interface loads before and after RP moves): it stayed bit-identical. The same holds for speed V and the
+per-queue arithmetic.
 
 **Rounds.** The first rounds of a cold evaluation change the delivery wholesale: round 0 meets structural losses
 (full state tables, MTU, RPF), the next two or three the loss cascades through shared queues. After that each
@@ -466,8 +483,7 @@ Everything known to be open, by area. IDs are referenced by the roadmap.
 |---|---|---|---|---|
 | 1 | Environment layer: observations, actions and masks, reward (section 8), reconfiguration cost (no step / episode API) | E1, E2 | P0 | M |
 
-Item 1 is what training needs next. Evaluation speed is not on the roadmap: after speed V no gain worth a change is
-left (section 7).
+Item 1 is what training needs next.
 
 ### 11.1 Completed (previous roadmap)
 
@@ -484,6 +500,7 @@ left (section 7).
 | Evaluation speed III: parallel analyses by default, per-port evaluation context, prepared background matrix, benchmark without coverage probes (P6 analysed: no acceleration worth doing; P8 in part) | 7 |
 | Evaluation speed IV: array-based deliveries by entry and slot, per-stream walk plans, per-port static values, deferred reports, array fair sharing with incremental re-summing (P7, P9) | 7 |
 | Evaluation speed V: numbered interfaces and routers, array memos, demands in one pass (`MulticastLoads`), precomputed service rates (P10) | 7 |
+| Per-queue arithmetic: lazy finding messages, allocation-free queue aggregates, queue per slot; identity queue checks, installed flags per stream | 7 |
 | Generator realism: bitrate tiers, DSCP, budgets, frame bursts, Zipf popularity, source sites, geography | 9 |
 | Multicast state limits and RP eligibility | 3.2 |
 | (S,G) / (*,G) state accounting, PIM-exact for shared trees (C1, C5) | 3.2 |
