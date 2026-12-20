@@ -5,7 +5,9 @@ import sk.open.topology.model.RouterId
 import sk.open.topology.runtime.MulticastControlState
 import sk.open.topology.runtime.MulticastForwardingEntry
 import sk.open.topology.runtime.MulticastIntent
+import sk.open.topology.runtime.MulticastPolicy
 import sk.open.topology.runtime.MulticastRouteKind
+import sk.open.topology.units.Bandwidth
 
 /**
  * A native multicast distribution tree computed by [MulticastTreeBuilder].
@@ -60,10 +62,19 @@ data class MulticastTree(
  * networkState(topo) { stream("tv") { group = flow.group; source = flow.source; bandwidth = 8.mbps; forward(rpt.entries) } }
  * ```
  *
+ * **Policy.** [policy] changes two things, as router configuration does in PIM:
+ * - every hop of a join is the router's RPF lookup towards the upstream router, unless the router has a static
+ *   RPF route for it ([MulticastPolicy.rpfOverrides]); a join that comes back to a router it already passed is an
+ *   RPF loop, and the receivers behind it are [MulticastTree.unreachable];
+ * - on a shared tree, last-hop routers whose SPT threshold the stream exceeds ([MulticastPolicy.sptThresholds])
+ *   switch to the shortest-path tree ([sharedTree]).
+ *
  * @property routing unicast routing the trees follow.
+ * @property policy static RPF routes and SPT switchover thresholds; none by default.
  */
 class MulticastTreeBuilder(
     val routing: Routing,
+    val policy: MulticastPolicy = MulticastPolicy.NONE,
 ) {
     private val topology get() = routing.topology
 
@@ -85,11 +96,7 @@ class MulticastTreeBuilder(
         val root = source.routerId
         val tree = Branches()
         tree.incoming[root] = source.interfaceName
-        val (reachable, unreachable) = receivers.toSortedSet(PORT_ORDER).partition { routing.isReachable(it.routerId, root) }
-        reachable.forEach { receiver ->
-            tree.outgoing(receiver.routerId) += receiver.interfaceName
-            tree.join(receiver.routerId, root, flow)
-        }
+        val (reachable, unreachable) = receivers.toSortedSet(PORT_ORDER).partition { tree.join(it, root, flow) }
         return MulticastTree(entries(tree.incoming, tree.oil), reachable.toSet(), unreachable.toSet())
     }
 
@@ -117,13 +124,20 @@ class MulticastTreeBuilder(
      * [sourceTree] apart from the entry kinds; elsewhere the stream detours through [rp], which is the lever for moving replication
      * points.
      *
-     * Receivers are [MulticastTree.unreachable] if they cannot reach [rp]; all are if [rp] cannot reach the
-     * source's router.
+     * **SPT switchover.** The routers of [sptRouters] that have receivers switch to the shortest-path tree, as a
+     * last-hop router does once the stream exceeds its SPT threshold: they join towards the source's router
+     * ((S,G) state) and, like the source branch in step 3, prune the source from the shared tree above them. Their
+     * (*,G) joins stay in place up to [rp] (control state), as in PIM. When every receiver's router switches, the
+     * source branch through [rp] is trimmed away and the stream flows on the shortest-path tree alone.
+     *
+     * Receivers are [MulticastTree.unreachable] if they cannot reach [rp] (switching needs the first packets on the
+     * shared tree); all are if [rp] cannot reach the source's router.
      *
      * @param source edge port the stream enters on.
      * @param rp router acting as rendezvous point; any router of the topology.
      * @param receivers edge ports the stream must leave on; must not contain [source].
      * @param flow the stream, for choosing among equal-cost paths and bundle members.
+     * @param sptRouters last-hop routers that switch to the shortest-path tree; see [MulticastPolicy.switchesToSpt].
      * @throws IllegalArgumentException if a port does not exist, is not an edge port, or a receiver is [source].
      * @throws NoSuchElementException if [rp] is not a router of the topology.
      */
@@ -132,40 +146,30 @@ class MulticastTreeBuilder(
         rp: RouterId,
         receivers: Collection<InterfaceRef>,
         flow: FlowKey,
+        sptRouters: Set<RouterId> = emptySet(),
     ): MulticastTree {
         validatePorts(source, receivers)
         topology.router(rp)
         val sourceRouter = source.routerId
         val requested = receivers.toSortedSet(PORT_ORDER)
-        if (!routing.isReachable(rp, sourceRouter)) return MulticastTree(emptyList(), emptySet(), requested.toSet())
+
+        // 2a. Source branch: the RP's (S,G) join towards the source.
+        val branch = Branches()
+        branch.incoming[sourceRouter] = source.interfaceName
+        if (!branch.join(rp, sourceRouter, flow)) return MulticastTree(emptyList(), emptySet(), requested.toSet())
 
         // 1. Shared (*,G) tree towards the RP.
         val shared = Branches()
         shared.incoming[rp] = ""
-        val (reachable, unreachable) = requested.partition { routing.isReachable(it.routerId, rp) }
-        reachable.forEach { receiver ->
-            shared.outgoing(receiver.routerId) += receiver.interfaceName
-            shared.join(receiver.routerId, rp, flow)
-        }
+        val (reachable, unreachable) = requested.partition { shared.join(it, rp, flow) }
 
         // Every (*,G) join stays in place in PIM, whatever is pruned for this source below.
         val joins = shared.oil.mapValues { (_, out) -> out.toSet() }
 
-        // 2. Source branch: the RP's (S,G) join towards the source, listed from the RP to the source router.
-        val branch = Branches()
-        val chain = mutableListOf(rp)
-        val towardsRp = mutableListOf<String>()
-        var current = rp
-        while (current != sourceRouter) {
-            val hop = routing.rpf(current, sourceRouter, flow)!!
-            branch.incoming[current] = hop.local.interfaceName
-            branch.outgoing(hop.neighbor) += hop.remote.interfaceName
-            towardsRp += hop.remote.interfaceName
-            chain += hop.neighbor
-            current = hop.neighbor
-        }
-        branch.incoming[sourceRouter] = source.interfaceName
-        val onBranch = chain.toSet()
+        // 2b. Last-hop routers that switch join the shortest-path tree; their receivers leave on it.
+        val switched = reachable.filter { it.routerId in sptRouters }.filter { branch.join(it, sourceRouter, flow) }
+        switched.forEach { shared.oil.getValue(it.routerId) -= it.interfaceName }
+        val onBranch = branch.incoming.keys.toSet()
 
         // 3. Routers on the source branch prune themselves from the shared tree above them;
         //    shared-tree routers left without outgoing interfaces prune themselves in turn.
@@ -193,13 +197,19 @@ class MulticastTreeBuilder(
             oil[router] = LinkedHashSet(branch.oil[router].orEmpty() + shared.oil[router].orEmpty())
         }
 
-        // 4. Trim the source branch from the RP end while it carries the stream to nobody.
-        for (index in chain.indices) {
-            val router = chain[index]
-            if (oil.getValue(router).isNotEmpty() || router == sourceRouter) break
-            oil.remove(router)
-            incoming.remove(router)
-            oil.getValue(chain[index + 1]) -= towardsRp[index]
+        // 4. Trim the source branch while parts of it carry the stream to nobody.
+        var idle = onBranch.filter { it != sourceRouter && oil.getValue(it).isEmpty() }
+        while (idle.isNotEmpty()) {
+            idle.forEach { router ->
+                oil.remove(router)
+                incoming.remove(router)
+                val (parent, parentInterface) = branch.parent.getValue(router)
+                oil.getValue(parent) -= parentInterface
+            }
+            idle =
+                idle.map { branch.parent.getValue(it).first }.distinct().filter {
+                    it != sourceRouter && it in oil && oil.getValue(it).isEmpty()
+                }
         }
         val belowRp = incoming.keys.filterTo(HashSet()) { it !in onBranch }
         val entries = entries(incoming, oil, belowRp)
@@ -207,17 +217,23 @@ class MulticastTreeBuilder(
     }
 
     /**
-     * The tree [intent] asks for: [sharedTree] through its rendezvous point, or [sourceTree] without one.
+     * The tree [intent] asks for: [sharedTree] through its rendezvous point, or [sourceTree] without one. On a shared
+     * tree the receivers' routers whose [MulticastPolicy.sptThresholds] [bandwidth] exceeds switch to the
+     * shortest-path tree.
      *
      * @param intent source port, receivers and tree type.
      * @param flow the stream, for choosing among equal-cost paths and bundle members.
+     * @param bandwidth the stream's bandwidth, compared with the SPT thresholds.
      */
     fun tree(
         intent: MulticastIntent,
         flow: FlowKey,
+        bandwidth: Bandwidth = Bandwidth.ZERO,
     ): MulticastTree =
-        intent.rendezvousPoint?.let { sharedTree(intent.sourcePort, it, intent.receivers, flow) }
-            ?: sourceTree(intent.sourcePort, intent.receivers, flow)
+        intent.rendezvousPoint?.let { rp ->
+            val spt = intent.receivers.map { it.routerId }.filterTo(HashSet()) { policy.switchesToSpt(it, bandwidth) }
+            sharedTree(intent.sourcePort, rp, intent.receivers, flow, spt)
+        } ?: sourceTree(intent.sourcePort, intent.receivers, flow)
 
     private fun validatePorts(
         source: InterfaceRef,
@@ -274,22 +290,51 @@ class MulticastTreeBuilder(
 
         fun outgoing(router: RouterId): LinkedHashSet<String> = oil.getOrPut(router, ::LinkedHashSet)
 
-        /** Joins hop by hop from [router] towards [upstream] until reaching a router already on the tree. */
+        /** Adds [receiver] below its router, which joins towards [upstream]; `false` (and nothing added) if it cannot. */
+        fun join(
+            receiver: InterfaceRef,
+            upstream: RouterId,
+            flow: FlowKey,
+        ): Boolean = join(receiver.routerId, upstream, flow).also { if (it) outgoing(receiver.routerId) += receiver.interfaceName }
+
+        /**
+         * Joins hop by hop from [router] towards [upstream] until reaching a router already on the tree. Returns
+         * `false`, adding nothing, if a router on the way has no path ([rpf] `null`) or the join loops back.
+         */
         fun join(
             router: RouterId,
             upstream: RouterId,
             flow: FlowKey,
-        ) {
+        ): Boolean {
+            val hops = mutableListOf<NextHop>()
+            val passed = HashSet<RouterId>()
             var current = router
             while (current !in incoming) {
-                val hop = routing.rpf(current, upstream, flow)!!
-                incoming[current] = hop.local.interfaceName
-                parent[current] = hop.neighbor to hop.remote.interfaceName
-                outgoing(hop.neighbor) += hop.remote.interfaceName
+                if (!passed.add(current)) return false
+                val hop = rpf(current, upstream, flow) ?: return false
+                hops += hop
                 current = hop.neighbor
             }
+            hops.forEach { hop ->
+                incoming[hop.from] = hop.local.interfaceName
+                parent[hop.from] = hop.neighbor to hop.remote.interfaceName
+                outgoing(hop.neighbor) += hop.remote.interfaceName
+            }
+            return true
         }
     }
+
+    /**
+     * [router]'s reverse-path hop towards [upstream]: its static RPF route if it has one and a working link to the
+     * route's neighbor, else its unicast [Routing.rpf]; `null` if neither gives a hop.
+     */
+    private fun rpf(
+        router: RouterId,
+        upstream: RouterId,
+        flow: FlowKey,
+    ): NextHop? =
+        policy.rpfOverride(router, upstream)?.let { routing.hopTo(router, it.neighbor, flow) }
+            ?: routing.rpf(router, upstream, flow)
 
     private companion object {
         val PORT_ORDER = compareBy<InterfaceRef>({ it.routerId }, { it.interfaceName })

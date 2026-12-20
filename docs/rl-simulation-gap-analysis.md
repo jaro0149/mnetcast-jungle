@@ -21,8 +21,8 @@ What is missing is mostly **around** the simulation, not in it:
 2. **Speed** is adequate for experiments, not for large-scale training: 0.7–2.6 s per full evaluation and about
    as much per action at 500 streams, depending on how many delivery rounds a network needs (section 7;
    roadmap 2).
-3. **Realism:** no known gaps in what is modelled remain open; the remaining items widen the control levers
-   (roadmap 3–4).
+3. **Realism and levers:** no known gaps in what is modelled remain open. The agent can move RPs, switch trees,
+   set static RPF routes and SPT thresholds; protection trees are the remaining lever (roadmap 3).
 
 Deliberately out of scope (decision): a **time dimension** (churn, load variation over time, switchover
 transients). Every state is a steady state; failures and repairs are new states.
@@ -65,9 +65,28 @@ network has: **RP placement per group** and the **SPT switch** (shared tree or s
 - `MulticastTreeBuilder.sourceTree` / `sharedTree` / `tree(intent, flow)` build trees from RPF joins. Shared trees
   apply PIM's (S,G,rpt) prune rule, so a router on both the source → RP path and the RP tree keeps one entry.
 - `MulticastControlPlane` is the action interface: `moveRendezvousPoint`, `useSourceTree`, `join`, `leave`,
-  `apply(intent)`, `rebuild`, `rebuildAll` (after failures), `rerouteBackground`. States are immutable; an action
+  `apply(intent)`, the policy levers below, `rebuild`, `rebuildAll` (after failures), `rerouteBackground`. States are immutable; an action
   returns a new state in which one stream changed (`NetworkState.withStream`, which keeps the indices and the
   evaluation's starting point, see section 7) and the background was re-routed.
+- **Router configuration levers** (`NetworkState.multicastPolicy`, `runtime/MulticastPolicy.kt`): what the routers
+  are configured with, as opposed to what receivers ask for. The tree builder and every control-plane action use
+  the state's policy; `setRpfOverride`, `removeRpfOverride`, `setSptThreshold` and `applyPolicy` change it and
+  rebuild only the streams whose trees change (others keep their evaluation starting point). `validateRpf` and the
+  state builder (`multicastPolicy = …`) honour it too.
+  - **Static RPF routes** (`RpfOverride(router, upstream, neighbor)`, `ip mroute`): on `router`, the reverse path
+    towards `upstream` (a source's router, or an RP) goes through the adjacent `neighbor` instead of unicast
+    routing; joins and the stream follow, and the next router continues with its own lookup. This moves branch
+    points without changing unicast (the background stays where it is). An override applies only while the link
+    to its neighbor works. One that sends a join back to a router it already passed is an RPF loop: those
+    receivers are reported as not reached, which is the cost an agent pays for a bad override.
+  - **SPT switchover thresholds** (`sptThresholds`, `ip pim spt-threshold`): a last-hop router whose threshold the
+    stream's bandwidth exceeds (`Bandwidth.ZERO` = every stream, PIM's default; unlisted = never) leaves the shared
+    tree for this source. It joins the shortest-path tree, and, as the source branch already did, prunes the
+    source from the shared tree above it: the result is a hybrid tree, the switched routers on (S,G) state and the
+    others on (*,G). Their (*,G) joins stay up to the RP (control state). If every last hop switches, the branch
+    through the RP is trimmed and the tree equals the source tree. Thresholds are per router, so the lever sits
+    between "never" (`sharedTree`) and "always" (`useSourceTree`) per stream and per site: e.g. switch the UHD
+    channels at the large sites only.
 - **RP eligibility:** `Router.rendezvousPointCandidate`; `rendezvousPointCandidates` (live candidates) is the RP
   action space; other routers are refused.
 - **Multicast state limits:** `MulticastReplication.maxRoutes` / `maxOutgoingInterfaces`. Usage comes from
@@ -335,8 +354,6 @@ Everything known to be open, by area. IDs are referenced by the roadmap.
 
 **Control plane**
 
-- **C2 — Static RPF overrides** (`ip mroute`-style) as a lever that shifts branch points without touching unicast.
-- **C3 — SPT switchover thresholds** between "never" (`sharedTree`) and "always" (`sourceTree`).
 - **C4 — Bidir-PIM, MoFRR** (protection trees).
 
 
@@ -346,10 +363,9 @@ Everything known to be open, by area. IDs are referenced by the roadmap.
 |---|---|---|---|---|
 | 1 | Environment layer: observations, actions and masks, reward (section 8), reconfiguration cost (no step / episode API) | E1, E2 | P0 | M |
 | 2 | Evaluation speed II: faster convergence on slow networks, dirty tracking per round, parallel analyses, incremental background re-routing; exact mode for reproducible rewards | P1–P5 | P0 | M |
-| 3 | More control levers: static RPF overrides, SPT switchover thresholds | C2, C3 | P2 | M |
-| 4 | Protection and bidirectional trees (MoFRR, Bidir-PIM) | C4 | P2 | L |
+| 3 | Protection and bidirectional trees (MoFRR, Bidir-PIM) | C4 | P2 | L |
 
-Items 1–2 are what training needs next; 3–4 widen the action space.
+Items 1–2 are what training needs next; 3 widens the action space.
 
 ### 11.1 Completed (previous roadmap)
 
@@ -369,6 +385,7 @@ Items 1–2 are what training needs next; 3–4 widen the action space.
 | Audience per class, channel line-ups, shared-tree-aware receiver choice (G2, G3) | 9.2 |
 | Subscriber sites and viewer weights in the results (G1, E3) | 6, 9 |
 | Realism details: transit providers, neighbor addresses, CPU-path jitter, sites (B2, R1, V1, G4) | 4, 5, 6, 9.1 |
+| Control levers: static RPF routes, SPT switchover thresholds (C2, C3) | 3.2 |
 | RPF validation, router failures with RP failover | 3.2, 4 |
 | Clean-ups (section 12) | 12 |
 

@@ -3,6 +3,7 @@ package sk.open.topology.routing
 import sk.open.topology.model.InterfaceRef
 import sk.open.topology.model.RouterId
 import sk.open.topology.runtime.MulticastForwardingEntry
+import sk.open.topology.runtime.MulticastPolicy
 import sk.open.topology.runtime.MulticastStream
 import sk.open.topology.runtime.NetworkState
 
@@ -56,7 +57,8 @@ data class RpfMismatch(
 /**
  * Compares every stream's forwarding entries with the tree [MulticastControlPlane.rebuild] would install under its
  * routing, i.e. the state the network converges to. For a stream with a [MulticastStream.intent] that is the
- * intent's tree (with a failed rendezvous point re-mapped); for one without, the source tree from its single
+ * intent's tree (with a failed rendezvous point re-mapped), under the state's [NetworkState.multicastPolicy]; for one
+ * without, the source tree from its single
  * entry point's edge port to the receiver ports it reaches now. Streams without an intent whose source cannot be
  * told (no or several entry points, or entering on a linked port) are skipped.
  *
@@ -72,11 +74,15 @@ data class RpfMismatch(
  * control.validateRpf(control.rebuildAll(state))                                   // empty
  * ```
  */
-fun MulticastControlPlane.validateRpf(state: NetworkState): List<RpfMismatch> = state.streams.flatMap { stream -> validateRpf(stream) }
+fun MulticastControlPlane.validateRpf(state: NetworkState): List<RpfMismatch> =
+    state.streams.flatMap { stream -> validateRpf(stream, state.multicastPolicy) }
 
-private fun MulticastControlPlane.validateRpf(stream: MulticastStream): List<RpfMismatch> {
+private fun MulticastControlPlane.validateRpf(
+    stream: MulticastStream,
+    policy: MulticastPolicy,
+): List<RpfMismatch> {
     val topology = routing.topology
-    val expected = expectedForwarding(stream) ?: return emptyList()
+    val expected = expectedForwarding(stream, policy) ?: return emptyList()
     val actualByRouter = stream.forwarding.associateBy { it.routerId }
     val expectedByRouter = expected.associateBy { it.routerId }
     return topology.routers.mapNotNull { router ->
@@ -99,13 +105,16 @@ private fun MulticastControlPlane.validateRpf(stream: MulticastStream): List<Rpf
 }
 
 /** The converged forwarding of [stream]; `null` if it cannot be told (see [validateRpf]). */
-private fun MulticastControlPlane.expectedForwarding(stream: MulticastStream): List<MulticastForwardingEntry>? {
-    if (stream.intent != null) return rebuild(stream).forwarding
+private fun MulticastControlPlane.expectedForwarding(
+    stream: MulticastStream,
+    policy: MulticastPolicy,
+): List<MulticastForwardingEntry>? {
+    if (stream.intent != null) return rebuild(stream, policy).forwarding
     val topology = routing.topology
     val source = stream.entryPoints(topology).singleOrNull()?.incomingRef ?: return null
     if (topology.linkAt(source) != null) return null
     val receivers = stream.receiverPorts(topology) - source
-    return MulticastTreeBuilder(routing).sourceTree(source, receivers, FlowKey.of(stream)).entries
+    return MulticastTreeBuilder(routing, policy).sourceTree(source, receivers, FlowKey.of(stream)).entries
 }
 
 /** Receiver ports reached from [routerId] by following [entries] downstream. */

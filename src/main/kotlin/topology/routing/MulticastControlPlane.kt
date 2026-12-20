@@ -4,8 +4,10 @@ import sk.open.topology.model.InterfaceRef
 import sk.open.topology.model.RouterId
 import sk.open.topology.runtime.InterfaceLoad
 import sk.open.topology.runtime.MulticastIntent
+import sk.open.topology.runtime.MulticastPolicy
 import sk.open.topology.runtime.MulticastStream
 import sk.open.topology.runtime.NetworkState
+import sk.open.topology.runtime.RpfOverride
 import sk.open.topology.runtime.StreamDelivery
 import sk.open.topology.runtime.UnicastTrafficMatrix
 import sk.open.topology.runtime.delivery
@@ -22,6 +24,9 @@ import sk.open.topology.units.Bandwidth
  * | [moveRendezvousPoint]      | new RP for the group; receivers re-join through it      |
  * | [useSourceTree]            | switch to the shortest-path tree (or SSM)                |
  * | [join] / [leave]           | IGMP/MLD join or leave on a receiver port                |
+ * | [setRpfOverride] / [removeRpfOverride] | static RPF route (`ip mroute`) on a router   |
+ * | [setSptThreshold]          | SPT switchover threshold of a last-hop router (`ip pim spt-threshold`) |
+ * | [applyPolicy]              | a whole new multicast configuration ([MulticastPolicy])  |
  * | [rebuild] / [rebuildAll]   | re-convergence, e.g. with a [Routing] that has failed links |
  * | [rerouteBackground]        | unicast background follows the routes and the multicast  |
  *
@@ -40,6 +45,9 @@ import sk.open.topology.units.Bandwidth
  * here: an action may overfill a router's tables, which [NetworkState.multicastStateOverflows] and
  * [sk.open.topology.runtime.endToEndDelay] then report, so that an agent sees the cost of its choice.
  *
+ * Trees are built with the state's [NetworkState.multicastPolicy]: its static RPF routes and SPT thresholds apply
+ * to every action, and the policy actions rebuild the streams whose trees they can change.
+ *
  * Example: move the RP of "tv-1" and evaluate.
  * ```
  * val control = MulticastControlPlane(Routing(topology))
@@ -55,19 +63,24 @@ class MulticastControlPlane(
 ) {
     private val treeBuilder = MulticastTreeBuilder(routing)
 
+    private fun builderFor(policy: MulticastPolicy) = if (policy.isEmpty) treeBuilder else MulticastTreeBuilder(routing, policy)
+
     /**
-     * The tree [stream]'s intent asks for under [routing].
+     * The tree [stream]'s intent asks for under [routing] and [policy].
      *
      * @throws IllegalArgumentException if the stream has no [MulticastStream.intent], or its rendezvous point
      * is not one of [rendezvousPointCandidates].
      */
-    fun treeOf(stream: MulticastStream): MulticastTree {
+    fun treeOf(
+        stream: MulticastStream,
+        policy: MulticastPolicy = MulticastPolicy.NONE,
+    ): MulticastTree {
         val intent = requireNotNull(stream.intent) { "Stream ${stream.id} has no intent; its tree cannot be rebuilt" }
         intent.rendezvousPoint?.let { rp ->
             require(routing.topology.router(rp).rendezvousPointCandidate) { "Stream ${stream.id}: $rp is not a rendezvous point candidate" }
             require(!routing.isFailed(rp)) { "Stream ${stream.id}: rendezvous point $rp has failed" }
         }
-        return treeBuilder.tree(intent, FlowKey.of(stream))
+        return builderFor(policy).tree(intent, FlowKey.of(stream), stream.bandwidth)
     }
 
     /**
@@ -91,10 +104,13 @@ class MulticastControlPlane(
     }
 
     /**
-     * [stream] with its forwarding rebuilt from its intent. If the intent's rendezvous point has failed, the intent
-     * first moves to the [fallbackRendezvousPoint].
+     * [stream] with its forwarding rebuilt from its intent under [policy]. If the intent's rendezvous point has
+     * failed, the intent first moves to the [fallbackRendezvousPoint].
      */
-    fun rebuild(stream: MulticastStream): MulticastStream {
+    fun rebuild(
+        stream: MulticastStream,
+        policy: MulticastPolicy = MulticastPolicy.NONE,
+    ): MulticastStream {
         val intent = stream.intent
         val live =
             if (intent?.rendezvousPoint?.let(routing::isFailed) == true) {
@@ -102,7 +118,7 @@ class MulticastControlPlane(
             } else {
                 stream
             }
-        val tree = treeOf(live)
+        val tree = treeOf(live, policy)
         return live.copy(forwarding = tree.entries, controlState = tree.controlState)
     }
 
@@ -110,7 +126,7 @@ class MulticastControlPlane(
     fun rebuild(
         state: NetworkState,
         streamId: String,
-    ): NetworkState = update(state, streamId) { rebuild(it) }
+    ): NetworkState = update(state, streamId) { rebuild(it, state.multicastPolicy) }
 
     /**
      * [state] after the network converged on [routing]: every stream that has an intent rebuilt (streams without
@@ -124,7 +140,9 @@ class MulticastControlPlane(
      */
     fun rebuildAll(state: NetworkState): NetworkState {
         checkTopology(state)
-        return rerouteBackground(state.copy(streams = state.streams.map { if (it.intent == null) it else rebuild(it) }))
+        return rerouteBackground(
+            state.copy(streams = state.streams.map { if (it.intent == null) it else rebuild(it, state.multicastPolicy) }),
+        )
     }
 
     /**
@@ -190,7 +208,7 @@ class MulticastControlPlane(
         state: NetworkState,
         streamId: String,
         intent: MulticastIntent,
-    ): NetworkState = update(state, streamId) { rebuild(it.copy(intent = intent)) }
+    ): NetworkState = update(state, streamId) { rebuild(it.copy(intent = intent), state.multicastPolicy) }
 
     /**
      * [state] with stream [streamId] moved to the shared tree through [rendezvousPoint].
@@ -234,8 +252,55 @@ class MulticastControlPlane(
     ): NetworkState =
         update(state, streamId) { stream ->
             val intent = requireNotNull(stream.intent) { "Stream ${stream.id} has no intent; its tree cannot be rebuilt" }
-            rebuild(stream.copy(intent = transform(intent)))
+            rebuild(stream.copy(intent = transform(intent)), state.multicastPolicy)
         }
+
+    /**
+     * [state] with [policy] as its [NetworkState.multicastPolicy], every stream with an intent rebuilt under it and
+     * the background re-routed. Only streams whose forwarding changes are replaced, so the evaluation starts from
+     * where [state]'s left off for the others.
+     *
+     * @throws IllegalArgumentException if an override names an unknown router or one without a link to its neighbor.
+     */
+    fun applyPolicy(
+        state: NetworkState,
+        policy: MulticastPolicy,
+    ): NetworkState {
+        checkTopology(state)
+        policy.problemsIn(routing.topology).let { require(it.isEmpty()) { "Multicast policy does not fit the topology: $it" } }
+        var next = state.withMulticastPolicy(policy)
+        state.streams.filter { it.intent != null }.forEach { stream ->
+            val rebuilt = rebuild(stream, policy)
+            if (rebuilt != stream) next = next.withStream(rebuilt)
+        }
+        return rerouteBackground(next)
+    }
+
+    /**
+     * [state] with the static RPF route [override] configured (replacing one of the same router and upstream), and
+     * the streams it affects rebuilt ([applyPolicy]).
+     */
+    fun setRpfOverride(
+        state: NetworkState,
+        override: RpfOverride,
+    ): NetworkState = applyPolicy(state, state.multicastPolicy.withRpfOverride(override))
+
+    /** [state] without [router]'s static RPF route towards [upstream], the streams it affected rebuilt. */
+    fun removeRpfOverride(
+        state: NetworkState,
+        router: RouterId,
+        upstream: RouterId,
+    ): NetworkState = applyPolicy(state, state.multicastPolicy.withoutRpfOverride(router, upstream))
+
+    /**
+     * [state] with [router]'s SPT switchover threshold set to [threshold] (`null` = never switch,
+     * [Bandwidth.ZERO] = switch every stream), the streams it affects rebuilt.
+     */
+    fun setSptThreshold(
+        state: NetworkState,
+        router: RouterId,
+        threshold: Bandwidth?,
+    ): NetworkState = applyPolicy(state, state.multicastPolicy.withSptThreshold(router, threshold))
 
     private fun update(
         state: NetworkState,

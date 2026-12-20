@@ -405,12 +405,15 @@ data class BackgroundMix(
  * @property backgroundMatrix the unicast demands the background of [interfaceLoads] was routed from; `null` if
  * the background is given only per interface, in which case it cannot follow routing changes
  * ([sk.open.topology.routing.MulticastControlPlane.rerouteBackground]).
+ * @property multicastPolicy the routers' multicast configuration the trees were built with: static RPF routes and
+ * SPT switchover thresholds. [sk.open.topology.routing.MulticastControlPlane] builds every tree with it.
  */
 data class NetworkState(
     val topologyName: String,
     val streams: List<MulticastStream> = emptyList(),
     val interfaceLoads: Map<InterfaceRef, InterfaceLoad> = emptyMap(),
     val backgroundMatrix: UnicastTrafficMatrix? = null,
+    val multicastPolicy: MulticastPolicy = MulticastPolicy.NONE,
 ) {
     /**
      * Result of the last evaluation of this instance against a topology (e.g. [delivery]); not part of the state,
@@ -477,6 +480,17 @@ data class NetworkState(
         val next = copy(streams = streams.toMutableList().also { it[position] = stream })
         next.indexCache = index.replaced(position, old, stream)
         next.startDelivery = handOver(setOf(stream.id))
+        return next
+    }
+
+    /**
+     * This state with [policy] as its [multicastPolicy], keeping the lookup index and where the evaluation starts.
+     * The trees are not rebuilt: use [sk.open.topology.routing.MulticastControlPlane.applyPolicy] for that.
+     */
+    fun withMulticastPolicy(policy: MulticastPolicy): NetworkState {
+        val next = copy(multicastPolicy = policy)
+        next.indexCache = indexCache
+        next.startDelivery = handOver(emptySet())
         return next
     }
 
@@ -871,6 +885,7 @@ data class NetworkState(
                         if (topology.linkAt(ref) != null) add("background matrix: $ref is connected by a link, not an edge port")
                     }
                 }
+                addAll(multicastPolicy.problemsIn(topology))
             }
         require(problems.isEmpty()) { "Network state does not match topology '${topology.name}':\n  " + problems.joinToString("\n  ") }
     }

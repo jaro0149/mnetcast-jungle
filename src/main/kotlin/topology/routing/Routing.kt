@@ -243,6 +243,21 @@ class Routing(
         }
 
     /**
+     * The hop from [from] straight to its adjacent router [neighbor] over a working link (bundle members chosen by
+     * [flow], as in [nextHop]); `null` if they have no working link. Used for static RPF routes.
+     */
+    fun hopTo(
+        from: RouterId,
+        neighbor: RouterId,
+        flow: FlowKey? = null,
+    ): NextHop? {
+        val adjacency = adjacencies[from].orEmpty().firstOrNull { it.to == neighbor } ?: return null
+        val link = adjacency.linkFor(flow)
+        val local = link.endOn(from)
+        return NextHop(from, neighbor, link, local, link.otherEnd(local), adjacency.cost)
+    }
+
+    /**
      * Reverse-path-forwarding lookup: the next hop of [router] towards the [upstream] router (the source's
      * router, or the rendezvous point). A native multicast router accepts [flow] only on [NextHop.local] and
      * joins the tree towards [NextHop.neighbor]. `null` if [router] is [upstream] or cannot reach it.

@@ -10,6 +10,7 @@ import sk.open.topology.runtime.InterfaceLoad
 import sk.open.topology.runtime.MulticastControlState
 import sk.open.topology.runtime.MulticastForwardingEntry
 import sk.open.topology.runtime.MulticastIntent
+import sk.open.topology.runtime.MulticastPolicy
 import sk.open.topology.runtime.MulticastStream
 import sk.open.topology.runtime.NetworkState
 import sk.open.topology.runtime.TrafficProfile
@@ -73,6 +74,12 @@ class NetworkStateBuilder internal constructor(
      */
     var backgroundMatrix: UnicastTrafficMatrix? = null
 
+    /**
+     * The routers' multicast configuration ([NetworkState.multicastPolicy]): static RPF routes and SPT thresholds.
+     * Set it before declaring streams whose tree is computed from their intent, so that it applies to them.
+     */
+    var multicastPolicy: MulticastPolicy = MulticastPolicy.NONE
+
     private val streams = mutableListOf<MulticastStream>()
     private val interfaceLoads = LinkedHashMap<InterfaceRef, InterfaceLoad>()
 
@@ -97,7 +104,7 @@ class NetworkStateBuilder internal constructor(
         block: StreamBuilder.() -> Unit,
     ) {
         val stream = StreamBuilder(id).apply(block).build()
-        streams += if (stream.intent != null && stream.forwarding.isEmpty()) controlPlane().rebuild(stream) else stream
+        streams += if (stream.intent != null && stream.forwarding.isEmpty()) controlPlane().rebuild(stream, multicastPolicy) else stream
     }
 
     private fun controlPlane(): MulticastControlPlane {
@@ -121,7 +128,7 @@ class NetworkStateBuilder internal constructor(
     }
 
     internal fun build(validate: Boolean = true) =
-        NetworkState(topology.name, streams.toList(), interfaceLoads.toMap(), backgroundMatrix)
+        NetworkState(topology.name, streams.toList(), interfaceLoads.toMap(), backgroundMatrix, multicastPolicy)
             .also { if (validate) it.validateAgainst(topology) }
 }
 
