@@ -95,14 +95,12 @@ class MulticastControlPlane(
      * first moves to the [fallbackRendezvousPoint].
      */
     fun rebuild(stream: MulticastStream): MulticastStream {
-        val failedRp = stream.intent?.rendezvousPoint?.takeIf(routing::isFailed)
+        val intent = stream.intent
         val live =
-            if (failedRp ==
-                null
-            ) {
-                stream
+            if (intent?.rendezvousPoint?.let(routing::isFailed) == true) {
+                stream.copy(intent = intent.copy(rendezvousPoint = fallbackRendezvousPoint(stream)))
             } else {
-                stream.copy(intent = stream.intent!!.copy(rendezvousPoint = fallbackRendezvousPoint(stream)))
+                stream
             }
         val tree = treeOf(live)
         return live.copy(forwarding = tree.entries, controlState = tree.controlState)
@@ -214,12 +212,13 @@ class MulticastControlPlane(
         streamId: String,
     ): NetworkState = change(state, streamId) { it.copy(rendezvousPoint = null) }
 
-    /** [state] with [receiver] joined to stream [streamId]. */
+    /** [state] with [receiver] joined to stream [streamId], watched by [viewers] there ([MulticastIntent.viewers]). */
     fun join(
         state: NetworkState,
         streamId: String,
         receiver: InterfaceRef,
-    ): NetworkState = change(state, streamId) { it.join(receiver) }
+        viewers: Int = 1,
+    ): NetworkState = change(state, streamId) { it.join(receiver, viewers) }
 
     /** [state] with [receiver] removed from stream [streamId]. */
     fun leave(

@@ -23,12 +23,22 @@ import sk.open.topology.units.kilometers
 import sk.open.topology.units.meters
 import sk.open.topology.units.sum
 import java.util.Random
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.roundToInt
 
-/** Emits a planned graph as a validated topology with physical links and bundles. */
+/**
+ * Emits a planned graph as a validated topology with physical links and bundles.
+ *
+ * @param random the shared random sequence for everything but site sizes.
+ * @param settings distributions of the generated values.
+ * @param siteRandom random sequence of the edge ports' subscribers, kept apart so that the rest of the topology is
+ * the same whatever the site sizes (and with them turned off).
+ */
 internal class TopologyEmitter(
     private val random: Random,
     private val settings: GalaxySettings = GalaxySettings(),
+    private val siteRandom: Random = Random(DEFAULT_SITE_SEED),
 ) {
     private val links = settings.links
 
@@ -57,6 +67,19 @@ internal class TopologyEmitter(
             val portsByRouter = emitRouters(plan.routers, portProfilesByRouter)
             emitLinkGroups(linkGroups, portsByRouter, plan.routers.associate { it.id to it.role }, ::nextLinkId)
         }
+    }
+
+    /**
+     * Subscribers of one edge port's site: log-normal with mean [GalaxyStructureSettings.meanSiteSubscribers] and
+     * spread [GalaxyStructureSettings.siteSubscriberSpread], at least 1; 0 (unknown) with a mean of 0. Drawn from
+     * [siteRandom], so the rest of the topology does not depend on them.
+     */
+    private fun sampleSiteSubscribers(): Int {
+        val structure = settings.structure
+        if (structure.meanSiteSubscribers == 0) return 0
+        val sigma = structure.siteSubscriberSpread
+        val mu = ln(structure.meanSiteSubscribers.toDouble()) - sigma * sigma / 2
+        return exp(mu + sigma * siteRandom.nextGaussian()).roundToInt().coerceAtLeast(1)
     }
 
     private fun collectPortProfiles(
@@ -97,6 +120,7 @@ internal class TopologyEmitter(
                         description = "Endpoint-facing edge port ${index + 1}",
                         edgeName =
                             "edge-${(index + 1).toString().padStart(EDGE_PORT_ID_WIDTH, '0')}",
+                        subscribers = sampleSiteSubscribers(),
                     )
             }
         }
@@ -156,6 +180,7 @@ internal class TopologyEmitter(
                                             mtu = profile.mtu
                                             description = profile.description
                                             shapingRate = profile.shapingRate
+                                            subscribers = profile.subscribers
                                             if (interfaceQos) qos = edgeQosOverride(settings.qos, profile.speed, portNumber)
                                         }
                                 }
@@ -282,6 +307,7 @@ internal class TopologyEmitter(
         mtu: Int,
         description: String,
         edgeName: String? = null,
+        subscribers: Int = 0,
     ): EmittedPortProfile {
         val shaperProbability =
             if (isEdge || role == RouterTierRole.ACCESS) links.shaperProbability else links.shaperProbability / 2
@@ -301,6 +327,7 @@ internal class TopologyEmitter(
             description = description,
             isEdge = isEdge,
             edgeName = edgeName,
+            subscribers = subscribers,
         )
     }
 
@@ -377,10 +404,6 @@ internal class TopologyEmitter(
 
             is RadioRelay, is FreeSpaceOptics -> {
                 WIRELESS_SPEED
-            }
-
-            else -> {
-                error("No generated speed profile for medium $medium")
             }
         }
 
@@ -472,6 +495,7 @@ private data class EmittedPortProfile(
     val description: String,
     val isEdge: Boolean,
     val edgeName: String?,
+    val subscribers: Int = 0,
 )
 
 /** Speeds assigned to the two interface ends of one emitted physical link. */
@@ -479,6 +503,9 @@ private data class EmittedLinkMember(
     val firstSpeed: Bandwidth,
     val secondSpeed: Bandwidth,
 )
+
+/** Seed of the site sizes when the emitter is not given their own random sequence. */
+internal const val DEFAULT_SITE_SEED = 0x5173L
 
 /** Most interfaces per slot; each slot has its own forwarding engine. */
 internal const val MAXIMUM_PORTS_PER_SLOT = 48

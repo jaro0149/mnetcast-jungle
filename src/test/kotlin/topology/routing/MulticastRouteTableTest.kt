@@ -53,7 +53,7 @@ class MulticastRouteTableTest {
         }
 
     @Test
-    fun `shared tree routers hold one (*,G) per group, source branches one (S,G) per source`() {
+    fun `shared tree routers hold one shared entry per group, source branches one (S,G) per source`() {
         val state = state()
         assertEquals(
             listOf(
@@ -95,7 +95,7 @@ class MulticastRouteTableTest {
     }
 
     @Test
-    fun `streams sharing a (*,G) entry fit where another group does not`() {
+    fun `streams sharing a shared-tree entry fit where another group does not`() {
         val small =
             topo.copy(
                 routers =
@@ -116,7 +116,7 @@ class MulticastRouteTableTest {
     }
 
     @Test
-    fun `routers keep the (*,G) joins and (S,G,rpt) prunes of PIM, also off the tree`() {
+    fun `routers keep the shared-tree joins and (S,G,rpt) prunes of PIM, also off the tree`() {
         // b's join reaches rp along the source branch through a; a forwards to b from its (S,G) entry.
         val symmetric = network(TestLink("s", "a"), TestLink("a", "rp"), TestLink("a", "b"), rendezvousPoints = setOf("rp"))
         val onBranch =

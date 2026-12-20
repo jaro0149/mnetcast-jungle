@@ -14,9 +14,11 @@ import sk.open.topology.runtime.NetworkState
 import sk.open.topology.units.Bandwidth
 import sk.open.topology.units.DataSize
 import java.util.Random
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlin.math.sqrt
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.nanoseconds
 import kotlin.time.DurationUnit
@@ -165,12 +167,14 @@ class NetworkStateGenerator(
                     settings.bandwidthDeviation,
                     random,
                 )
-            val subscriberTarget = sampleCount(meanSubscribersPerStream * popularity[index] * streamClass.audience / meanAudience, random)
+            val appeal = popularity[index] * streamClass.audience / meanAudience
+            val subscriberTarget = sampleCount(meanSubscribersPerStream * appeal, random)
             val replicationTarget =
                 sampleCount(meanReplicationPointsPerStream, random)
                     .coerceAtLeast(1)
             val tree = planner.plan(subscriberTarget, replicationTarget, GeneratedStream.flowOf(index))
-            GeneratedStream(index, bandwidth, tree, streamClass)
+            val viewers = tree.receivers.associateWith { sampleViewers(topology.interfaceAt(it).subscribers, appeal, random) }
+            GeneratedStream(index, bandwidth, tree, streamClass, viewers)
         }
     }
 
@@ -244,7 +248,7 @@ class NetworkStateGenerator(
                 this.peakRate = maxOf(stream.bandwidth, peakRate)
                 this.maxDelay = maxDelay
                 sourcePort = stream.tree.source
-                receivers(stream.tree.receivers)
+                stream.tree.receivers.forEach { receiver(it, stream.viewers.getValue(it)) }
                 rendezvousPoint = stream.tree.rendezvousPoint
                 forward(stream.tree.forwarding)
                 controlState(stream.tree.controlState)
@@ -309,6 +313,35 @@ class NetworkStateGenerator(
             maximum = 1.0,
             random = random,
         )
+
+    /**
+     * Viewers of a stream behind a receiver site of [subscribers]: Poisson with mean `subscribers x
+     * meanViewingShare x appeal`, at least 1 (the site joined because someone watches). 1 without a draw for a site
+     * of unknown size.
+     */
+    private fun sampleViewers(
+        subscribers: Int,
+        appeal: Double,
+        random: Random,
+    ): Int {
+        if (subscribers == 0) return 1
+        val mean = subscribers * settings.meanViewingShare * appeal
+        val count =
+            if (mean < POISSON_NORMAL_LIMIT) {
+                // Knuth: count uniform draws until their product falls below e^-mean.
+                val limit = exp(-mean)
+                var product = random.nextDouble()
+                var k = 0
+                while (product > limit) {
+                    product *= random.nextDouble()
+                    k++
+                }
+                k
+            } else {
+                (mean + sqrt(mean) * random.nextGaussian()).roundToInt()
+            }
+        return count.coerceAtLeast(1)
+    }
 
     private fun sampleCount(
         mean: Double,
@@ -450,6 +483,7 @@ class NetworkStateGenerator(
         val bandwidth: Bandwidth,
         val tree: MulticastTreePlan,
         val streamClass: StreamClass,
+        val viewers: Map<InterfaceRef, Int>,
     ) {
         private val streamNumber: Int get() = numberOf(index)
         val id: String
@@ -483,5 +517,8 @@ class NetworkStateGenerator(
 }
 
 private const val STREAM_ID_WIDTH = 5
+
+/** Mean above which viewer counts are drawn from the normal approximation of the Poisson distribution. */
+private const val POISSON_NORMAL_LIMIT = 30.0
 private const val HEX_RADIX = 16
 private const val BITS_PER_BYTE = 8.0

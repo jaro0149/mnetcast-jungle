@@ -19,6 +19,11 @@ import kotlin.math.ceil
  * replication; negative when overloaded.
  * @property stateTableHeadroom for every router with multicast state: `1 − max(route, outgoing-interface
  * utilization)` of its tables; negative when they overflow.
+ * @property viewers viewers of all streams: the sum of [StreamDelayReport.viewers].
+ * @property lostViewers viewers' worth of lost streams: the sum of [StreamDelayReport.lostViewers]. `lostViewers /
+ * viewers` is the viewer-weighted loss rate.
+ * @property viewersOverBudget viewers not getting their stream within its budget, unreached ones included: the sum
+ * of [StreamDelayReport.viewersOverBudget].
  */
 data class NetworkSummary(
     val maxLinkUtilization: Double,
@@ -27,7 +32,13 @@ data class NetworkSummary(
     val activeRendezvousPoints: Set<RouterId>,
     val replicationHeadroom: Map<RouterId, Double>,
     val stateTableHeadroom: Map<RouterId, Double>,
+    val viewers: Long = 0,
+    val lostViewers: Double = 0.0,
+    val viewersOverBudget: Long = 0,
 ) {
+    /** [lostViewers] / [viewers]; 0 without viewers. */
+    val viewerLossRate: Double get() = if (viewers == 0L) 0.0 else lostViewers / viewers
+
     /** Smallest [replicationHeadroom]; 1 if no router replicates. */
     val minReplicationHeadroom: Double get() = replicationHeadroom.values.minOrNull() ?: 1.0
 
@@ -52,6 +63,7 @@ fun NetworkState.networkSummary(topology: Topology): NetworkSummary {
     val p95 = if (utilizations.isEmpty()) 0.0 else utilizations[ceil(utilizations.size * PERCENTILE).toInt() - 1]
     val replicating = topology.routers.filter { r -> streams.any { it.fanOutAt(r.id) > 0 } }
     val holdingState = topology.routers.filter { multicastRoutes(it.id) > 0 }
+    val reports = endToEndDelays(topology)
     return NetworkSummary(
         maxLinkUtilization = utilizations.lastOrNull() ?: 0.0,
         p95LinkUtilization = p95,
@@ -77,6 +89,9 @@ fun NetworkState.networkSummary(topology: Topology): NetworkSummary {
                         outgoingInterfaceEntries(r.id).toDouble() / limits.maxOutgoingInterfaces,
                     )
             },
+        viewers = reports.sumOf { it.viewers.toLong() },
+        lostViewers = reports.sumOf { it.lostViewers },
+        viewersOverBudget = reports.sumOf { it.viewersOverBudget.toLong() },
     )
 }
 

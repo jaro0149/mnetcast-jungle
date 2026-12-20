@@ -78,6 +78,11 @@ class GalaxyTopologyGenerator(
         require(name.isNotBlank()) { "Topology name must not be blank" }
         val random = seed?.let { Random(it) } ?: Random()
         val plan = GalaxyPlanner(clusterCount, meanGalaxySize, meanClusterSize, random, settings.structure).create()
-        return TopologyEmitter(random, settings).emit(name, plan)
+        // Site sizes have their own sequence, so they do not shift the rest of the topology.
+        val siteRandom = seed?.let { Random(it xor SITE_SEED_SALT) } ?: Random()
+        return TopologyEmitter(random, settings, siteRandom).emit(name, plan)
     }
 }
+
+/** Mixed into the seed for the random sequence of site sizes. */
+private const val SITE_SEED_SALT = 0x5175_B5C1_BE55L

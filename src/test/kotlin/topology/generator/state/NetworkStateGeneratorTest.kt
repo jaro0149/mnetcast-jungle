@@ -797,6 +797,43 @@ class NetworkStateGeneratorTest {
         assertFailsWith<IllegalArgumentException> { StreamClass.HD.copy(audience = 0.0) }
     }
 
+    @Test
+    fun `viewers follow site sizes and stream appeal`() {
+        val topology = GalaxyTopologyGenerator(clusterCount = 2, meanGalaxySize = 10.0, meanClusterSize = 2.0, seed = 93L).generate()
+        val state = NetworkStateGenerator(topology, 0.3, 200, 20.mbps, 8.0, 1.0, seed = 94L).generate()
+        val viewers = state.streams.flatMap { s -> s.intent!!.receivers.map { it to s.intent.viewersAt(it) } }
+        assertTrue(viewers.all { it.second >= 1 })
+
+        // Viewers per site are subscribers x 1 % x appeal. Appeal averages 1 over streams, but popular streams also have
+        // more receivers, so per receiver it averages more: streams with many receivers have more viewers per subscriber.
+        fun viewersPerSubscriber(streams: List<MulticastStream>) =
+            streams.sumOf { it.intent!!.totalViewers }.toDouble() /
+                streams.sumOf { s -> s.intent!!.receivers.sumOf { topology.interfaceAt(it).subscribers } }
+        val byReach = state.streams.sortedBy { it.intent!!.receivers.size }
+        val niche = viewersPerSubscriber(byReach.take(byReach.size / 4))
+        val popular = viewersPerSubscriber(byReach.takeLast(byReach.size / 4))
+        assertTrue(popular > 2 * niche, "viewers per subscriber: popular streams $popular, niche $niche")
+        assertTrue(viewersPerSubscriber(state.streams) in 0.005..0.05, "${viewersPerSubscriber(state.streams)}")
+        // Large sites have more viewers per stream than small ones, and carry more streams.
+        val bySize = viewers.sortedBy { topology.interfaceAt(it.first).subscribers }
+        val small = bySize.take(bySize.size / 4).map { it.second }.average()
+        val large = bySize.takeLast(bySize.size / 4).map { it.second }.average()
+        assertTrue(large > 3 * small, "viewers per stream: large sites $large, small $small")
+        val busiest =
+            viewers
+                .groupingBy { it.first }
+                .eachCount()
+                .maxBy { it.value }
+                .key
+        val sizes =
+            topology.routers
+                .flatMap { r -> r.interfaces.filter { topology.linkAt(r.ref(it.name)) == null } }
+                .map { it.subscribers }
+                .sorted()
+        assertTrue(topology.interfaceAt(busiest).subscribers >= sizes[sizes.size * 3 / 4], "the busiest site is a large one")
+        assertFailsWith<IllegalArgumentException> { NetworkStateSettings(meanViewingShare = 1.5) }
+    }
+
     private fun oneRouterTopology(
         name: String,
         portCount: Int,

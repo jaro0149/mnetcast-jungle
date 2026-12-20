@@ -73,6 +73,11 @@ data class GaussianCount(
  * @property coreRouterProportion share of a galaxy's routers in the core tier (at least 2 from 4 routers).
  * @property transportRouterProportion share of a galaxy's routers in each transport tier.
  * @property edgePorts endpoint-facing ports of each access router (and of the core of a one-router galaxy).
+ * @property meanSiteSubscribers mean subscribers behind an edge port ([sk.open.topology.model.NetworkInterface.subscribers]);
+ * 0 = leave them unknown.
+ * @property siteSubscriberSpread spread of site sizes: the standard deviation of their logarithm (log-normal, so a
+ * few large sites and many small ones; 1.0 puts the middle 50 % within about half to twice the median). Not
+ * negative.
  * @property clusterClosingLinkProbability chance that the galaxy chain of a cluster (3+ galaxies) closes into a ring.
  * @property galaxyShortcutProbability chance, per galaxy of a cluster with 4+ galaxies, of a link to a random
  * non-neighbouring galaxy.
@@ -90,6 +95,8 @@ data class GalaxyStructureSettings(
     val coreRouterProportion: Double = 0.05,
     val transportRouterProportion: Double = 0.15,
     val edgePorts: GaussianCount = GaussianCount(mean = 2.0, standardDeviation = 0.8, minimum = 1, maximum = 4),
+    val meanSiteSubscribers: Int = 500,
+    val siteSubscriberSpread: Double = 1.0,
     val clusterClosingLinkProbability: Double = 0.35,
     val galaxyShortcutProbability: Double = 0.25,
     val lateralLinkProbability: Double = 0.12,
@@ -104,6 +111,8 @@ data class GalaxyStructureSettings(
         requireFraction(coreRouterProportion, "core router proportion")
         requireFraction(transportRouterProportion, "transport router proportion")
         require(edgePorts.minimum >= 0) { "Edge port count must not be negative" }
+        require(meanSiteSubscribers >= 0) { "Mean site subscribers must not be negative" }
+        require(siteSubscriberSpread.isFinite() && siteSubscriberSpread >= 0.0) { "Site subscriber spread must be >= 0" }
         requireFraction(clusterClosingLinkProbability, "cluster closing link probability")
         requireFraction(galaxyShortcutProbability, "galaxy shortcut probability")
         requireFraction(lateralLinkProbability, "lateral link probability")

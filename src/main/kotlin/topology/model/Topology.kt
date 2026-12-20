@@ -95,6 +95,9 @@ data class InterfaceRef(
  * @property shapingRate port shaper: the most the port sends in total, e.g. a 10G port sold as a
  * 2 Gbps service; `null` = the full [speed]. Positive and at most [speed]. Frames still leave at
  * [speed]; the shaper only spaces them out.
+ * @property subscribers subscribers (households, users) behind an edge port: the size of the site it serves. Weights
+ * the quality of its streams ([sk.open.topology.runtime.MulticastIntent.viewers]) and how likely a site is to join a
+ * channel. 0 = none or unknown (e.g. ports with a link, or a source). Not negative.
  */
 data class NetworkInterface(
     val name: String,
@@ -106,9 +109,11 @@ data class NetworkInterface(
     val description: String = "",
     val forwardingEngine: Int? = null,
     val shapingRate: Bandwidth? = null,
+    val subscribers: Int = 0,
 ) {
     init {
         require(name.isNotBlank()) { "Interface name must not be blank" }
+        require(subscribers >= 0) { "Interface $name: subscribers must not be negative" }
         require(port >= 0) { "Interface $name: port must be >= 0" }
         require(speed > Bandwidth.ZERO) { "Interface $name: speed must be positive" }
         require(mtu in 68..65535) { "Interface $name: MTU $mtu out of range" }

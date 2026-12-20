@@ -697,6 +697,7 @@ class SlotBuilder internal constructor(
                 description = ib.description,
                 forwardingEngine = ib.forwardingEngine,
                 shapingRate = ib.shapingRate,
+                subscribers = ib.subscribers,
             )
         interfaces += iface
         nextPort = maxOf(nextPort, number + 1)
@@ -737,6 +738,9 @@ class InterfaceBuilder internal constructor() {
 
     /** Port shaper ([NetworkInterface.shapingRate]); `null` = send at the full port speed. */
     var shapingRate: Bandwidth? = null
+
+    /** Subscribers behind an edge port ([NetworkInterface.subscribers]); 0 = none or unknown. */
+    var subscribers: Int = 0
 
     /**
      * Interface-specific QoS policy ([NetworkInterface.qos]); `null` = inherit the router policy.

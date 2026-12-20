@@ -379,10 +379,6 @@ class TopologyEmitterTest {
                 is RadioRelay, is FreeSpaceOptics -> {
                     assertEquals(WIRELESS_SPEED, firstSpeed, link.id)
                 }
-
-                else -> {
-                    error("Unexpected generated medium ${link.medium}")
-                }
             }
         }
     }

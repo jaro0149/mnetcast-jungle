@@ -29,23 +29,42 @@ import sk.open.topology.model.RouterId
  * @property rendezvousPoint router acting as rendezvous point: the stream is carried on the shared tree through
  * it (PIM-SM that never switches to the shortest-path tree). `null` = shortest-path tree from the source
  * (PIM-SSM, or PIM-SM after switching).
+ * @property viewers how many subscribers watch the stream behind each receiver port, for weighting its quality
+ * ([ReceiverQuality.viewers]); a receiver not listed has one (a site joins a channel when someone watches it). Keys
+ * must be [receivers], counts at least 1.
  */
 data class MulticastIntent(
     val sourcePort: InterfaceRef,
     val receivers: Set<InterfaceRef> = emptySet(),
     val rendezvousPoint: RouterId? = null,
+    val viewers: Map<InterfaceRef, Int> = emptyMap(),
 ) {
     init {
         require(sourcePort !in receivers) { "Source port $sourcePort is also a receiver" }
         require(rendezvousPoint == null || rendezvousPoint.isNotBlank()) { "Rendezvous point must not be blank" }
+        require(receivers.containsAll(viewers.keys)) { "Viewers given for ports that are not receivers: ${viewers.keys - receivers}" }
+        require(viewers.values.all { it >= 1 }) { "Every receiver has at least one viewer" }
     }
+
+    /** Viewers of the stream behind [receiver] ([viewers], else 1); 0 if it is not a receiver. */
+    fun viewersAt(receiver: InterfaceRef): Int = if (receiver in receivers) viewers[receiver] ?: 1 else 0
+
+    /** Viewers behind all [receivers]. */
+    val totalViewers: Int get() = receivers.sumOf { viewersAt(it) }
 
     /** `true` when the stream is carried on the shared tree through [rendezvousPoint]. */
     val usesSharedTree: Boolean get() = rendezvousPoint != null
 
-    /** This intent with [receiver] added (an IGMP/MLD join). */
-    fun join(receiver: InterfaceRef): MulticastIntent = copy(receivers = receivers + receiver)
+    /** This intent with [receiver] added (an IGMP/MLD join), watched by [viewers] there (at least 1). */
+    fun join(
+        receiver: InterfaceRef,
+        viewers: Int = 1,
+    ): MulticastIntent =
+        copy(
+            receivers = receivers + receiver,
+            viewers = if (viewers == 1) this.viewers - receiver else this.viewers + (receiver to viewers),
+        )
 
     /** This intent without [receiver] (an IGMP/MLD leave). */
-    fun leave(receiver: InterfaceRef): MulticastIntent = copy(receivers = receivers - receiver)
+    fun leave(receiver: InterfaceRef): MulticastIntent = copy(receivers = receivers - receiver, viewers = viewers - receiver)
 }

@@ -179,6 +179,20 @@ class StreamBuilder internal constructor(
         receiverPorts += ports
     }
 
+    private val viewerCounts = linkedMapOf<InterfaceRef, Int>()
+
+    /**
+     * Adds receiver [port] watched by [count] subscribers there ([MulticastIntent.viewers]); receivers added with
+     * [receivers] have one. Needs [sourcePort].
+     */
+    fun receiver(
+        port: InterfaceRef,
+        count: Int,
+    ) {
+        receiverPorts += port
+        viewerCounts[port] = count
+    }
+
     private val entries = mutableListOf<MulticastForwardingEntry>()
 
     /**
@@ -228,7 +242,7 @@ class StreamBuilder internal constructor(
             require(receiverPorts.isEmpty() && rendezvousPoint == null) { "Stream $id: receivers and rendezvous point need a source port" }
             return null
         }
-        return MulticastIntent(port, receiverPorts.toSet(), rendezvousPoint)
+        return MulticastIntent(port, receiverPorts.toSet(), rendezvousPoint, viewerCounts.filterValues { it != 1 })
     }
 
     internal fun build() =

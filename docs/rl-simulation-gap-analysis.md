@@ -20,7 +20,7 @@ What is missing is mostly **around** the simulation, not in it:
    cost); section 8 sketches the reward, but nothing implements it. This is the next step (roadmap 1).
 2. **Speed** is adequate for experiments, not for large-scale training: ~0.8 s per full evaluation and ~1.2 s
    per action at 500 streams (section 7; roadmap 2).
-3. **Realism** gaps remain in the generators, mainly subscriber counts per port (section 9; roadmap 3).
+3. **Realism** gaps that remain are details (section 10; roadmap 5).
 
 Deliberately out of scope (decision): a **time dimension** (churn, load variation over time, switchover
 transients). Every state is a steady state; failures and repairs are new states.
@@ -177,8 +177,14 @@ plus structured `QosFinding`s.
   sequential copies; ingress replication skews copies to other engines (`Router.replicationSkew`).
 - **Findings:** `QosFinding(code, severity, at, magnitude, affectedReceivers, message)`, one `FindingCode` per
   check, magnitude mostly a loss rate.
+- **Viewers (subscriber weights):** every receiver has viewers, the subscribers watching the stream behind it
+  (`MulticastIntent.viewers`, default 1 per receiver). They are carried into `ReceiverQuality.viewers`, which is
+  the receiver's weight in a reward. `StreamDelayReport` sums them: `viewers`, `lostViewers` (Σ viewers × loss
+  rate), and `viewersOverBudget` (unreached receivers included). `MulticastControlPlane.join` takes the viewers of
+  the new receiver.
 - **Network summary:** `NetworkState.networkSummary(topology)`: link utilization (max, p95), multicast link
-  bandwidth (tree cost), active RPs, replication and state-table headroom per router.
+  bandwidth (tree cost), active RPs, replication and state-table headroom per router, and viewer totals
+  (`viewers`, `lostViewers`, `viewerLossRate`, `viewersOverBudget`).
 - Results are cached with the state instance (per topology object), so reports, `delivery` and
   `networkSummary` of one state share one evaluation.
 
@@ -215,7 +221,7 @@ both on significant findings and loss rates (`IncrementalEvaluationTest`).
 
 ## 8. Suggested reward composition (starting point)
 
-Per step, over all streams `s` and receivers `r` weighted by subscribers `w_r`:
+Per step, over all streams `s` and receivers `r` weighted by their viewers `w_r` (`ReceiverQuality.viewers`):
 
 ```
 reward = − Σ w_r · [ α·lossRate(r) + β·max(0, expectedDelay(r) − budget_s)/budget_s + γ·jitter(r)/budget_s ]
@@ -243,6 +249,10 @@ and optional software replication. All distributions are public settings.
   routers scattered by `intraGalaxyLength`, bridges and islands next to their neighbours). A link's length is the
   distance × a route factor (1.2–1.5), so lengths are consistent with each other; a medium is used only where its
   reach covers the length (short in-site links may be multi-mode or twisted pair). Off: lengths drawn per link.
+- **Subscriber sites:** every edge port serves a site of `NetworkInterface.subscribers` households. Sizes are
+  log-normal (`meanSiteSubscribers` 500, `siteSubscriberSpread` 1.0: many small sites, a few large ones). They are
+  drawn after everything else, so the rest of a topology does not depend on them; `meanSiteSubscribers = 0` leaves
+  them unknown (0). Hand-built topologies set them with `port { subscribers = … }`.
 
 ### 9.2 Network state (`NetworkStateGenerator`, `NetworkStateSettings`)
 
@@ -253,7 +263,8 @@ and optional software replication. All distributions are public settings.
 | Delay budget | The class's budget ± `maxDelayDeviation` |
 | Burst | Video: one I-frame, `bandwidth / frameRate × iFrameFactor`, capped by `maximumStreamBurst` (256 kB); other classes a few packets |
 | Popularity | Zipf: random ranks, subscriber target ∝ `1 / rank^popularityExponent` (0.8), times the class's `StreamClass.audience` (SD/HD 1, UHD 0.4, market data 0.3, contribution 0.1), normalised so that targets average `meanSubscribersPerStream`. Niche classes stay at the planner's floor of 2 receivers and one more than the branch target |
-| Line-ups | `siteAffinity` (1.0): each component's edge ports are ranked at random once, and receivers are picked with weight `1 / rank^siteAffinity`, so receiver sets nest. Popular channels reach nearly every site, niche ones mostly the top-ranked sites, which carry most channels. On the benchmark topology the busiest site carries ~60 % of the streams (~9 % with 0 = independent uniform picks). The rank stands in for site size until sites have subscriber counts (G1) |
+| Line-ups | `siteAffinity` (1.0): each component's edge ports are ranked by subscribers (largest first, ties at random), and receivers are picked with weight `1 / rank^siteAffinity`, so receiver sets nest. Popular channels reach nearly every site, niche ones mostly the large sites, which carry most channels. With random ranks, the busiest site of the benchmark topology carried ~60 % of the streams (~9 % with 0 = independent uniform picks) |
+| Viewers | Per receiver, Poisson with mean `subscribers × meanViewingShare (1 %) × appeal`, at least 1 (the site joined because someone watches); appeal = Zipf popularity × class audience, averaging 1 over streams. Popular streams get both more sites and more viewers per site. Sites of unknown size get 1 viewer |
 | Sources | `sourceSites` (2) headends per component: the routers with edge ports closest to all others; 0 = any edge port |
 | Trees | Routed source trees, or with `sharedTreeProbability` (0.3) shared trees through a sampled RP candidate. The tree type is drawn first, and receivers are chosen to meet the replication-point target on that tree: for shared trees counted on the tree the builder makes, source branch included. On generated topologies this barely changes the counts (4.29 vs 4.28 branch points with all shared trees), because paths to the RP split about as often as paths to the source. It matters where they differ, e.g. an RP off the shortest paths next to the source. Exact counting makes generation with all shared trees ~2.5× slower (4.0 s vs 1.6 s for 300 streams on 117 routers). The choice is greedy, so a target can still be missed |
 | Background | Routed traffic matrix (section 5). Per port it is split into `BackgroundClass`es by real marking (`backgroundClasses`, default `BackgroundClass.DEFAULT_MIX`): best effort 72 %, business AF21 18 %, video AF41 6 %, voice EF 2.5 %, network control CS6 1.5 %. Each share varies per port (`backgroundClassDeviation`, 25 %). Each class lands in the queue its DSCP maps to on that port, the default queue if none. A shaped queue (e.g. network control, 5 % of the port) keeps at most `shapedQueueBackgroundShare` (half) of its shaped rate; the excess goes to the default queue, as a remarking policer would send it |
@@ -270,8 +281,6 @@ Everything known to be open, by area. IDs are referenced by the roadmap.
   observation and one action to the next state.
 - **E2 — Reconfiguration cost.** No helper that diffs two states' forwarding (routers / entries changed by an
   action) for the ζ term.
-- **E3 — Subscriber weights.** `ReceiverQuality` has no subscriber weight; the reward needs one per receiver port
-  (see G1).
 
 **Evaluation speed**
 
@@ -302,10 +311,6 @@ Everything known to be open, by area. IDs are referenced by the roadmap.
 
 **Generators**
 
-- **G1 — Subscriber abstraction.** One edge port = one receiver; receiver counts are capped by ports and there is
-  no notion of how many users sit behind a port. Proposed: edge port = subscriber site with a `subscriberCount`,
-  receivers weighted by site size, quality weighted by it (E3). The site ranks of the line-ups (`siteAffinity`)
-  should then follow site size.
 - **G4 — Geography.** A planar random walk: no real sites, terrain or rings; media choice depends on length only.
 
 **Evaluation**
@@ -318,12 +323,11 @@ Everything known to be open, by area. IDs are referenced by the roadmap.
 |---|---|---|---|---|
 | 1 | Environment layer: observations, actions and masks, reward (section 8), reconfiguration cost (no step / episode API) | E1, E2 | P0 | M |
 | 2 | Evaluation speed II: dirty tracking per round, parallel analyses, incremental background re-routing; exact mode for reproducible rewards | P1–P4 | P0 | M |
-| 3 | Subscriber sites: `subscriberCount` per edge port, receivers weighted by site size, weights in the result | G1, E3 | P1 | M |
-| 4 | More control levers: static RPF overrides, SPT switchover thresholds | C2, C3 | P2 | M |
-| 5 | Protection and bidirectional trees (MoFRR, Bidir-PIM) | C4 | P2 | L |
-| 6 | Realism details: transit providers, neighbor addresses, CPU-path jitter, site-based geography | B2, R1, V1, G4 | P2 | S each |
+| 3 | More control levers: static RPF overrides, SPT switchover thresholds | C2, C3 | P2 | M |
+| 4 | Protection and bidirectional trees (MoFRR, Bidir-PIM) | C4 | P2 | L |
+| 5 | Realism details: transit providers, neighbor addresses, CPU-path jitter, site-based geography | B2, R1, V1, G4 | P2 | S each |
 
-Items 1–2 are what training needs next; 3 makes rewards realistic; 4–6 widen the action space and details.
+Items 1–2 are what training needs next; 3–5 widen the action space and add details.
 
 ### 11.1 Completed (previous roadmap)
 
@@ -341,6 +345,7 @@ Items 1–2 are what training needs next; 3 makes rewards realistic; 4–6 widen
 | (S,G) / (*,G) state accounting, PIM-exact for shared trees (C1, C5) | 3.2 |
 | Background per queue by traffic class, within shapers (B1) | 9.2 |
 | Audience per class, channel line-ups, shared-tree-aware receiver choice (G2, G3) | 9.2 |
+| Subscriber sites and viewer weights in the results (G1, E3) | 6, 9 |
 | RPF validation, router failures with RP failover | 3.2, 4 |
 | Clean-ups (section 12) | 12 |
 

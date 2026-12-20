@@ -264,6 +264,8 @@ data class ReceiverPath(
  * @property lossRate [ReceiverPath.lossRate]; 1 if not [reached].
  * @property budgetMargin [MulticastStream.maxDelay] − [expectedDelay] (negative = over budget); `null` without a
  * budget or if not [reached].
+ * @property viewers subscribers watching the stream behind [receiver] ([MulticastIntent.viewersAt]; 1 for streams
+ * without an intent): the weight of this receiver in a reward.
  */
 data class ReceiverQuality(
     val receiver: InterfaceRef,
@@ -275,12 +277,17 @@ data class ReceiverQuality(
     val jitter: Duration,
     val lossRate: Double,
     val budgetMargin: Duration?,
+    val viewers: Int = 1,
 ) {
+    /** `true` if reached within the budget (or without one). */
+    val withinBudget: Boolean get() = reached && (budgetMargin == null || !budgetMargin.isNegative())
+
     companion object {
-        /** Quality of the receiver at the end of [path], against [maxDelay]. */
+        /** Quality of the receiver at the end of [path], against [maxDelay], watched by [viewers]. */
         fun of(
             path: ReceiverPath,
             maxDelay: Duration?,
+            viewers: Int = 1,
         ) = ReceiverQuality(
             receiver = path.receiver,
             reached = true,
@@ -291,21 +298,25 @@ data class ReceiverQuality(
             jitter = path.jitter,
             lossRate = path.lossRate,
             budgetMargin = maxDelay?.let { it - path.expectedDelay },
+            viewers = viewers,
         )
 
-        /** Quality of a [receiver] the tree does not reach. */
-        fun unreached(receiver: InterfaceRef) =
-            ReceiverQuality(
-                receiver = receiver,
-                reached = false,
-                fixedDelay = Duration.INFINITE,
-                expectedDelay = Duration.INFINITE,
-                delayBound = Duration.INFINITE,
-                guaranteedDelayBound = Duration.INFINITE,
-                jitter = Duration.ZERO,
-                lossRate = 1.0,
-                budgetMargin = null,
-            )
+        /** Quality of a [receiver] the tree does not reach, watched by [viewers]. */
+        fun unreached(
+            receiver: InterfaceRef,
+            viewers: Int = 1,
+        ) = ReceiverQuality(
+            receiver = receiver,
+            reached = false,
+            fixedDelay = Duration.INFINITE,
+            expectedDelay = Duration.INFINITE,
+            delayBound = Duration.INFINITE,
+            guaranteedDelayBound = Duration.INFINITE,
+            jitter = Duration.ZERO,
+            lossRate = 1.0,
+            budgetMargin = null,
+            viewers = viewers,
+        )
     }
 }
 
@@ -334,6 +345,15 @@ data class StreamDelayReport(
 
     /** Mean [ReceiverQuality.lossRate] over [quality]; zero without receivers. */
     val meanLossRate: Double get() = quality.map { it.lossRate }.average().takeIf { it.isFinite() } ?: 0.0
+
+    /** Viewers of the stream: the sum of [ReceiverQuality.viewers]. */
+    val viewers: Int get() = quality.sumOf { it.viewers }
+
+    /** Viewers' worth of lost stream: `sum of viewers x lossRate` over [quality]. */
+    val lostViewers: Double get() = quality.sumOf { it.viewers * it.lossRate }
+
+    /** Viewers not getting the stream within its budget ([ReceiverQuality.withinBudget]), unreached ones included. */
+    val viewersOverBudget: Int get() = quality.filter { !it.withinBudget }.sumOf { it.viewers }
 
     /** Findings of [Severity.ERROR]. */
     val errors: List<QosFinding> get() = findings.filter { it.severity == Severity.ERROR }
@@ -813,7 +833,11 @@ private class StreamDelayAnalysis(
                     )
                 }
         }
-        val quality = receivers.map { ReceiverQuality.of(it, stream.maxDelay) } + unreached.map { ReceiverQuality.unreached(it) }
+
+        fun viewersAt(port: InterfaceRef) = stream.intent?.viewersAt(port)?.takeIf { it > 0 } ?: 1
+        val quality =
+            receivers.map { ReceiverQuality.of(it, stream.maxDelay, viewersAt(it.receiver)) } +
+                unreached.map { ReceiverQuality.unreached(it, viewersAt(it)) }
         return StreamDelayReport(stream.id, stream.maxDelay, receivers.toList(), findings.map(::resolve), quality)
     }
 

@@ -26,6 +26,39 @@ import kotlin.time.Duration.Companion.microseconds
 /** Tests for the deterministic topology planning and model emission of [GalaxyTopologyGenerator]. */
 class GalaxyTopologyGeneratorTest {
     @Test
+    fun `edge ports serve log-normal subscriber sites drawn after everything else`() {
+        val topology = GalaxyTopologyGenerator(clusterCount = 3, meanGalaxySize = 10.0, meanClusterSize = 2.0, seed = 31L).generate()
+        val edges = topology.routers.flatMap { r -> r.interfaces.filter { topology.linkAt(r.ref(it.name)) == null } }
+        val linked = topology.routers.flatMap { r -> r.interfaces.filter { topology.linkAt(r.ref(it.name)) != null } }
+        assertTrue(edges.all { it.subscribers >= 1 } && linked.all { it.subscribers == 0 })
+        val mean = edges.map { it.subscribers }.average()
+        assertTrue(mean in 300.0..750.0, "mean site $mean")
+        assertTrue(edges.maxOf { it.subscribers } > 4 * edges.map { it.subscribers }.sorted()[edges.size / 2], "a few large sites")
+
+        // Without subscribers the rest of the topology is the same.
+        val unknown =
+            GalaxyTopologyGenerator(
+                clusterCount = 3,
+                meanGalaxySize = 10.0,
+                meanClusterSize = 2.0,
+                seed = 31L,
+                settings = GalaxySettings(structure = GalaxyStructureSettings(meanSiteSubscribers = 0)),
+            ).generate()
+        assertTrue(unknown.routers.flatMap { it.interfaces }.all { it.subscribers == 0 })
+        assertEquals(
+            unknown,
+            topology.copy(
+                routers =
+                    topology.routers.map { r ->
+                        r.copy(slots = r.slots.map { slot -> slot.copy(interfaces = slot.interfaces.map { it.copy(subscribers = 0) }) })
+                    },
+            ),
+        )
+        assertFailsWith<IllegalArgumentException> { GalaxyStructureSettings(meanSiteSubscribers = -1) }
+        assertFailsWith<IllegalArgumentException> { GalaxyStructureSettings(siteSubscriberSpread = -0.1) }
+    }
+
+    @Test
     fun `rejects invalid dimensions and topology names`() {
         assertFailsWith<IllegalArgumentException> { GalaxyTopologyGenerator(0, 5.0, 2.0) }
         assertFailsWith<IllegalArgumentException> { GalaxyTopologyGenerator(1, 0.0, 2.0) }
@@ -731,7 +764,7 @@ class GalaxyTopologyGeneratorTest {
                 }
             }
         assertTrue(coreLinks.isNotEmpty() && coreLinks.all { it.length.inKilometers < 0.5 }, "core routers of a galaxy share a site")
-        val regions = topology.links.groupBy { topology.interfaceAt(it.a).description!!.removeSuffix(" link") }
+        val regions = topology.links.groupBy { topology.interfaceAt(it.a).description.removeSuffix(" link") }
         val mean = { region: String -> regions.getValue(region).map { it.length.inKilometers }.average() }
         assertTrue(mean("inter-galaxy") > 2 * mean("intra-galaxy"), "galaxies are farther apart than their routers")
         topology.links.forEach { link ->
@@ -764,7 +797,7 @@ class GalaxyTopologyGeneratorTest {
             val groups = topology.links.filter { it.bundle == null }.map { listOf(it) } + topology.bundles.map { it.members }
             groups.forEach { members ->
                 val link = members.first()
-                val region = topology.interfaceAt(link.a).description!!.removeSuffix(" link")
+                val region = topology.interfaceAt(link.a).description.removeSuffix(" link")
                 val core = listOf(link.a, link.b).all { it.routerId.contains("-${RouterTierRole.CORE.label}-") }
                 val place = factors[region] ?: if (core) links.coreMetricFactor else 1.0
                 val wireless = link.medium is WirelessMedium

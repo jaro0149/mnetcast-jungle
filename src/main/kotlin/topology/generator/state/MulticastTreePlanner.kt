@@ -7,6 +7,7 @@ import sk.open.topology.routing.MulticastTreeBuilder
 import sk.open.topology.routing.NextHop
 import sk.open.topology.routing.Routing
 import java.util.Random
+import kotlin.math.pow
 
 /**
  * Plans multicast trees for generated streams: picks a source and receivers among the unconnected endpoint
@@ -20,9 +21,9 @@ import java.util.Random
  * edge port. The tree type (and the rendezvous point) is drawn first. Receivers are then chosen inside the source's
  * connected component, preferring receivers that add replication points to that very tree (routers where its paths
  * split; for a shared tree counted on the tree [MulticastTreeBuilder.sharedTree] builds, source branch included)
- * until the replication-point target is met. Among equally good receivers, and once the target is met, edge ports are picked by site weight: each
- * component's edge ports are ranked at random once, with weight `1 / rank^siteAffinity`, so streams share their
- * high-ranked sites like channel line-ups.
+ * until the replication-point target is met. Among equally good receivers, and once the target is met, edge ports
+ * are picked by site weight: each component's edge ports are ranked once by subscribers (largest first, ties at
+ * random), with weight `1 / rank^siteAffinity`, so streams share the large sites like channel line-ups.
  *
  * @param topology topology whose routers and physical links bound all generated paths.
  * @param random seeded random source shared with stream-profile sampling.
@@ -191,13 +192,19 @@ internal class MulticastTreePlanner(
         return indices.last()
     }
 
-    /** Weight `1 / rank^siteAffinity` of every edge port, ranked at random within its component. */
+    /**
+     * Weight `1 / rank^siteAffinity` of every edge port, ranked within its component by subscribers (largest first),
+     * ties at random.
+     */
     private val siteWeight: Map<InterfaceRef, Double> by lazy {
         endpointPorts
             .groupBy { componentByRouter.getValue(it.routerId) }
             .values
-            .flatMap { ports -> shuffled(ports).mapIndexed { rank, port -> port to 1.0 / Math.pow(rank + 1.0, siteAffinity) } }
-            .toMap()
+            .flatMap { ports ->
+                shuffled(ports)
+                    .sortedByDescending { topology.interfaceAt(it).subscribers }
+                    .mapIndexed { rank, port -> port to 1.0 / (rank + 1.0).pow(siteAffinity) }
+            }.toMap()
     }
 
     /** Routers where the source tree to [receivers] would branch: those with at least two outgoing interfaces. */
