@@ -44,7 +44,13 @@ import kotlin.time.Duration.Companion.milliseconds
  * @property interfaceLoadDeviation spread of a port's target utilization; clamped to 0..1.
  * @property backgroundPacketSize mean packet size of background traffic; clamped to 64 B..the port's MTU.
  * @property backgroundPacketSizeDeviation spread of the background packet size.
- * @property queueWeightDeviation spread of the weights (mean 1) that split a port's background over its queues.
+ * @property backgroundClasses classes the background of every port is made of, each landing in the queue its DSCP
+ * maps to on that port ([BackgroundClass]).
+ * @property backgroundClassDeviation spread of each class's share per port (a factor with mean 1 on
+ * [BackgroundClass.share]).
+ * @property shapedQueueBackgroundShare the most of a shaped queue's rate (e.g. the network-control queue's 5 % of the
+ * port) its background classes may take, in 0..1; the excess goes to the default queue, as a policer remarking
+ * out-of-contract traffic would send it.
  * @property backgroundBurstTime mean burst of a queue's background as time at its rate (1 ms of 1 Gbps = 125 kB),
  * at least one packet.
  * @property backgroundBurstDeviation spread of that burst.
@@ -80,7 +86,9 @@ data class NetworkStateSettings(
     val interfaceLoadDeviation: Double = 0.15,
     val backgroundPacketSize: DataSize = 500.bytes,
     val backgroundPacketSizeDeviation: Double = 0.20,
-    val queueWeightDeviation: Double = 0.35,
+    val backgroundClasses: List<BackgroundClass> = BackgroundClass.DEFAULT_MIX,
+    val backgroundClassDeviation: Double = 0.25,
+    val shapedQueueBackgroundShare: Double = 0.5,
     val backgroundBurstTime: Duration = 1.milliseconds,
     val backgroundBurstDeviation: Double = 0.25,
     val sharedTreeProbability: Double = 0.3,
@@ -101,11 +109,13 @@ data class NetworkStateSettings(
             "max delay" to maxDelayDeviation,
             "interface load" to interfaceLoadDeviation,
             "background packet size" to backgroundPacketSizeDeviation,
-            "queue weight" to queueWeightDeviation,
+            "background class" to backgroundClassDeviation,
             "background burst" to backgroundBurstDeviation,
         ).forEach { (name, value) -> require(value.isFinite() && value >= 0.0) { "The $name deviation must be finite and >= 0" } }
         require(packetSize >= MINIMUM_PACKET_SIZE) { "Stream packet size must be at least $MINIMUM_PACKET_SIZE" }
         require(streamClasses.isNotEmpty()) { "At least one stream class is needed" }
+        require(backgroundClasses.isNotEmpty()) { "At least one background class is needed" }
+        require(shapedQueueBackgroundShare in 0.0..1.0) { "Shaped queue background share must be in 0..1" }
         require(popularityExponent.isFinite() && popularityExponent >= 0.0) { "Popularity exponent must be >= 0" }
         require(sourceSites >= 0) { "Source site count must not be negative" }
         require(maximumStreamBurst >= packetSize) { "Maximum stream burst must hold at least one packet" }

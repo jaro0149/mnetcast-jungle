@@ -462,54 +462,54 @@ class NetworkStateGeneratorTest {
                     4185664450L,
                     448L,
                     mapOf(
-                        0 to QueueTrafficSnapshot(1422149977L, 198472L),
-                        1 to QueueTrafficSnapshot(953885942L, 133934L),
-                        2 to QueueTrafficSnapshot(1033798464L, 118959L),
-                        3 to QueueTrafficSnapshot(775830067L, 92104L),
+                        0 to QueueTrafficSnapshot(3241935605L, 455199L),
+                        1 to QueueTrafficSnapshot(601538148L, 69219L),
+                        2 to QueueTrafficSnapshot(212398732L, 25215L),
+                        3 to QueueTrafficSnapshot(129791965L, 16946L),
                     ),
                 ),
                 InterfaceLoadSnapshot(
                     InterfaceRef("r1", "eth0/1"),
                     3475474119L,
-                    518L,
+                    486L,
                     mapOf(
-                        0 to QueueTrafficSnapshot(713365139L, 76139L),
-                        1 to QueueTrafficSnapshot(809636266L, 117587L),
-                        2 to QueueTrafficSnapshot(876865294L, 179837L),
-                        3 to QueueTrafficSnapshot(1075607420L, 139253L),
+                        0 to QueueTrafficSnapshot(2448574283L, 502180L),
+                        1 to QueueTrafficSnapshot(649241015L, 84054L),
+                        2 to QueueTrafficSnapshot(252969433L, 37506L),
+                        3 to QueueTrafficSnapshot(124689388L, 18137L),
                     ),
                 ),
                 InterfaceLoadSnapshot(
                     InterfaceRef("r1", "eth0/2"),
                     3101347347L,
-                    574L,
+                    459L,
                     mapOf(
-                        0 to QueueTrafficSnapshot(1059130742L, 123929L),
-                        1 to QueueTrafficSnapshot(739130005L, 84780L),
-                        2 to QueueTrafficSnapshot(710339812L, 67556L),
-                        3 to QueueTrafficSnapshot(592746788L, 58606L),
+                        0 to QueueTrafficSnapshot(2270576450L, 224497L),
+                        1 to QueueTrafficSnapshot(504373174L, 47920L),
+                        2 to QueueTrafficSnapshot(202524430L, 34586L),
+                        3 to QueueTrafficSnapshot(123873293L, 21478L),
                     ),
                 ),
                 InterfaceLoadSnapshot(
                     InterfaceRef("r1", "eth0/3"),
                     3590645329L,
-                    404L,
+                    522L,
                     mapOf(
-                        0 to QueueTrafficSnapshot(1177244851L, 89472L),
-                        1 to QueueTrafficSnapshot(1200009465L, 132077L),
-                        2 to QueueTrafficSnapshot(839057662L, 99835L),
-                        3 to QueueTrafficSnapshot(374333351L, 29306L),
+                        0 to QueueTrafficSnapshot(2508471975L, 303772L),
+                        1 to QueueTrafficSnapshot(605917100L, 84754L),
+                        2 to QueueTrafficSnapshot(292491587L, 38475L),
+                        3 to QueueTrafficSnapshot(183764667L, 16254L),
                     ),
                 ),
                 InterfaceLoadSnapshot(
                     InterfaceRef("r1", "eth0/4"),
                     4657825465L,
-                    488L,
+                    684L,
                     mapOf(
-                        0 to QueueTrafficSnapshot(1214240523L, 125406L),
-                        1 to QueueTrafficSnapshot(1117090629L, 178128L),
-                        2 to QueueTrafficSnapshot(614742243L, 110868L),
-                        3 to QueueTrafficSnapshot(1711752070L, 187729L),
+                        0 to QueueTrafficSnapshot(2925853608L, 334869L),
+                        1 to QueueTrafficSnapshot(1129338541L, 109864L),
+                        2 to QueueTrafficSnapshot(425770444L, 65135L),
+                        3 to QueueTrafficSnapshot(176862872L, 17038L),
                     ),
                 ),
             ),
@@ -657,6 +657,71 @@ class NetworkStateGeneratorTest {
         seed,
         settings = UNIFORM,
     )
+
+    @Test
+    fun `background follows its class mix and stays within shaped queues`() {
+        val topology = GalaxyTopologyGenerator(clusterCount = 2, meanGalaxySize = 8.0, meanClusterSize = 2.0, seed = 81L).generate()
+        val state = NetworkStateGenerator(topology, 0.5, 10, 20.mbps, 4.0, 2.0, seed = 82L).generate()
+        val byClass = HashMap<String, Long>()
+        var total = 0L
+        state.interfaceLoads.forEach { (ref, load) ->
+            val router = topology.router(ref.routerId)
+            val iface = topology.interfaceAt(ref)
+            val qos = router.qosOf(iface)
+            total += load.backgroundTraffic.bitsPerSecond
+            load.backgroundByQueue.forEach { (queueId, traffic) ->
+                byClass.merge(qos.queue(queueId).name, traffic.rate.bitsPerSecond, Long::plus)
+                val queue = qos.queue(queueId)
+                if (queue.isShaped && queueId != qos.defaultQueueId) {
+                    assertTrue(traffic.rate <= queue.shapedRate(iface.egressRate) * 0.5, "$ref queue $queueId: ${traffic.rate}")
+                }
+            }
+        }
+        val share = byClass.mapValues { it.value.toDouble() / total }
+        // Access routers map more markings to the business and video queues; the mix stays close to the profile.
+        assertTrue(share.getValue("best-effort") in 0.68..0.76, "$share")
+        assertTrue(share.getValue("business") in 0.15..0.22, "$share")
+        assertTrue(share.getValue("multicast-video") in 0.04..0.09, "$share")
+        assertTrue(share.getValue("network-control") in 0.02..0.05, "$share")
+
+        // Classes whose marking no queue takes are best effort; a class too big for its shaped queue spills there too.
+        val custom =
+            NetworkStateGenerator(
+                topology,
+                0.5,
+                10,
+                20.mbps,
+                4.0,
+                2.0,
+                seed = 82L,
+                settings =
+                    NetworkStateSettings(
+                        backgroundClasses = listOf(BackgroundClass("scavenger", dscp = 8, share = 0.5), BackgroundClass("voice", 46, 0.5)),
+                    ),
+            ).generate()
+        custom.interfaceLoads
+            .filter { (ref, load) ->
+                load.backgroundTraffic > Bandwidth.ZERO &&
+                    topology.router(ref.routerId).qosOf(topology.interfaceAt(ref)).name == "default-4q"
+            }.forEach { (ref, load) ->
+                val iface = topology.interfaceAt(ref)
+                val control = topology.router(ref.routerId).qosOf(iface).queue(3)
+                val limit = control.shapedRate(iface.egressRate) * 0.5
+                assertEquals(minOf(limit, load.backgroundByQueue.getValue(3).rate), load.backgroundByQueue.getValue(3).rate)
+                assertTrue(load.backgroundByQueue.keys.all { it == 0 || it == 3 }, "$ref: ${load.backgroundByQueue.keys}")
+                assertEquals(
+                    load.backgroundTraffic,
+                    load.backgroundByQueue.values
+                        .map { it.rate }
+                        .reduce(Bandwidth::plus),
+                )
+            }
+        assertFailsWith<IllegalArgumentException> { NetworkStateSettings(backgroundClasses = emptyList()) }
+        assertFailsWith<IllegalArgumentException> { NetworkStateSettings(shapedQueueBackgroundShare = 1.5) }
+        assertFailsWith<IllegalArgumentException> { BackgroundClass("x", 64, 1.0) }
+        assertFailsWith<IllegalArgumentException> { BackgroundClass("x", 0, 0.0) }
+        assertFailsWith<IllegalArgumentException> { BackgroundClass(" ", 0, 1.0) }
+    }
 
     private fun oneRouterTopology(
         name: String,

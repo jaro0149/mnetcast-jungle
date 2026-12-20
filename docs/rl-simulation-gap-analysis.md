@@ -20,8 +20,8 @@ What is missing is mostly **around** the simulation, not in it:
    cost); section 8 sketches the reward, but nothing implements it. This is the next step (roadmap 1).
 2. **Speed** is adequate for experiments, not for large-scale training: ~0.8 s per full evaluation and ~1.2 s
    per action at 500 streams (section 7; roadmap 2).
-3. **Realism** gaps remain in the generators: subscriber counts per port, background per traffic class,
-   popularity per class (section 9; roadmaps 3–5).
+3. **Realism** gaps remain in the generators: subscriber counts per port and popularity per class (section 9;
+   roadmaps 3–4).
 
 Deliberately out of scope (decision): a **time dimension** (churn, load variation over time, switchover
 transients). Every state is a steady state; failures and repairs are new states.
@@ -256,7 +256,7 @@ and optional software replication. All distributions are public settings.
 | Popularity | Zipf: random ranks, subscriber target ∝ `1 / rank^popularityExponent` (0.8), averaging `meanSubscribersPerStream` |
 | Sources | `sourceSites` (2) headends per component: the routers with edge ports closest to all others; 0 = any edge port |
 | Trees | Routed source trees, or with `sharedTreeProbability` (0.3) shared trees through a sampled RP candidate |
-| Background | Routed traffic matrix (section 5) |
+| Background | Routed traffic matrix (section 5). Per port it is split into `BackgroundClass`es by real marking (`backgroundClasses`, default `BackgroundClass.DEFAULT_MIX`): best effort 72 %, business AF21 18 %, video AF41 6 %, voice EF 2.5 %, network control CS6 1.5 %. Each share varies per port (`backgroundClassDeviation`, 25 %). Each class lands in the queue its DSCP maps to on that port, the default queue if none. A shaped queue (e.g. network control, 5 % of the port) keeps at most `shapedQueueBackgroundShare` (half) of its shaped rate; the excess goes to the default queue, as a remarking policer would send it |
 
 ## 10. Leftovers
 
@@ -297,9 +297,6 @@ Everything known to be open, by area. IDs are referenced by the roadmap.
 
 **Background**
 
-- **B1 — Background per queue by class.** A port's background is split over **all** its queues by random weights,
-  including the strict-priority network-control queue (~25 % of background as control traffic, far above its 5 %
-  shaper). Should follow a class profile: mostly best effort, a small control share within its shaper.
 - **B2 — Transit providers.** Gateways are chosen by structure and transit volume is a share of the edge offers;
   no modelled providers or per-gateway volumes.
 
@@ -325,13 +322,12 @@ Everything known to be open, by area. IDs are referenced by the roadmap.
 | 1 | Environment layer: observations, actions and masks, reward (section 8), reconfiguration cost (no step / episode API) | E1, E2 | P0 | M |
 | 2 | Evaluation speed II: dirty tracking per round, parallel analyses, incremental background re-routing; exact mode for reproducible rewards | P1–P4 | P0 | M |
 | 3 | Subscriber sites: `subscriberCount` per edge port, receivers weighted by site size, weights in the result | G1, E3 | P1 | M |
-| 4 | Background per queue by class profile | B1 | P1 | S |
-| 5 | Popularity per class and channel line-ups; shared-tree-aware receiver choice | G2, G3 | P1 | S |
-| 6 | More control levers: static RPF overrides, SPT switchover thresholds | C2, C3 | P2 | M |
-| 7 | Protection and bidirectional trees (MoFRR, Bidir-PIM) | C4 | P2 | L |
-| 8 | Realism details: transit providers, neighbor addresses, CPU-path jitter, site-based geography | B2, R1, V1, G4 | P2 | S each |
+| 4 | Popularity per class and channel line-ups; shared-tree-aware receiver choice | G2, G3 | P1 | S |
+| 5 | More control levers: static RPF overrides, SPT switchover thresholds | C2, C3 | P2 | M |
+| 6 | Protection and bidirectional trees (MoFRR, Bidir-PIM) | C4 | P2 | L |
+| 7 | Realism details: transit providers, neighbor addresses, CPU-path jitter, site-based geography | B2, R1, V1, G4 | P2 | S each |
 
-Items 1–2 are what training needs next; 3–5 make rewards realistic; 6–8 widen the action space and details.
+Items 1–2 are what training needs next; 3–4 make rewards realistic; 5–7 widen the action space and details.
 
 ### 11.1 Completed (previous roadmap)
 
@@ -347,6 +343,7 @@ Items 1–2 are what training needs next; 3–5 make rewards realistic; 6–8 wi
 | Generator realism: bitrate tiers, DSCP, budgets, frame bursts, Zipf popularity, source sites, geography | 9 |
 | Multicast state limits and RP eligibility | 3.2 |
 | (S,G) / (*,G) state accounting, PIM-exact for shared trees (C1, C5) | 3.2 |
+| Background per queue by traffic class, within shapers (B1) | 9.2 |
 | RPF validation, router failures with RP failover | 3.2, 4 |
 | Clean-ups (section 12) | 12 |
 

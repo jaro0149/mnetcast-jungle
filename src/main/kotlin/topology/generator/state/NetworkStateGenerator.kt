@@ -3,6 +3,7 @@ package sk.open.topology.generator.state
 import sk.open.topology.builder.NetworkStateBuilder
 import sk.open.topology.model.Defaults
 import sk.open.topology.model.InterfaceRef
+import sk.open.topology.model.QosPolicy
 import sk.open.topology.model.Topology
 import sk.open.topology.routing.EcmpTieBreak
 import sk.open.topology.routing.FlowKey
@@ -271,7 +272,7 @@ class NetworkStateGenerator(
                 val ref = InterfaceRef(router.id, iface.name)
                 val rate = background.getValue(ref)
                 val packetSize = sampleBackgroundPacketSize(iface.mtu, random)
-                val queueTraffic = allocateBackground(rate, router.qosOf(iface).queues.map { it.id }, packetSize, random)
+                val queueTraffic = allocateBackground(rate, router.qosOf(iface), iface.egressRate, packetSize, random)
                 egressLoads[ref] = GeneratedInterfaceLoad(rate, packetSize, queueTraffic)
             }
         }
@@ -379,36 +380,41 @@ class NetworkStateGenerator(
             ).roundToLong(),
         )
 
+    /**
+     * Splits [total] over the queues of [qos]: each [NetworkStateSettings.backgroundClasses] class gets its share
+     * (varied per port) and lands in the queue its DSCP maps to. A shaped queue keeps at most
+     * [NetworkStateSettings.shapedQueueBackgroundShare] of its shaped rate on a port of [portRate]; the excess and
+     * the rounding remainder go to the default queue. In the order of the policy's queues.
+     */
     private fun allocateBackground(
         total: Bandwidth,
-        queueIds: List<Int>,
+        qos: QosPolicy,
+        portRate: Bandwidth,
         packetSize: DataSize,
         random: Random,
     ): List<QueueTraffic> {
-        if (total == Bandwidth.ZERO || queueIds.isEmpty()) return emptyList()
+        if (total == Bandwidth.ZERO) return emptyList()
         val weights =
-            queueIds.map {
-                sampleGaussian(
-                    1.0,
-                    settings.queueWeightDeviation,
-                    0.0,
-                    Double.MAX_VALUE,
-                    random,
-                )
+            settings.backgroundClasses.map {
+                it.share * sampleGaussian(1.0, settings.backgroundClassDeviation, 0.0, Double.MAX_VALUE, random)
             }
-        val weightTotal =
-            weights.sum().takeIf { it > 0.0 } ?: queueIds.size.toDouble()
-        var remaining = total.bitsPerSecond
-        return queueIds.mapIndexedNotNull { index, queueId ->
-            val rateBits =
-                if (index == queueIds.lastIndex) {
-                    remaining
-                } else {
-                    (total.bitsPerSecond * (weights[index] / weightTotal))
-                        .roundToLong()
-                        .coerceIn(0L, remaining)
-                }
-            remaining -= rateBits
+        val weightTotal = weights.sum().takeIf { it > 0.0 }
+        val byQueue = LinkedHashMap<Int, Long>()
+        qos.queues.forEach { byQueue[it.id] = 0L }
+        settings.backgroundClasses.forEachIndexed { index, backgroundClass ->
+            val share = weightTotal?.let { weights[index] / it } ?: (1.0 / weights.size)
+            byQueue.merge(qos.queueFor(backgroundClass.dscp).id, (total.bitsPerSecond * share).toLong(), Long::plus)
+        }
+        qos.queues.filter { it.isShaped && it.id != qos.defaultQueueId }.forEach { queue ->
+            val limit = (queue.shapedRate(portRate).bitsPerSecond * settings.shapedQueueBackgroundShare).toLong()
+            val excess = byQueue.getValue(queue.id) - limit
+            if (excess > 0) {
+                byQueue[queue.id] = limit
+                byQueue.merge(qos.defaultQueueId, excess, Long::plus)
+            }
+        }
+        byQueue.merge(qos.defaultQueueId, total.bitsPerSecond - byQueue.values.sum(), Long::plus)
+        return byQueue.mapNotNull { (queueId, rateBits) ->
             if (rateBits == 0L) {
                 null
             } else {
