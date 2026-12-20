@@ -93,6 +93,7 @@ class NetworkStateBuilder internal constructor(
      *     sourcePort = InterfaceRef("headend", "eth0/0")
      *     receivers(InterfaceRef("edge1", "eth0/1"), InterfaceRef("edge2", "eth0/1"))
      *     rendezvousPoint = "core2"                       // optional: shared tree through core2
+     *     bidirectional = true                            // optional: Bidir-PIM through it
      * }
      * ```
      *
@@ -174,6 +175,9 @@ class StreamBuilder internal constructor(
     /** Rendezvous point of a shared tree ([MulticastIntent.rendezvousPoint]); `null` = shortest-path tree. Needs [sourcePort]. */
     var rendezvousPoint: RouterId? = null
 
+    /** `true` for a bidirectional tree through [rendezvousPoint] ([MulticastIntent.bidirectional]). */
+    var bidirectional: Boolean = false
+
     private val receiverPorts = linkedSetOf<InterfaceRef>()
 
     /** Adds receiver ports to the intent ([MulticastIntent.receivers]). Needs [sourcePort]. */
@@ -212,14 +216,16 @@ class StreamBuilder internal constructor(
      *
      * @param routerId router holding the state.
      * @param from incoming interface name.
-     * @param to outgoing interface names (at least one, not including [from]).
+     * @param to outgoing interface names (not including [from]).
+     * @param standby MoFRR standby interface ([MulticastForwardingEntry.standby]), by name; `null` = none.
      */
     fun forward(
         routerId: RouterId,
         from: String,
         vararg to: String,
+        standby: String? = null,
     ) {
-        entries += MulticastForwardingEntry(routerId, from, to.toSet())
+        entries += MulticastForwardingEntry(routerId, from, to.toSet(), standby = standby)
     }
 
     /**
@@ -249,7 +255,7 @@ class StreamBuilder internal constructor(
             require(receiverPorts.isEmpty() && rendezvousPoint == null) { "Stream $id: receivers and rendezvous point need a source port" }
             return null
         }
-        return MulticastIntent(port, receiverPorts.toSet(), rendezvousPoint, viewerCounts.filterValues { it != 1 })
+        return MulticastIntent(port, receiverPorts.toSet(), rendezvousPoint, viewerCounts.filterValues { it != 1 }, bidirectional)
     }
 
     internal fun build() =

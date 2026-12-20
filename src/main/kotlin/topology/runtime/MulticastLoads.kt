@@ -39,6 +39,8 @@ internal class MulticastLoads(
                 }
                 val incoming = ports.ingress[entry]
                 if (incoming >= 0) ingress[incoming] += (s.bandwidth * arriving).bitsPerSecond
+                val standby = ports.standby[entry]
+                if (standby >= 0) ingress[standby] += (s.bandwidth * delivery.standbyAtEntry(s, entry)).bitsPerSecond
             }
             for (slot in 0 until layout.slots) {
                 val port = ports.egress[slot]

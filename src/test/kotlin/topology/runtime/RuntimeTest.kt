@@ -238,8 +238,14 @@ class RuntimeTest {
         assertFailsWith<IllegalArgumentException> {
             InterfaceLoad(ingressBackgroundTraffic = Bandwidth(-1))
         }
+        // An entry may end the stream (the rendezvous point of a bidirectional tree), but not take a standby copy
+        // on its incoming or outgoing interfaces.
+        assertEquals(0, MulticastForwardingEntry("r1", "in", emptySet()).fanOut)
         assertFailsWith<IllegalArgumentException> {
-            MulticastForwardingEntry("r1", "in", emptySet())
+            MulticastForwardingEntry("r1", "in", setOf("out"), standby = "in")
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MulticastForwardingEntry("r1", "in", setOf("out"), standby = "out")
         }
         assertFailsWith<IllegalArgumentException> {
             MulticastForwardingEntry("r1", "in", setOf("in"))

@@ -34,22 +34,34 @@ import kotlin.time.Duration
  * @property routerId router holding this state.
  * @property incoming name of the interface the stream arrives on (the RPF interface for the
  * source or rendezvous point, or the edge port of a directly connected source).
- * @property outgoing names of the interfaces the stream is replicated to. Must not be empty and
- * must not contain [incoming].
+ * @property outgoing names of the interfaces the stream is replicated to; must not contain [incoming]. Empty only
+ * where the stream ends without being sent on: the rendezvous point of a bidirectional tree that no receiver
+ * joined through (traffic always flows up to it).
  * @property kind the routing entry this state belongs to: (S,G) by default; (*,G) on the routers of a shared tree
- * between the rendezvous point and the receivers. Streams of one group share a (*,G) entry on a router (see
+ * between the rendezvous point and the receivers; [MulticastRouteKind.GROUP_RANGE] where a bidirectional tree only
+ * sends the stream up to the rendezvous point. Streams of one group share a (*,G) entry on a router (see
  * [NetworkState.multicastRouteTable]).
+ * @property standby MoFRR's second incoming interface: the router also joins the stream from another upstream
+ * neighbor and receives a second copy there, which it drops while the copy on [incoming] arrives (it switches to it
+ * when [incoming]'s upstream fails, without waiting for PIM to re-converge). The standby copy loads the links and
+ * the receive port it crosses. `null` = none. Not [incoming] and not in [outgoing].
  */
 data class MulticastForwardingEntry(
     val routerId: RouterId,
     val incoming: String,
     val outgoing: Set<String>,
     val kind: MulticastRouteKind = MulticastRouteKind.SOURCE_SPECIFIC,
+    val standby: String? = null,
 ) {
     init {
-        require(outgoing.isNotEmpty()) { "$routerId: outgoing interface list must not be empty" }
         require(incoming !in outgoing) { "$routerId: incoming interface $incoming is also in outgoing list" }
+        require(standby == null || (standby != incoming && standby !in outgoing)) {
+            "$routerId: standby interface $standby must be neither the incoming interface nor an outgoing one"
+        }
     }
+
+    /** [standby] as a globally unique reference; `null` without one. */
+    val standbyRef: InterfaceRef? = standby?.let { InterfaceRef(routerId, it) }
 
     /** Number of outgoing copies made on this router (`F_s` for this router in the replication demand formula). */
     val fanOut: Int get() = outgoing.size
@@ -189,6 +201,16 @@ data class MulticastStream(
     /** [ports] for the last topology asked about. Not part of equality or `copy`. */
     @Volatile
     private var portCache: Pair<Topology, StreamPorts>? = null
+
+    /** This stream's [StreamProtection] in [topology] ([protection]); it depends on the forwarding alone. */
+    internal fun protection(topology: Topology): StreamProtection {
+        protectionCache?.let { (cachedFor, protection) -> if (cachedFor === topology) return protection }
+        return protectionOf(this, topology).also { protectionCache = topology to it }
+    }
+
+    /** [protection] for the last topology asked about. Not part of equality or `copy`. */
+    @Volatile
+    private var protectionCache: Pair<Topology, StreamProtection>? = null
 }
 
 /**
@@ -539,7 +561,7 @@ data class NetworkState(
     /** Streams replicated out of interface [ref] (`S_j` in the per-link bandwidth formula), in [streams] order. */
     fun streamsOut(ref: InterfaceRef): List<MulticastStream> = index.out[ref].orEmpty().map(streams::get)
 
-    /** Streams arriving on interface [ref] at their forwarding router, in [streams] order. */
+    /** Streams arriving on interface [ref] at their forwarding router, or as a MoFRR standby copy, in [streams] order. */
     fun streamsIn(ref: InterfaceRef): List<MulticastStream> = index.into[ref].orEmpty().map(streams::get)
 
     /** Streams with a forwarding entry on [routerId], in [streams] order. */
@@ -563,12 +585,23 @@ data class NetworkState(
 
     /**
      * Multicast receive load of interface [ref]: the sum of streams whose forwarding entry arrives there, each
-     * with the share [StreamDelivery.arrivingAt] the router.
+     * with the share [StreamDelivery.arrivingAt] the router, and of the MoFRR standby copies received there
+     * ([MulticastForwardingEntry.standby]), each with the share [StreamDelivery.standbyAt] the router.
      */
     fun multicastIngress(
         ref: InterfaceRef,
         delivery: StreamDelivery = StreamDelivery.OFFERED,
-    ): Bandwidth = streamsIn(ref).map { it.bandwidth * delivery.arrivingAt(it, ref.routerId) }.sum()
+    ): Bandwidth =
+        streamsIn(ref)
+            .map {
+                val share =
+                    if (it.entryAt(ref.routerId)?.incoming == ref.interfaceName) {
+                        delivery.arrivingAt(it, ref.routerId)
+                    } else {
+                        delivery.standbyAt(it, ref.routerId)
+                    }
+                it.bandwidth * share
+            }.sum()
 
     /** Total egress demand of [ref]: [multicastEgress] + [InterfaceLoad.backgroundTraffic]. */
     fun egressDemand(
@@ -860,6 +893,7 @@ data class NetworkState(
                     val before = size
                     for (e in s.forwarding) {
                         check(e.incomingRef, "stream ${s.id}")
+                        e.standbyRef?.let { check(it, "stream ${s.id} standby") }
                         e.outgoingRefs.forEach { check(it, "stream ${s.id}") }
                     }
                     for (c in s.controlState) {
@@ -993,7 +1027,7 @@ private class StateIndex(
         private fun keys(stream: MulticastStream): Keys =
             Keys(
                 stream.forwarding.flatMap { it.outgoingRefs }.distinct(),
-                stream.forwarding.map { it.incomingRef },
+                stream.forwarding.flatMap { listOfNotNull(it.incomingRef, it.standbyRef) }.distinct(),
                 stream.forwarding.map { it.routerId },
                 (listOfNotNull(stream.intent?.rendezvousPoint) + stream.controlState.map { it.routerId }).distinct(),
             )

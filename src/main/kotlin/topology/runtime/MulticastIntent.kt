@@ -29,6 +29,10 @@ import sk.open.topology.model.RouterId
  * @property rendezvousPoint router acting as rendezvous point: the stream is carried on the shared tree through
  * it (PIM-SM that never switches to the shortest-path tree). `null` = shortest-path tree from the source
  * (PIM-SSM, or PIM-SM after switching).
+ * @property bidirectional `true` to carry the stream on a bidirectional shared tree (Bidir-PIM) through
+ * [rendezvousPoint]: the receivers' (*,G) tree plus the source's path up to the rendezvous point, along which the
+ * stream flows in both directions from the source. No registers, no (S,G) state, no SPT switchover; routers that
+ * only send it up hold no per-group state ([MulticastRouteKind.GROUP_RANGE]). Needs a [rendezvousPoint].
  * @property viewers how many subscribers watch the stream behind each receiver port, for weighting its quality
  * ([ReceiverQuality.viewers]); a receiver not listed has one (a site joins a channel when someone watches it). Keys
  * must be [receivers], counts at least 1.
@@ -38,8 +42,10 @@ data class MulticastIntent(
     val receivers: Set<InterfaceRef> = emptySet(),
     val rendezvousPoint: RouterId? = null,
     val viewers: Map<InterfaceRef, Int> = emptyMap(),
+    val bidirectional: Boolean = false,
 ) {
     init {
+        require(!bidirectional || rendezvousPoint != null) { "A bidirectional tree needs a rendezvous point" }
         require(sourcePort !in receivers) { "Source port $sourcePort is also a receiver" }
         require(rendezvousPoint == null || rendezvousPoint.isNotBlank()) { "Rendezvous point must not be blank" }
         require(receivers.containsAll(viewers.keys)) { "Viewers given for ports that are not receivers: ${viewers.keys - receivers}" }

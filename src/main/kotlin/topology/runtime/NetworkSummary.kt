@@ -24,6 +24,9 @@ import kotlin.math.ceil
  * viewers` is the viewer-weighted loss rate.
  * @property viewersOverBudget viewers not getting their stream within its budget, unreached ones included: the sum
  * of [StreamDelayReport.viewersOverBudget].
+ * @property unprotectedViewers viewers behind receiver ports that a single link or transit-router failure would cut
+ * off until the network re-converges: the sum of [StreamProtection.unprotectedViewers] ([protection]). MoFRR
+ * lowers it.
  */
 data class NetworkSummary(
     val maxLinkUtilization: Double,
@@ -35,6 +38,7 @@ data class NetworkSummary(
     val viewers: Long = 0,
     val lostViewers: Double = 0.0,
     val viewersOverBudget: Long = 0,
+    val unprotectedViewers: Long = 0,
 ) {
     /** [lostViewers] / [viewers]; 0 without viewers. */
     val viewerLossRate: Double get() = if (viewers == 0L) 0.0 else lostViewers / viewers
@@ -69,8 +73,7 @@ fun NetworkState.networkSummary(topology: Topology): NetworkSummary {
                     topology.interfaceAt(linked[it]).egressRate
             }.sorted()
     val p95 = if (utilizations.isEmpty()) 0.0 else utilizations[ceil(utilizations.size * PERCENTILE).toInt() - 1]
-    // Every forwarding entry has at least one outgoing interface: a router with an entry replicates.
-    val replicating = topology.routers.filter { streamsAt(it.id).isNotEmpty() }
+    val replicating = topology.routers.filter { r -> streamsAt(r.id).any { it.fanOutAt(r.id) > 0 } }
     val routeTables = topology.routers.map { it.id }.let { ids -> ids.zip(ids.parallelMap(::multicastRouteTable)).toMap() }
     val holdingState = topology.routers.filter { routeTables.getValue(it.id).isNotEmpty() }
     val reports = endToEndDelays(topology)
@@ -102,6 +105,7 @@ fun NetworkState.networkSummary(topology: Topology): NetworkSummary {
         viewers = reports.sumOf { it.viewers.toLong() },
         lostViewers = reports.sumOf { it.lostViewers },
         viewersOverBudget = reports.sumOf { it.viewersOverBudget.toLong() },
+        unprotectedViewers = protection(topology).sumOf { it.unprotectedViewers.toLong() },
     )
 }
 

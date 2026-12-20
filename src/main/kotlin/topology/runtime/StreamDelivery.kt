@@ -58,6 +58,29 @@ class StreamDelivery internal constructor(
         return known.layout.slotOf[egress]?.let { known.burstAt(it) } ?: stream.burst
     }
 
+    /**
+     * Share of [stream] that arrives at router [routerId] as its MoFRR standby copy
+     * ([MulticastForwardingEntry.standby]), in `0..1`. 1 for a stream this delivery does not know; 0 where the router
+     * has no standby or the standby copy does not reach it.
+     */
+    fun standbyAt(
+        stream: MulticastStream,
+        routerId: RouterId,
+    ): Double {
+        val known = shares[stream.id] ?: return if (stream.entryAt(routerId)?.standby != null) 1.0 else 0.0
+        return known.layout.entryIndex[routerId]?.let { known.standby[it] } ?: 0.0
+    }
+
+    /** [standbyAt] the router of [stream]'s entry at position [entry] of its [StreamLayout]. */
+    internal fun standbyAtEntry(
+        stream: MulticastStream,
+        entry: Int,
+    ): Double {
+        val known = shares[stream.id] ?: return if (stream.forwarding[entry].standby != null) 1.0 else 0.0
+        val layout = stream.layout
+        return if (known.layout === layout) known.standby[entry] else standbyAt(stream, layout.routerIds[entry])
+    }
+
     /** [arrivingAt] the router of [stream]'s entry at position [entry] of its [StreamLayout]. */
     internal fun arrivingAtEntry(
         stream: MulticastStream,
@@ -99,7 +122,10 @@ class StreamDelivery internal constructor(
         var distance = 0.0
         for (s in streams) {
             val layout = s.layout
-            for (i in 0 until layout.entries) distance = maxOf(distance, abs(arrivingAtEntry(s, i) - other.arrivingAtEntry(s, i)))
+            for (i in 0 until layout.entries) {
+                distance = maxOf(distance, abs(arrivingAtEntry(s, i) - other.arrivingAtEntry(s, i)))
+                if (s.forwarding[i].standby != null) distance = maxOf(distance, abs(standbyAtEntry(s, i) - other.standbyAtEntry(s, i)))
+            }
             for (slot in 0 until layout.slots) {
                 distance = maxOf(distance, abs(offeredAtSlot(s, slot) - other.offeredAtSlot(s, slot)))
                 val a = burstAtSlot(s, slot).bytes
@@ -127,6 +153,7 @@ class StreamDelivery internal constructor(
                         DoubleArray(layout.entries) { (arrivingAtEntry(s, it) + other.arrivingAtEntry(s, it)) / 2 },
                         DoubleArray(layout.slots) { (offeredAtSlot(s, it) + other.offeredAtSlot(s, it)) / 2 },
                         LongArray(layout.slots) { ((burstAtSlot(s, it) + other.burstAtSlot(s, it)) * 0.5).bytes },
+                        DoubleArray(layout.entries) { (standbyAtEntry(s, it) + other.standbyAtEntry(s, it)) / 2 },
                     )
             },
         )
@@ -193,20 +220,21 @@ internal class StreamLayout(
 /**
  * What a [StreamDelivery] knows of one stream, by the positions of [layout]: the share [arriving] at each entry's
  * router, the share [offered] to each slot's queue and the burst there in bytes ([bursts]; negative where the walk
- * did not reach it).
+ * did not reach it), and the share of each entry's MoFRR standby copy that arrives ([standby]; 0 without one).
  */
 internal class StreamShares(
     val layout: StreamLayout,
     val arriving: DoubleArray,
     val offered: DoubleArray,
     val bursts: LongArray,
+    val standby: DoubleArray,
 ) {
     fun burstAt(slot: Int): DataSize? = bursts[slot].takeIf { it >= 0 }?.let(::DataSize)
 }
 
 /**
  * The numbers in [topology] ([Topology.routerNumber], [Topology.interfaceNumber]) of what [stream]'s layout
- * positions refer to: each entry's router and incoming interface and each slot's interface (-1 if not in
+ * positions refer to: each entry's router, incoming and standby interface and each slot's interface (-1 if not in
  * [topology]).
  */
 internal class StreamPorts(
@@ -217,4 +245,7 @@ internal class StreamPorts(
     val routers = IntArray(layout.entries) { topology.routerNumber(layout.routerIds[it]) }
     val ingress = IntArray(layout.entries) { topology.interfaceNumber(stream.forwarding[it].incomingRef) }
     val egress = IntArray(layout.slots) { topology.interfaceNumber(layout.slotRefs[it]) }
+
+    /** Number of each entry's standby interface ([MulticastForwardingEntry.standby]); -1 without one. */
+    val standby = IntArray(layout.entries) { stream.forwarding[it].standbyRef?.let(topology::interfaceNumber) ?: -1 }
 }

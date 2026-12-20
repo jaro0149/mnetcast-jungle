@@ -40,6 +40,7 @@ data class RpfOverride(
  * MulticastPolicy(
  *     rpfOverrides = listOf(RpfOverride(router = "edge3", upstream = "headend", neighbor = "agg2")),
  *     sptThresholds = mapOf("edge1" to Bandwidth.ZERO, "edge2" to 20.mbps),
+ *     mofrr = setOf("edge1"),
  * )
  * ```
  *
@@ -48,10 +49,15 @@ data class RpfOverride(
  * receivers of a stream on a shared tree joins the shortest-path tree towards the source, and prunes the source
  * from the shared tree, when the stream's bandwidth exceeds its threshold ([Bandwidth.ZERO]: every stream, as
  * PIM's default). Routers not listed never switch (`infinity`). Not negative.
+ * @property mofrr routers with multicast-only fast reroute (MoFRR): on every unidirectional tree they are on, they
+ * also join the stream from a second upstream neighbor and keep that copy as standby
+ * ([MulticastForwardingEntry.standby]), so that a failure upstream does not cut them off until PIM re-converges.
+ * Bidirectional trees are not protected.
  */
 data class MulticastPolicy(
     val rpfOverrides: List<RpfOverride> = emptyList(),
     val sptThresholds: Map<RouterId, Bandwidth> = emptyMap(),
+    val mofrr: Set<RouterId> = emptySet(),
 ) {
     init {
         val duplicates = rpfOverrides.groupBy { it.router to it.upstream }.filterValues { it.size > 1 }.keys
@@ -83,6 +89,12 @@ data class MulticastPolicy(
         upstream: RouterId,
     ): MulticastPolicy = copy(rpfOverrides = rpfOverrides.filterNot { it.router == router && it.upstream == upstream })
 
+    /** This policy with MoFRR on [router] turned on or off ([enabled]). */
+    fun withMofrr(
+        router: RouterId,
+        enabled: Boolean,
+    ): MulticastPolicy = copy(mofrr = if (enabled) mofrr + router else mofrr - router)
+
     /** This policy with [router]'s SPT threshold set to [threshold]; `null` = never switch. */
     fun withSptThreshold(
         router: RouterId,
@@ -100,10 +112,11 @@ data class MulticastPolicy(
                 if (!adjacent) add("RPF override $o: ${o.router} has no link to ${o.neighbor}")
             }
             sptThresholds.keys.filter { topology.routerOrNull(it) == null }.forEach { add("SPT threshold: unknown router '$it'") }
+            mofrr.filter { topology.routerOrNull(it) == null }.forEach { add("MoFRR: unknown router '$it'") }
         }
 
     /** `true` if nothing is configured. */
-    val isEmpty: Boolean get() = rpfOverrides.isEmpty() && sptThresholds.isEmpty()
+    val isEmpty: Boolean get() = rpfOverrides.isEmpty() && sptThresholds.isEmpty() && mofrr.isEmpty()
 
     companion object {
         /** No overrides; shared trees never switch. */

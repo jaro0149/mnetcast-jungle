@@ -17,6 +17,14 @@ enum class MulticastRouteKind {
      * and the receivers hold it; one entry serves every source of the group sent down that tree.
      */
     SHARED,
+
+    /**
+     * (*,G/M): Bidir-PIM's state for a range of groups towards their rendezvous point. Routers on a bidirectional
+     * tree that only send a stream up to the rendezvous point (no receiver joined through them) forward it by this
+     * per-range entry, without per-group state: it is not a [MulticastRoute] and counts against no limit. Only
+     * forwarding entries have this kind.
+     */
+    GROUP_RANGE,
 }
 
 /**
@@ -46,6 +54,7 @@ data class MulticastRoute(
     val streams: List<String>,
 ) {
     init {
+        require(kind != MulticastRouteKind.GROUP_RANGE) { "(*,G/M) range state is not a per-group route" }
         require((kind == MulticastRouteKind.SHARED) == (source == null)) { "(*,G) has no source and (S,G) needs one" }
     }
 
@@ -83,6 +92,7 @@ data class MulticastControlState(
     val outgoing: Set<String> = emptySet(),
 ) {
     init {
+        require(kind != MulticastRouteKind.GROUP_RANGE) { "$routerId: (*,G/M) range state is not control state" }
         require(kind == MulticastRouteKind.SHARED || outgoing.isEmpty()) {
             "$routerId: (S,G,rpt) prune state has no outgoing interfaces"
         }
@@ -108,14 +118,15 @@ internal val MulticastStream.sourceKey: String
 
 /**
  * The routing entries this stream needs on [routerId], each with the outgoing interfaces it adds there:
- * - its forwarding entry, as (S,G) or (*,G) by [MulticastForwardingEntry.kind],
+ * - its forwarding entry, as (S,G) or (*,G) by [MulticastForwardingEntry.kind] (none for
+ *   [MulticastRouteKind.GROUP_RANGE]),
  * - its [MulticastStream.controlState] there,
- * - if [routerId] is its rendezvous point, the group's (*,G) and the source's (S,G) (the RP learns every source
- *   by its registers), even when no copy passes through it.
+ * - if [routerId] is its rendezvous point of a unidirectional shared tree, the group's (*,G) and the source's (S,G)
+ *   (the RP learns every source by its registers), even when no copy passes through it. Bidir-PIM has no registers.
  */
 internal fun MulticastStream.routesAt(routerId: RouterId): List<Pair<MulticastRouteKey, Set<String>>> {
     val routes = LinkedHashMap<MulticastRouteKey, Set<String>>()
-    if (intent?.rendezvousPoint == routerId) {
+    if (intent?.rendezvousPoint == routerId && intent.bidirectional == false) {
         routes[MulticastRouteKey(MulticastRouteKind.SHARED, group, null)] = emptySet()
         routes[MulticastRouteKey(MulticastRouteKind.SOURCE_SPECIFIC, group, sourceKey)] = emptySet()
     }
@@ -127,7 +138,7 @@ internal fun MulticastStream.routesAt(routerId: RouterId): List<Pair<MulticastRo
         val key = MulticastRouteKey(kind, group, if (kind == MulticastRouteKind.SHARED) null else sourceKey)
         routes[key] = routes[key].orEmpty() + outgoing
     }
-    entryAt(routerId)?.let { add(it.kind, it.outgoing) }
+    entryAt(routerId)?.takeIf { it.kind != MulticastRouteKind.GROUP_RANGE }?.let { add(it.kind, it.outgoing) }
     controlState.forEach { if (it.routerId == routerId) add(it.kind, it.outgoing) }
     return routes.toList()
 }

@@ -931,6 +931,9 @@ private class StreamDelayAnalysis(
     /** Share of the stream that arrives at each entry's router the walk reached; see [StreamDelivery.arrivingAt]. */
     private val arriving = DoubleArray(layout.entries)
 
+    /** Share of the stream that arrives at each entry's router as its MoFRR standby copy. */
+    private val standby = DoubleArray(layout.entries)
+
     /** Share of the stream that reaches each egress slot's queue the walk reached; see [StreamDelivery.offeredAt]. */
     private val offered = DoubleArray(layout.slots)
 
@@ -938,7 +941,7 @@ private class StreamDelayAnalysis(
     private val bursts = LongArray(layout.slots) { -1 }
 
     /** What the [walk] found, as this stream's part of the next round's delivery. */
-    val shares: StreamShares get() = StreamShares(layout, arriving, offered, bursts)
+    val shares: StreamShares get() = StreamShares(layout, arriving, offered, bursts, standby)
 
     /** [StreamDelivery.distanceTo] [previous] of what the [walk] found, over this stream's tree. */
     fun changeFrom(previous: StreamDelivery): Double = StreamDelivery(mapOf(streamId to shares)).distanceTo(previous, listOf(stream))
@@ -1052,6 +1055,11 @@ private class StreamDelayAnalysis(
             val nextEntry = if (nextIndex < 0) null else stream.forwarding[nextIndex]
             val branch = Scope.AtEgress(hop.egressRef)
             when {
+                // MoFRR: the standby copy is received and dropped there; it is not forwarded, so it cannot loop.
+                nextEntry != null && nextEntry.standby == next.interfaceName -> {
+                    standby[nextIndex] = share * (1 - hop.lossRate)
+                }
+
                 nextIndex >= 0 && onPath[nextIndex] -> {
                     error(FindingCode.FORWARDING_LOOP, hop.egressRef, 1.0, branch, "forwarding loop: copies return to ${next.routerId}")
                 }

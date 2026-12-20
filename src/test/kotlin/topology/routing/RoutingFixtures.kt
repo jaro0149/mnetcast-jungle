@@ -3,18 +3,21 @@ package sk.open.topology.routing
 import sk.open.topology.builder.topology
 import sk.open.topology.model.InterfaceRef
 import sk.open.topology.model.Topology
+import sk.open.topology.units.Bandwidth
 
 /**
  * One link of a test network: `from:to-<to>` <-> `to:to-<from>`, with id `from-to`.
  *
  * @property metric cost from [from] to [to]; `null` = automatic.
  * @property reverseMetric cost from [to] to [from]; `null` = [metric].
+ * @property speed speed of both ports; `null` = the default 10G.
  */
 internal data class TestLink(
     val from: String,
     val to: String,
     val metric: Int? = null,
     val reverseMetric: Int? = null,
+    val speed: Bandwidth? = null,
 )
 
 /**
@@ -34,8 +37,12 @@ internal fun network(
                 rendezvousPointCandidate = id in rendezvousPoints
                 slot(0) {
                     repeat(edgePorts) { port(name = "edge$it") }
-                    links.filter { it.from == id }.forEach { port(name = "to-${it.to}") }
-                    links.filter { it.to == id }.forEach { port(name = "to-${it.from}") }
+                    links.filter { it.from == id }.forEach { l ->
+                        l.speed?.let { port(name = "to-${l.to}", speed = it) } ?: port(name = "to-${l.to}")
+                    }
+                    links.filter { it.to == id }.forEach { l ->
+                        l.speed?.let { port(name = "to-${l.from}", speed = it) } ?: port(name = "to-${l.from}")
+                    }
                 }
             }
         }

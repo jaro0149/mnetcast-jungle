@@ -25,11 +25,14 @@ import kotlin.math.abs
  * |----------------------------|----------------------------------------------------------|
  * | [moveRendezvousPoint]      | new RP for the group; receivers re-join through it      |
  * | [useSourceTree]            | switch to the shortest-path tree (or SSM)                |
+ * | [setBidirectional]         | map the group to Bidir-PIM (or back to PIM-SM) at its RP |
  * | [join] / [leave]           | IGMP/MLD join or leave on a receiver port                |
  * | [setRpfOverride] / [removeRpfOverride] | static RPF route (`ip mroute`) on a router   |
  * | [setSptThreshold]          | SPT switchover threshold of a last-hop router (`ip pim spt-threshold`) |
+ * | [setMofrr]                 | multicast-only fast reroute on a router                  |
  * | [applyPolicy]              | a whole new multicast configuration ([MulticastPolicy])  |
  * | [rebuild] / [rebuildAll]   | re-convergence, e.g. with a [Routing] that has failed links |
+ * | [switchoverWindow]         | the moments after a failure, before PIM re-converges     |
  * | [rerouteBackground]        | unicast background follows the routes and the multicast  |
  *
  * States are immutable: each action returns a new [NetworkState] in which only the affected stream changed,
@@ -47,8 +50,10 @@ import kotlin.math.abs
  * here: an action may overfill a router's tables, which [NetworkState.multicastStateOverflows] and
  * [sk.open.topology.runtime.endToEndDelay] then report, so that an agent sees the cost of its choice.
  *
- * Trees are built with the state's [NetworkState.multicastPolicy]: its static RPF routes and SPT thresholds apply
- * to every action, and the policy actions rebuild the streams whose trees they can change.
+ * Trees are built with the state's [NetworkState.multicastPolicy]: its static RPF routes, SPT thresholds and MoFRR
+ * routers apply to every action, and the policy actions rebuild the streams whose trees they can change. What MoFRR
+ * buys is not visible in a converged state; [sk.open.topology.runtime.protection] tells which receivers a single
+ * failure would cut off before re-convergence.
  *
  * Example: move the RP of "tv-1" and evaluate.
  * ```
@@ -121,7 +126,8 @@ class MulticastControlPlane(
         val intent = stream.intent
         val live =
             if (intent?.rendezvousPoint?.let(routing::isFailed) == true) {
-                stream.copy(intent = intent.copy(rendezvousPoint = fallbackRendezvousPoint(stream)))
+                val fallback = fallbackRendezvousPoint(stream)
+                stream.copy(intent = intent.copy(rendezvousPoint = fallback, bidirectional = intent.bidirectional && fallback != null))
             } else {
                 stream
             }
@@ -150,6 +156,79 @@ class MulticastControlPlane(
         return rerouteBackground(
             state.copy(streams = state.streams.map { if (it.intent == null) it else rebuild(it, state.multicastPolicy) }),
         )
+    }
+
+    /**
+     * [state] as the data plane carries it right after the failures of [routing] ([Routing.failedLinks],
+     * [Routing.failedRouters]), before PIM re-converges ([rebuildAll]): what an RL reward can weigh for the switchover
+     * window, next to the converged state. Per stream:
+     * - a router keeps its entry while a copy still reaches it: on its incoming interface, or, with MoFRR, on its
+     *   standby interface ([sk.open.topology.runtime.MulticastForwardingEntry.standby]), which it then takes as its
+     *   incoming one (the standby is used up); the routers where the stream enters keep theirs unless they failed;
+     * - a router no copy reaches loses its entry: its receivers are reported as not reached;
+     * - copies are no longer sent onto links that are down; a router may be left forwarding to nobody.
+     *
+     * Control state, intents and the policy stay as they are, and the background is re-routed around the failures
+     * ([rerouteBackground]): unicast routing converges, or is protected, well before multicast is rebuilt. Streams the
+     * failures do not touch are kept as they are. Evaluating the result checks what the protection analysis
+     * ([sk.open.topology.runtime.protection]) does not: whether the standby paths carry the stream in good shape.
+     *
+     * Example:
+     * ```
+     * val failed = MulticastControlPlane(Routing(topology, failedLinks = setOf("core1-core2")))
+     * failed.switchoverWindow(state).networkSummary(topology).lostViewers   // during the switchover
+     * failed.rebuildAll(state).networkSummary(topology).lostViewers         // once PIM re-converged
+     * ```
+     */
+    fun switchoverWindow(state: NetworkState): NetworkState {
+        checkTopology(state)
+        var next = state
+        state.streams.forEach { stream ->
+            val switched = switchedOver(stream)
+            if (switched != stream) next = next.withStream(switched)
+        }
+        return rerouteBackground(next)
+    }
+
+    /** [stream] as the data plane carries it right after [routing]'s failures; see [switchoverWindow]. */
+    private fun switchedOver(stream: MulticastStream): MulticastStream {
+        val topology = routing.topology
+        val byRouter = stream.forwarding.associateBy { it.routerId }
+        val roots = stream.entryPoints(topology).mapTo(HashSet()) { it.routerId }
+
+        fun linkDown(ref: InterfaceRef) = topology.linkAt(ref)?.let(routing::isDown) == true
+
+        // The router that feeds [ref] over a working link, if it sends the stream there.
+        fun feeder(ref: InterfaceRef?): RouterId? {
+            val link = ref?.let(topology::linkAt) ?: return null
+            if (routing.isDown(link)) return null
+            val far = link.otherEnd(ref)
+            return far.routerId.takeIf { byRouter[it]?.outgoing?.contains(far.interfaceName) == true }
+        }
+        val reached = HashMap<RouterId, Boolean>()
+
+        fun fed(router: RouterId): Boolean {
+            reached[router]?.let { return it }
+            reached[router] = false // a cycle feeds nothing
+            val entry = byRouter.getValue(router)
+            val result =
+                !routing.isFailed(router) &&
+                    (router in roots || listOfNotNull(feeder(entry.incomingRef), feeder(entry.standbyRef)).any(::fed))
+            reached[router] = result
+            return result
+        }
+
+        fun feeds(ref: InterfaceRef?) = feeder(ref)?.let(::fed) == true
+        val forwarding =
+            stream.forwarding.filter { fed(it.routerId) }.map { entry ->
+                val primary = entry.routerId in roots || feeds(entry.incomingRef)
+                entry.copy(
+                    incoming = if (primary) entry.incoming else entry.standby!!,
+                    outgoing = entry.outgoingRefs.filterNot(::linkDown).mapTo(LinkedHashSet()) { it.interfaceName },
+                    standby = entry.standby.takeIf { primary && feeds(entry.standbyRef) },
+                )
+            }
+        return if (forwarding == stream.forwarding) stream else stream.copy(forwarding = forwarding)
     }
 
     /**
@@ -272,11 +351,27 @@ class MulticastControlPlane(
         return change(state, streamId) { it.copy(rendezvousPoint = rendezvousPoint) }
     }
 
-    /** [state] with stream [streamId] on its shortest-path tree from the source (no rendezvous point). */
+    /** [state] with stream [streamId] on its shortest-path tree from the source (no rendezvous point, not bidirectional). */
     fun useSourceTree(
         state: NetworkState,
         streamId: String,
-    ): NetworkState = change(state, streamId) { it.copy(rendezvousPoint = null) }
+    ): NetworkState = change(state, streamId) { it.copy(rendezvousPoint = null, bidirectional = false) }
+
+    /**
+     * [state] with stream [streamId] on a bidirectional tree through its rendezvous point ([enabled]), or back on the
+     * unidirectional shared tree. The rendezvous point stays; [moveRendezvousPoint] keeps the choice.
+     *
+     * @throws IllegalArgumentException if [enabled] and the stream has no rendezvous point.
+     */
+    fun setBidirectional(
+        state: NetworkState,
+        streamId: String,
+        enabled: Boolean,
+    ): NetworkState =
+        change(state, streamId) {
+            require(!enabled || it.rendezvousPoint != null) { "Stream $streamId has no rendezvous point; a bidirectional tree needs one" }
+            it.copy(bidirectional = enabled)
+        }
 
     /** [state] with [receiver] joined to stream [streamId], watched by [viewers] there ([MulticastIntent.viewers]). */
     fun join(
@@ -339,6 +434,13 @@ class MulticastControlPlane(
         router: RouterId,
         upstream: RouterId,
     ): NetworkState = applyPolicy(state, state.multicastPolicy.withoutRpfOverride(router, upstream))
+
+    /** [state] with MoFRR on [router] turned on or off ([enabled]), the streams it affects rebuilt. */
+    fun setMofrr(
+        state: NetworkState,
+        router: RouterId,
+        enabled: Boolean,
+    ): NetworkState = applyPolicy(state, state.multicastPolicy.withMofrr(router, enabled))
 
     /**
      * [state] with [router]'s SPT switchover threshold set to [threshold] (`null` = never switch,

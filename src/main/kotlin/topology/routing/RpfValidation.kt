@@ -15,6 +15,12 @@ enum class RpfMismatchKind {
     /** The link the entry expects the stream on is down (failed, or its far router failed): nothing arrives. */
     UPSTREAM_DOWN,
 
+    /**
+     * The link the entry expects the stream on is down, but its MoFRR standby link works: the router has switched to
+     * the standby copy and the stream still flows if that copy's path does.
+     */
+    SWITCHED_TO_STANDBY,
+
     /** The router accepts the stream on another interface than its RPF lookup gives (a stale route). */
     WRONG_INTERFACE,
 
@@ -26,6 +32,9 @@ enum class RpfMismatchKind {
 
     /** Same incoming interface, but the router sends the stream out of other interfaces than the converged tree. */
     OUTGOING_DIFFERS,
+
+    /** Same incoming and outgoing interfaces, but another MoFRR standby interface (or none) than the converged tree. */
+    STANDBY_DIFFERS,
 }
 
 /**
@@ -34,7 +43,7 @@ enum class RpfMismatchKind {
  *
  * [RpfMismatchKind.ROUTER_FAILED] and [RpfMismatchKind.UPSTREAM_DOWN] lose traffic now; the other kinds mean
  * the state is stale: the stream may still flow, but not as the network would route it, and PIM would rebuild
- * it ([MulticastControlPlane.rebuild]).
+ * it ([MulticastControlPlane.rebuild]). [RpfMismatchKind.SWITCHED_TO_STANDBY] is a router MoFRR kept fed.
  *
  * @property streamId [MulticastStream.id].
  * @property routerId router of the entry.
@@ -62,8 +71,9 @@ data class RpfMismatch(
  * entry point's edge port to the receiver ports it reaches now. Streams without an intent whose source cannot be
  * told (no or several entry points, or entering on a linked port) are skipped.
  *
- * Per router, the first matching kind is reported: [RpfMismatchKind.ROUTER_FAILED], [RpfMismatchKind.UPSTREAM_DOWN],
- * [RpfMismatchKind.NOT_ON_TREE], [RpfMismatchKind.WRONG_INTERFACE], [RpfMismatchKind.OUTGOING_DIFFERS]; and
+ * Per router, the first matching kind is reported: [RpfMismatchKind.ROUTER_FAILED], [RpfMismatchKind.UPSTREAM_DOWN]
+ * (or [RpfMismatchKind.SWITCHED_TO_STANDBY] if the entry's standby link works), [RpfMismatchKind.NOT_ON_TREE],
+ * [RpfMismatchKind.WRONG_INTERFACE], [RpfMismatchKind.OUTGOING_DIFFERS], [RpfMismatchKind.STANDBY_DIFFERS]; and
  * [RpfMismatchKind.MISSING_STATE] for routers of the converged tree without an entry. Results are in the order of
  * [NetworkState.streams], then [sk.open.topology.model.Topology.routers].
  *
@@ -90,14 +100,42 @@ private fun MulticastControlPlane.validateRpf(
         val wanted = expectedByRouter[router.id]
         val kind =
             when {
-                actual == null && wanted == null -> return@mapNotNull null
-                actual == null -> RpfMismatchKind.MISSING_STATE
-                routing.isFailed(router.id) -> RpfMismatchKind.ROUTER_FAILED
-                topology.linkAt(actual.incomingRef)?.let(routing::isDown) == true -> RpfMismatchKind.UPSTREAM_DOWN
-                wanted == null -> RpfMismatchKind.NOT_ON_TREE
-                wanted.incoming != actual.incoming -> RpfMismatchKind.WRONG_INTERFACE
-                wanted.outgoing != actual.outgoing -> RpfMismatchKind.OUTGOING_DIFFERS
-                else -> return@mapNotNull null
+                actual == null && wanted == null -> {
+                    return@mapNotNull null
+                }
+
+                actual == null -> {
+                    RpfMismatchKind.MISSING_STATE
+                }
+
+                routing.isFailed(router.id) -> {
+                    RpfMismatchKind.ROUTER_FAILED
+                }
+
+                topology.linkAt(actual.incomingRef)?.let(routing::isDown) == true -> {
+                    val standby = actual.standbyRef?.let(topology::linkAt)
+                    if (standby != null && !routing.isDown(standby)) RpfMismatchKind.SWITCHED_TO_STANDBY else RpfMismatchKind.UPSTREAM_DOWN
+                }
+
+                wanted == null -> {
+                    RpfMismatchKind.NOT_ON_TREE
+                }
+
+                wanted.incoming != actual.incoming -> {
+                    RpfMismatchKind.WRONG_INTERFACE
+                }
+
+                wanted.outgoing != actual.outgoing -> {
+                    RpfMismatchKind.OUTGOING_DIFFERS
+                }
+
+                wanted.standby != actual.standby -> {
+                    RpfMismatchKind.STANDBY_DIFFERS
+                }
+
+                else -> {
+                    return@mapNotNull null
+                }
             }
         val receivers = receiversBelow(router.id, if (actual == null) expected else stream.forwarding)
         RpfMismatch(stream.id, router.id, kind, actual?.incoming, wanted?.incoming, receivers)
