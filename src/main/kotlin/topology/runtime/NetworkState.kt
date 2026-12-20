@@ -36,11 +36,15 @@ import kotlin.time.Duration
  * source or rendezvous point, or the edge port of a directly connected source).
  * @property outgoing names of the interfaces the stream is replicated to. Must not be empty and
  * must not contain [incoming].
+ * @property kind the routing entry this state belongs to: (S,G) by default; (*,G) on the routers of a shared tree
+ * between the rendezvous point and the receivers. Streams of one group share a (*,G) entry on a router (see
+ * [NetworkState.multicastRouteTable]).
  */
 data class MulticastForwardingEntry(
     val routerId: RouterId,
     val incoming: String,
     val outgoing: Set<String>,
+    val kind: MulticastRouteKind = MulticastRouteKind.SOURCE_SPECIFIC,
 ) {
     init {
         require(outgoing.isNotEmpty()) { "$routerId: outgoing interface list must not be empty" }
@@ -103,6 +107,10 @@ data class MulticastForwardingEntry(
  * @property intent source port, receiver ports and tree type the [forwarding] implements; `null` for streams
  * known only by their forwarding state, which cannot be rebuilt. Receivers it lists but the tree does not
  * reach are reported by [endToEndDelay].
+ * @property controlState routing state the stream needs on routers beyond [forwarding] without being forwarded
+ * with it there: the (*,G) and (S,G,rpt) prune state PIM keeps for a shared tree. Counts against multicast state
+ * limits only ([NetworkState.multicastRouteTable]). Set by [sk.open.topology.routing.MulticastControlPlane] from the
+ * tree it builds; empty for shortest-path trees.
  */
 data class MulticastStream(
     val id: String,
@@ -116,6 +124,7 @@ data class MulticastStream(
     val peakRate: Bandwidth? = null,
     val maxDelay: Duration? = null,
     val intent: MulticastIntent? = null,
+    val controlState: List<MulticastControlState> = emptyList(),
 ) {
     private val entryByRouter: Map<RouterId, MulticastForwardingEntry> = forwarding.associateBy { it.routerId }
 
@@ -493,11 +502,11 @@ data class NetworkState(
     fun streamsAt(routerId: RouterId): List<MulticastStream> = index.at[routerId].orEmpty().map(streams::get)
 
     /**
-     * Streams that need multicast state on [routerId], in [streams] order: those with a forwarding entry there and
-     * those whose [MulticastIntent.rendezvousPoint] it is.
+     * Streams that need multicast state on [routerId], in [streams] order: those with a forwarding entry there,
+     * those whose [MulticastIntent.rendezvousPoint] it is, and those with [MulticastStream.controlState] there.
      */
     fun streamsWithStateAt(routerId: RouterId): List<MulticastStream> =
-        (index.at[routerId].orEmpty() + index.rendezvous[routerId].orEmpty()).distinct().sorted().map(streams::get)
+        (index.at[routerId].orEmpty() + index.stateOnly[routerId].orEmpty()).distinct().sorted().map(streams::get)
 
     /**
      * Multicast egress load of interface j: `B_egress,j = sum of B_s over all streams s in S_j`, each with the
@@ -607,17 +616,32 @@ data class NetworkState(
     ): Bandwidth = streamsAt(routerId).map { it.bandwidth * (it.fanOutAt(routerId) * delivery.arrivingAt(it, routerId)) }.sum()
 
     /**
-     * Multicast routing entries on router [routerId]: one per stream it forwards, plus one per stream it is the
-     * [MulticastIntent.rendezvousPoint] of without forwarding it (the RP keeps the group's state even when the
-     * shared tree was pruned past it). Compare with [sk.open.topology.model.MulticastReplication.maxRoutes].
+     * The multicast routing table of router [routerId], one [MulticastRoute] per entry, in order of the first
+     * stream needing it:
+     * - (S,G) per group and source it forwards on a shortest-path tree or a shared tree's source branch,
+     * - (*,G) per group it forwards on a shared tree below the rendezvous point, however many sources the group
+     *   has there,
+     * - the (*,G) and an (S,G) per source of every group it is the [MulticastIntent.rendezvousPoint] of, even
+     *   when the shared tree was pruned past it.
+     *
+     * Streams of the same entry share one outgoing interface list, the union of theirs.
+     * - the [MulticastStream.controlState] of each stream: (*,G) and (S,G,rpt) prune state PIM keeps for a shared
+     *   tree where the stream is not forwarded that way (also on routers off its tree).
      */
-    fun multicastRoutes(routerId: RouterId): Int = streamsWithStateAt(routerId).size
+    fun multicastRouteTable(routerId: RouterId): List<MulticastRoute> = routeTable(routerId, streamsWithStateAt(routerId))
 
     /**
-     * Outgoing-interface entries on router [routerId]: `sum of F_s`, the size of all its outgoing interface
-     * lists. Compare with [sk.open.topology.model.MulticastReplication.maxOutgoingInterfaces].
+     * Multicast routing entries on router [routerId]: the size of its [multicastRouteTable]. Compare with
+     * [sk.open.topology.model.MulticastReplication.maxRoutes].
      */
-    fun outgoingInterfaceEntries(routerId: RouterId): Int = streamsAt(routerId).sumOf { it.fanOutAt(routerId) }
+    fun multicastRoutes(routerId: RouterId): Int = multicastRouteTable(routerId).size
+
+    /**
+     * Outgoing-interface entries on router [routerId]: the size of all outgoing interface lists of its
+     * [multicastRouteTable] (streams sharing an entry share their interfaces). Compare with
+     * [sk.open.topology.model.MulticastReplication.maxOutgoingInterfaces].
+     */
+    fun outgoingInterfaceEntries(routerId: RouterId): Int = multicastRouteTable(routerId).sumOf { it.outgoing.size }
 
     /**
      * Routers of [topology] whose multicast state tables overflow: more [multicastRoutes] or
@@ -792,6 +816,10 @@ data class NetworkState(
                         check(e.incomingRef, "stream ${s.id}")
                         e.outgoingRefs.forEach { check(it, "stream ${s.id}") }
                     }
+                    for (c in s.controlState) {
+                        if (topology.routerOrNull(c.routerId) == null) add("stream ${s.id} control state: unknown router '${c.routerId}'")
+                        c.outgoing.forEach { check(InterfaceRef(c.routerId, it), "stream ${s.id} control state") }
+                    }
                     val intent = s.intent ?: continue
                     val ports = intent.receivers + intent.sourcePort
                     ports.forEach { check(it, "stream ${s.id} intent") }
@@ -857,7 +885,7 @@ private class StateIndex(
     val out: Map<InterfaceRef, List<Int>>,
     val into: Map<InterfaceRef, List<Int>>,
     val at: Map<RouterId, List<Int>>,
-    val rendezvous: Map<RouterId, List<Int>>,
+    val stateOnly: Map<RouterId, List<Int>>,
     val loadsAt: Map<RouterId, List<InterfaceLoad>>,
 ) {
     /** This index with the stream at [position] changed from [old] to [new]. */
@@ -869,26 +897,26 @@ private class StateIndex(
         val out = this.out.toMutableMap()
         val into = this.into.toMutableMap()
         val at = this.at.toMutableMap()
-        val rendezvous = this.rendezvous.toMutableMap()
+        val stateOnly = this.stateOnly.toMutableMap()
         keys(old).let { (o, i, a, r) ->
             o.forEach { out.without(it, position) }
             i.forEach { into.without(it, position) }
             a.forEach { at.without(it, position) }
-            r.forEach { rendezvous.without(it, position) }
+            r.forEach { stateOnly.without(it, position) }
         }
         keys(new).let { (o, i, a, r) ->
             o.forEach { out.with(it, position) }
             i.forEach { into.with(it, position) }
             a.forEach { at.with(it, position) }
-            r.forEach { rendezvous.with(it, position) }
+            r.forEach { stateOnly.with(it, position) }
         }
         val ids = if (old.id == new.id) this.position else this.position - old.id + (new.id to position)
-        return StateIndex(ids, out, into, at, rendezvous, loadsAt)
+        return StateIndex(ids, out, into, at, stateOnly, loadsAt)
     }
 
     /** This index with the loads of [loads]. */
     fun withLoads(loads: Map<InterfaceRef, InterfaceLoad>): StateIndex =
-        StateIndex(position, out, into, at, rendezvous, loadsByRouter(loads))
+        StateIndex(position, out, into, at, stateOnly, loadsByRouter(loads))
 
     companion object {
         fun of(
@@ -898,29 +926,29 @@ private class StateIndex(
             val out = HashMap<InterfaceRef, MutableList<Int>>()
             val into = HashMap<InterfaceRef, MutableList<Int>>()
             val at = HashMap<RouterId, MutableList<Int>>()
-            val rendezvous = HashMap<RouterId, MutableList<Int>>()
+            val stateOnly = HashMap<RouterId, MutableList<Int>>()
             streams.forEachIndexed { position, stream ->
                 val (o, i, a, r) = keys(stream)
                 o.forEach { out.getOrPut(it, ::mutableListOf) += position }
                 i.forEach { into.getOrPut(it, ::mutableListOf) += position }
                 a.forEach { at.getOrPut(it, ::mutableListOf) += position }
-                r.forEach { rendezvous.getOrPut(it, ::mutableListOf) += position }
+                r.forEach { stateOnly.getOrPut(it, ::mutableListOf) += position }
             }
             val positions = HashMap<String, Int>()
             streams.forEachIndexed { position, stream -> positions.putIfAbsent(stream.id, position) }
-            return StateIndex(positions, out, into, at, rendezvous, loadsByRouter(loads))
+            return StateIndex(positions, out, into, at, stateOnly, loadsByRouter(loads))
         }
 
         private fun loadsByRouter(loads: Map<InterfaceRef, InterfaceLoad>): Map<RouterId, List<InterfaceLoad>> =
             loads.entries.groupBy({ it.key.routerId }, { it.value })
 
-        /** Outgoing ports, incoming ports, routers with an entry and rendezvous point of [stream]. */
+        /** Outgoing ports, incoming ports, routers with an entry, and routers with state only (RP, control state) of [stream]. */
         private fun keys(stream: MulticastStream): Keys =
             Keys(
                 stream.forwarding.flatMap { it.outgoingRefs }.distinct(),
                 stream.forwarding.map { it.incomingRef },
                 stream.forwarding.map { it.routerId },
-                listOfNotNull(stream.intent?.rendezvousPoint),
+                (listOfNotNull(stream.intent?.rendezvousPoint) + stream.controlState.map { it.routerId }).distinct(),
             )
 
         private fun <K> MutableMap<K, List<Int>>.without(
@@ -946,7 +974,7 @@ private class StateIndex(
         val out: List<InterfaceRef>,
         val into: List<InterfaceRef>,
         val at: List<RouterId>,
-        val rendezvous: List<RouterId>,
+        val stateOnly: List<RouterId>,
     )
 }
 

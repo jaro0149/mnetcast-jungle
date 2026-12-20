@@ -7,6 +7,7 @@ import sk.open.topology.model.Topology
 import sk.open.topology.routing.MulticastControlPlane
 import sk.open.topology.routing.Routing
 import sk.open.topology.runtime.InterfaceLoad
+import sk.open.topology.runtime.MulticastControlState
 import sk.open.topology.runtime.MulticastForwardingEntry
 import sk.open.topology.runtime.MulticastIntent
 import sk.open.topology.runtime.MulticastStream
@@ -211,6 +212,16 @@ class StreamBuilder internal constructor(
         this.entries += entries
     }
 
+    private val control = mutableListOf<MulticastControlState>()
+
+    /**
+     * Adds routing state the stream needs without being forwarded with it ([MulticastStream.controlState]), e.g.
+     * the [sk.open.topology.routing.MulticastTree.controlState] of a shared tree. Counts against state limits only.
+     */
+    fun controlState(states: Iterable<MulticastControlState>) {
+        control += states
+    }
+
     private fun intent(): MulticastIntent? {
         val port = sourcePort
         if (port == null) {
@@ -233,6 +244,7 @@ class StreamBuilder internal constructor(
             peakRate = peakRate,
             maxDelay = maxDelay,
             intent = intent(),
+            controlState = control.toList(),
         )
 }
 

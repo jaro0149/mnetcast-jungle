@@ -2,8 +2,10 @@ package sk.open.topology.routing
 
 import sk.open.topology.model.InterfaceRef
 import sk.open.topology.model.RouterId
+import sk.open.topology.runtime.MulticastControlState
 import sk.open.topology.runtime.MulticastForwardingEntry
 import sk.open.topology.runtime.MulticastIntent
+import sk.open.topology.runtime.MulticastRouteKind
 
 /**
  * A native multicast distribution tree computed by [MulticastTreeBuilder].
@@ -13,11 +15,15 @@ import sk.open.topology.runtime.MulticastIntent
  * @property receivers receiver ports the tree reaches.
  * @property unreachable requested receiver ports the tree cannot reach (no route to the source or the
  * rendezvous point, e.g. after a link failure).
+ * @property controlState routing state the tree needs beyond [entries] without forwarding the stream with it: the
+ * (*,G) and (S,G,rpt) prune state PIM keeps for a shared tree ([MulticastTreeBuilder.sharedTree]); empty for a
+ * shortest-path tree. Use as [sk.open.topology.runtime.MulticastStream.controlState].
  */
 data class MulticastTree(
     val entries: List<MulticastForwardingEntry>,
     val receivers: Set<InterfaceRef>,
     val unreachable: Set<InterfaceRef>,
+    val controlState: List<MulticastControlState> = emptyList(),
 ) {
     /** Routers where the tree branches: entries with more than one outgoing interface. */
     val replicationPoints: List<RouterId> get() = entries.filter { it.fanOut > 1 }.map { it.routerId }
@@ -99,8 +105,16 @@ class MulticastTreeBuilder(
      * 4. branches left without receivers are pruned; with no receivers below [rp] the tree shrinks to the
      *    source branch the receivers actually need.
      *
-     * Every router therefore keeps a single entry. When [rp] lies on the shortest paths the result equals
-     * [sourceTree]; elsewhere the stream detours through [rp], which is the lever for moving replication
+     * Every router therefore keeps a single forwarding entry: (S,G) ([MulticastRouteKind.SOURCE_SPECIFIC]) on the
+     * source branch, (*,G) ([MulticastRouteKind.SHARED]) below it. The state PIM keeps besides, which forwards
+     * nothing, is in [MulticastTree.controlState]:
+     * - (*,G) with the interfaces receivers joined on, wherever the forwarding entry does not already hold it: every
+     *   receiver's join stays in place up to [rp], also through source-branch routers (which forward from their
+     *   (S,G) entry) and through routers pruned in step 3,
+     * - (S,G,rpt) prune state ([MulticastRouteKind.SOURCE_SPECIFIC] without interfaces) on the routers pruned in
+     *   step 3 that do not hold the (S,G) entry anyway.
+     * When [rp] lies on the shortest paths the result equals
+     * [sourceTree] apart from the entry kinds; elsewhere the stream detours through [rp], which is the lever for moving replication
      * points.
      *
      * Receivers are [MulticastTree.unreachable] if they cannot reach [rp]; all are if [rp] cannot reach the
@@ -134,6 +148,9 @@ class MulticastTreeBuilder(
             shared.join(receiver.routerId, rp, flow)
         }
 
+        // Every (*,G) join stays in place in PIM, whatever is pruned for this source below.
+        val joins = shared.oil.mapValues { (_, out) -> out.toSet() }
+
         // 2. Source branch: the RP's (S,G) join towards the source, listed from the RP to the source router.
         val branch = Branches()
         val chain = mutableListOf(rp)
@@ -153,10 +170,12 @@ class MulticastTreeBuilder(
         // 3. Routers on the source branch prune themselves from the shared tree above them;
         //    shared-tree routers left without outgoing interfaces prune themselves in turn.
         val pending = ArrayDeque(onBranch.filter { it in shared.parent })
+        val pruned = HashSet<RouterId>()
         while (pending.isNotEmpty()) {
             val router = pending.removeFirst()
             val (parent, parentInterface) = shared.parent.getValue(router)
             shared.oil.getValue(parent) -= parentInterface
+            pruned += parent
             if (shared.oil.getValue(parent).isEmpty() && parent !in onBranch) pending += parent
         }
 
@@ -182,7 +201,9 @@ class MulticastTreeBuilder(
             incoming.remove(router)
             oil.getValue(chain[index + 1]) -= towardsRp[index]
         }
-        return MulticastTree(entries(incoming, oil), reachable.toSet(), unreachable.toSet())
+        val belowRp = incoming.keys.filterTo(HashSet()) { it !in onBranch }
+        val entries = entries(incoming, oil, belowRp)
+        return MulticastTree(entries, reachable.toSet(), unreachable.toSet(), controlState(entries, joins, pruned))
     }
 
     /**
@@ -209,13 +230,38 @@ class MulticastTreeBuilder(
         require(source !in receivers) { "Source port $source is also a receiver" }
     }
 
+    /**
+     * The shared tree's state besides its forwarding [entries]: (*,G) wherever the receivers' [joins] are not
+     * already a (*,G) entry with exactly these interfaces, and (S,G,rpt) prune state on [pruned] routers without an
+     * (S,G) entry. In the order of [sk.open.topology.model.Topology.routers].
+     */
+    private fun controlState(
+        entries: List<MulticastForwardingEntry>,
+        joins: Map<RouterId, Set<String>>,
+        pruned: Set<RouterId>,
+    ): List<MulticastControlState> {
+        val byRouter = entries.associateBy { it.routerId }
+        return topology.routers.flatMap { router ->
+            val entry = byRouter[router.id]
+            listOfNotNull(
+                joins[router.id]
+                    ?.takeIf { it.isNotEmpty() && !(entry?.kind == MulticastRouteKind.SHARED && entry.outgoing == it) }
+                    ?.let { MulticastControlState(router.id, MulticastRouteKind.SHARED, it) },
+                MulticastControlState(router.id, MulticastRouteKind.SOURCE_SPECIFIC)
+                    .takeIf { router.id in pruned && entry?.kind != MulticastRouteKind.SOURCE_SPECIFIC },
+            )
+        }
+    }
+
     private fun entries(
         incoming: Map<RouterId, String>,
         oil: Map<RouterId, Set<String>>,
+        shared: Set<RouterId> = emptySet(),
     ): List<MulticastForwardingEntry> =
         topology.routers.mapNotNull { router ->
             val out = oil[router.id]?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-            MulticastForwardingEntry(router.id, incoming.getValue(router.id), out)
+            val kind = if (router.id in shared) MulticastRouteKind.SHARED else MulticastRouteKind.SOURCE_SPECIFIC
+            MulticastForwardingEntry(router.id, incoming.getValue(router.id), out, kind)
         }
 
     /** Incoming interface, outgoing list and upstream neighbor of the routers joined so far. */

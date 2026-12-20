@@ -4,7 +4,9 @@ import sk.open.topology.builder.networkState
 import sk.open.topology.generator.topology.GalaxyTopologyGenerator
 import sk.open.topology.model.InterfaceRef
 import sk.open.topology.model.Topology
+import sk.open.topology.runtime.MulticastControlState
 import sk.open.topology.runtime.MulticastForwardingEntry
+import sk.open.topology.runtime.MulticastRouteKind
 import sk.open.topology.runtime.endToEndDelay
 import sk.open.topology.units.mbps
 import java.util.Random
@@ -58,13 +60,20 @@ class MulticastTreeBuilderTest {
         assertEquals(
             listOf(
                 MulticastForwardingEntry("s", "edge0", setOf("to-rp")),
-                MulticastForwardingEntry("r", "to-rp", setOf("edge0")),
+                MulticastForwardingEntry("r", "to-rp", setOf("edge0"), MulticastRouteKind.SHARED),
                 MulticastForwardingEntry("rp", "to-s", setOf("to-r")),
             ),
             tree.entries,
         )
         assertTreeIsConsistent(topo, edge("s"), tree)
-        assertEquals(builder.sourceTree(edge("s"), listOf(edge("r")), flow), builder.sharedTree(edge("s"), "s", listOf(edge("r")), flow))
+        // An RP on the source's router gives the shortest-path tree, held as (*,G) below the RP.
+        val atSource = builder.sharedTree(edge("s"), "s", listOf(edge("r")), flow)
+        assertEquals(
+            builder.sourceTree(edge("s"), listOf(edge("r")), flow).entries.map { it.copy(kind = atSource.entryAt(it.routerId)!!.kind) },
+            atSource.entries,
+        )
+        assertEquals(listOf(MulticastRouteKind.SOURCE_SPECIFIC), atSource.entries.filter { it.routerId == "s" }.map { it.kind })
+        assertTrue(atSource.entries.filter { it.routerId != "s" }.all { it.kind == MulticastRouteKind.SHARED })
     }
 
     @Test
@@ -77,14 +86,28 @@ class MulticastTreeBuilderTest {
                 MulticastForwardingEntry("s", "edge0", setOf("to-a")),
                 MulticastForwardingEntry("a", "to-s", setOf("to-rp", "to-b")),
                 MulticastForwardingEntry("rp", "to-a", setOf("edge0")),
-                MulticastForwardingEntry("b", "to-a", setOf("edge0")),
+                MulticastForwardingEntry("b", "to-a", setOf("edge0"), MulticastRouteKind.SHARED),
             ),
             tree.entries,
+        )
+        // a and rp forward from (S,G) entries; PIM keeps their (*,G) joins besides.
+        assertEquals(
+            listOf(
+                MulticastControlState("a", MulticastRouteKind.SHARED, setOf("to-b")),
+                MulticastControlState("rp", MulticastRouteKind.SHARED, setOf("edge0", "to-a")),
+            ),
+            tree.controlState,
         )
         assertTreeIsConsistent(topo, edge("s"), tree)
 
         val withoutRpReceivers = builder.sharedTree(edge("s"), "rp", listOf(edge("b")), flow)
-        assertEquals(builder.sourceTree(edge("s"), listOf(edge("b")), flow), withoutRpReceivers)
+        // The trimmed shared tree follows the source tree; b still holds (*,G) state.
+        assertEquals(
+            builder.sourceTree(edge("s"), listOf(edge("b")), flow).entries.map {
+                if (it.routerId == "b") it.copy(kind = MulticastRouteKind.SHARED) else it
+            },
+            withoutRpReceivers.entries,
+        )
     }
 
     @Test
@@ -105,6 +128,16 @@ class MulticastTreeBuilderTest {
                 MulticastForwardingEntry("rp", "to-a", setOf("edge0")),
             ),
             tree.entries,
+        )
+        // c forwards nothing, but keeps a's (*,G) join and an (S,G,rpt) prune for s.
+        assertEquals(
+            listOf(
+                MulticastControlState("a", MulticastRouteKind.SHARED, setOf("edge0")),
+                MulticastControlState("rp", MulticastRouteKind.SHARED, setOf("to-c", "edge0")),
+                MulticastControlState("c", MulticastRouteKind.SHARED, setOf("to-a")),
+                MulticastControlState("c", MulticastRouteKind.SOURCE_SPECIFIC),
+            ),
+            tree.controlState,
         )
         assertTreeIsConsistent(topo, edge("s"), tree)
     }

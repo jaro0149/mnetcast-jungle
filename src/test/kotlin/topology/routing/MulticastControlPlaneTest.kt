@@ -221,9 +221,9 @@ class MulticastControlPlaneTest {
         assertTrue(one.multicastStateOverflows(small).isEmpty())
         assertTrue(one.endToEndDelay(small, "tv1").findings.none { it.message.contains("multicast state") })
 
-        // The RP keeps the group's state even when no copy passes through it.
+        // The RP keeps the group's (*,G) and the source's (S,G) state.
         val viaRp = control.moveRendezvousPoint(one, "tv1", "a")
-        assertEquals(1, viaRp.multicastRoutes("a"))
+        assertEquals(2, viaRp.multicastRoutes("a"))
         assertEquals(0, viaRp.multicastRoutes("missing"))
 
         val two = one.copy(streams = one.streams + one.stream("tv1").copy(id = "tv2", group = "232.1.1.2"))

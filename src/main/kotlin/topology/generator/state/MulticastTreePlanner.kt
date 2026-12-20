@@ -79,7 +79,7 @@ internal class MulticastTreePlanner(
                 ?: treeBuilder.sourceTree(source, receivers, flow)
         check(tree.unreachable.isEmpty()) { "Receivers ${tree.unreachable} cannot be reached from $source" }
 
-        return MulticastTreePlan(source, receivers, tree.entries, rendezvousPoint)
+        return MulticastTreePlan(source, receivers, tree.entries, rendezvousPoint, tree.controlState)
     }
 
     private fun sampleRendezvousPoint(component: Int): String? {

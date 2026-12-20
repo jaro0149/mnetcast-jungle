@@ -104,7 +104,8 @@ class MulticastControlPlane(
             } else {
                 stream.copy(intent = stream.intent!!.copy(rendezvousPoint = fallbackRendezvousPoint(stream)))
             }
-        return live.copy(forwarding = treeOf(live).entries)
+        val tree = treeOf(live)
+        return live.copy(forwarding = tree.entries, controlState = tree.controlState)
     }
 
     /** [state] with the tree of stream [streamId] rebuilt from its intent. */

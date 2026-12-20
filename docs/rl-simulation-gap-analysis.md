@@ -69,10 +69,47 @@ network has: **RP placement per group** and the **SPT switch** (shared tree or s
   evaluation's starting point, see section 7) and the background was re-routed.
 - **RP eligibility:** `Router.rendezvousPointCandidate`; `rendezvousPointCandidates` (live candidates) is the RP
   action space; other routers are refused.
-- **Multicast state limits:** `MulticastReplication.maxRoutes` / `maxOutgoingInterfaces`; usage
-  `NetworkState.multicastRoutes` (one per stream forwarded or RP'd) and `outgoingInterfaceEntries`. Limits are
-  reported, not enforced: streams that do not fit (in `streams` order) are not installed, which the evaluation
-  reports as a loss.
+- **Multicast state limits:** `MulticastReplication.maxRoutes` / `maxOutgoingInterfaces`. Usage comes from
+  `NetworkState.multicastRouteTable(router)`, one `MulticastRoute` per PIM entry, with `multicastRoutes` and
+  `outgoingInterfaceEntries` as its sizes:
+  - **(S,G)** (`MulticastRouteKind.SOURCE_SPECIFIC`) per group and source on shortest-path trees and on a shared
+    tree's source branch,
+  - **(*,G)** (`SHARED`) per group below the RP, one entry for all sources of the group, outgoing lists merged,
+  - the RP keeps the group's (*,G) and an (S,G) per registered source, even when the tree was pruned past it.
+
+  Each `MulticastForwardingEntry` carries its `kind`, set by `MulticastTreeBuilder.sharedTree` (default (S,G) for
+  hand-made entries). Streams are keyed by `source`, else the intent's source port, else their id. Limits are
+  reported, not enforced: in `streams` order a stream is installed on a router if the entries it adds there (shared
+  ones are free) and the outgoing interfaces it adds fit; streams that do not are not forwarded, which the
+  evaluation reports as a loss.
+
+  **Shared-tree state besides forwarding** (`MulticastStream.controlState`, `MulticastControlState`). A stream has
+  one forwarding entry per router, but PIM keeps more state for a shared tree. `MulticastTreeBuilder.sharedTree`
+  computes that extra state; the control plane and the generator store it on the stream. It counts against the
+  limits and changes no forwarding:
+  - **(*,G) joins stay in place.** Every receiver's join runs up to the RP, even where the stream's packets come
+    another way. Take a router A on the source branch (the RP's path to the source) with shared-tree receivers
+    below it. A forwards to them from its (S,G) entry, whose list inherits the (*,G) list, but A still holds the
+    (*,G). So does every router between A and the RP, pointing back at A, and the RP's (*,G) lists its receivers'
+    side.
+  - **(S,G,rpt) prunes.** Routers told not to send the source's packets down the shared tree, because the
+    receivers below get them on the source branch, keep prune state. Routers key it like an (S,G) entry: it is an
+    (S,G) route without interfaces, and counts as one route unless the router has that (S,G) anyway.
+  - Both also apply on routers that forward nothing for the stream (e.g. a (*,G) join path that leaves the source
+    branch under asymmetric metrics); `streamsWithStateAt` includes them.
+
+  Effect on the benchmark topology (117 routers, default limits):
+
+  | Streams, shared-tree share | Routes without / with this state | Fullest table |
+  |---|---|---|
+  | 500, 30 % (generator default) | 12 190 / 12 960 (+6 %) | 8.3 % → 8.8 % |
+  | 2 000, 100 % | 48 855 / 58 640 (+20 %) | 33 % → 45 % |
+
+  The extra state sits on the core routers next to the source sites and RPs (one went from 2 201 to 3 687 routes).
+  It grows with the length of the source branch, so an RP far from the source now costs the state it really does.
+  One approximation is left: a stream that does not fit a router's table where it has only this extra state loses
+  nothing there (its forwarding is unaffected); in PIM the missing join could cut off the receivers behind it.
+
 - **Failures:** `rebuildAll` with a `Routing` that has failed links or routers re-converges every stream. A
   stream whose RP failed is re-mapped to `fallbackRendezvousPoint` (highest hash of group and candidate among the
   live candidates that reach the source, as PIM's bootstrap router does), or to its source tree if there is none.
@@ -249,8 +286,6 @@ Everything known to be open, by area. IDs are referenced by the roadmap.
 
 **Control plane**
 
-- **C1 — State accounting.** One route per stream; (*,G) and (S,G) entries of a shared tree, and streams of one
-  group from several sources, are not told apart.
 - **C2 — Static RPF overrides** (`ip mroute`-style) as a lever that shifts branch points without touching unicast.
 - **C3 — SPT switchover thresholds** between "never" (`sharedTree`) and "always" (`sourceTree`).
 - **C4 — Bidir-PIM, MoFRR** (protection trees).
@@ -292,12 +327,11 @@ Everything known to be open, by area. IDs are referenced by the roadmap.
 | 3 | Subscriber sites: `subscriberCount` per edge port, receivers weighted by site size, weights in the result | G1, E3 | P1 | M |
 | 4 | Background per queue by class profile | B1 | P1 | S |
 | 5 | Popularity per class and channel line-ups; shared-tree-aware receiver choice | G2, G3 | P1 | S |
-| 6 | Multicast state accounting for (*,G) / (S,G) | C1 | P1 | S |
-| 7 | More control levers: static RPF overrides, SPT switchover thresholds | C2, C3 | P2 | M |
-| 8 | Protection and bidirectional trees (MoFRR, Bidir-PIM) | C4 | P2 | L |
-| 9 | Realism details: transit providers, neighbor addresses, CPU-path jitter, site-based geography | B2, R1, V1, G4 | P2 | S each |
+| 6 | More control levers: static RPF overrides, SPT switchover thresholds | C2, C3 | P2 | M |
+| 7 | Protection and bidirectional trees (MoFRR, Bidir-PIM) | C4 | P2 | L |
+| 8 | Realism details: transit providers, neighbor addresses, CPU-path jitter, site-based geography | B2, R1, V1, G4 | P2 | S each |
 
-Items 1–2 are what training needs next; 3–6 make rewards realistic; 7–9 widen the action space and details.
+Items 1–2 are what training needs next; 3–5 make rewards realistic; 6–8 widen the action space and details.
 
 ### 11.1 Completed (previous roadmap)
 
@@ -312,6 +346,7 @@ Items 1–2 are what training needs next; 3–6 make rewards realistic; 7–9 wi
 | Indices, evaluation context, incremental update; benchmark | 7 |
 | Generator realism: bitrate tiers, DSCP, budgets, frame bursts, Zipf popularity, source sites, geography | 9 |
 | Multicast state limits and RP eligibility | 3.2 |
+| (S,G) / (*,G) state accounting, PIM-exact for shared trees (C1, C5) | 3.2 |
 | RPF validation, router failures with RP failover | 3.2, 4 |
 | Clean-ups (section 12) | 12 |
 

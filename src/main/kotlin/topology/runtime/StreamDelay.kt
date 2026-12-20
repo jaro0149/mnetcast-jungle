@@ -519,21 +519,25 @@ private class Evaluation(
     ): TrafficProfile = queueBackground.getOrPut(ref to queueId) { state.backgroundInQueue(topology, ref, queueId) }
 
     /**
-     * Streams [router] has multicast state for: in [NetworkState.streams] order, every stream that needs a route
-     * there is installed while it fits both the route and the outgoing-interface limit.
+     * Streams [router] has multicast state for: in [NetworkState.streams] order, every stream that needs state
+     * there is installed if the routing entries it adds ([NetworkState.multicastRouteTable]: entries other streams
+     * already installed are shared) and the outgoing interfaces it adds to them fit the route and the
+     * outgoing-interface limits.
      */
     fun installedStreams(router: Router): Set<String> =
         installed.getOrPut(router.id) {
             val limits = router.hardware.replication
-            var routes = 0
+            val table = HashMap<MulticastRouteKey, MutableSet<String>>()
             var outgoing = 0
             val streams = HashSet<String>()
-            state.streamsWithStateAt(router.id).forEach {
-                val fanOut = it.fanOutAt(router.id)
-                if (routes + 1 <= limits.maxRoutes && outgoing + fanOut <= limits.maxOutgoingInterfaces) {
-                    routes++
-                    outgoing += fanOut
-                    streams += it.id
+            state.streamsWithStateAt(router.id).forEach { s ->
+                val routes = s.routesAt(router.id)
+                val newRoutes = routes.count { (key, _) -> key !in table }
+                val newOutgoing = routes.sumOf { (key, out) -> table[key]?.let { have -> out.count { it !in have } } ?: out.size }
+                if (table.size + newRoutes <= limits.maxRoutes && outgoing + newOutgoing <= limits.maxOutgoingInterfaces) {
+                    routes.forEach { (key, out) -> table.getOrPut(key, ::HashSet) += out }
+                    outgoing += newOutgoing
+                    streams += s.id
                 }
             }
             streams

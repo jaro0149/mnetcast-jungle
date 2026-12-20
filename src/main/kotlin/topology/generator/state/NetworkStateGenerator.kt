@@ -244,9 +244,8 @@ class NetworkStateGenerator(
                 sourcePort = stream.tree.source
                 receivers(stream.tree.receivers)
                 rendezvousPoint = stream.tree.rendezvousPoint
-                stream.tree.forwarding.forEach { entry ->
-                    forward(entry.routerId, entry.incoming, *entry.outgoing.toTypedArray())
-                }
+                forward(stream.tree.forwarding)
+                controlState(stream.tree.controlState)
             }
         }
     }
