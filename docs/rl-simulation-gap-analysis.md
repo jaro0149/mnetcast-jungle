@@ -34,9 +34,9 @@ transients). Every state is a steady state; failures and repairs are new states.
 | Layer | Where | What |
 |---|---|---|
 | Static model | `model/` | `Topology` of `Router`s (hardware, buffers, QoS, slots, interfaces, RP eligibility, state limits) and `Link`s (medium, length, metrics, bundles) |
-| Runtime state | `runtime/` | Immutable `NetworkState`: `MulticastStream`s (forwarding entries + `MulticastIntent`), `InterfaceLoad`s (background), `UnicastTrafficMatrix` |
-| Routing and control | `routing/` | `Routing` (SPF, ECMP, RPF, link and router failures), `MulticastTreeBuilder`, `MulticastControlPlane` (the actions), traffic-matrix routing, RPF validation |
-| Evaluation | `runtime/StreamDelay.kt`, `NetworkSummary.kt`, `FabricDemand.kt` | Per-stream, per-receiver delay, jitter and loss; network summary; demand functions |
+| Runtime state | `runtime/` | Immutable `NetworkState`: `MulticastStream`s (forwarding entries + `MulticastIntent`), `InterfaceLoad`s (background), `UnicastTrafficMatrix`, `MulticastPolicy` (router configuration) |
+| Routing and control | `routing/` | `Routing` (SPF, ECMP, RPF, link and router failures), `MulticastTreeBuilder` (source, shared, bidirectional trees; MoFRR), `MulticastControlPlane` (the actions, re-convergence, switchover window), traffic-matrix routing, RPF validation |
+| Evaluation | `runtime/StreamDelay.kt`, `NetworkSummary.kt`, `MulticastLoads.kt`, `FabricDemand.kt`, `Protection.kt` | Per-stream, per-receiver delay, jitter and loss; network summary; demand functions; single-failure protection |
 | Builders | `builder/` | DSL: `topology { … }`, `networkState(topology) { … }` |
 | Generators | `generator/topology/`, `generator/state/` | Seeded galaxy topologies and network states, all distributions in public settings |
 
@@ -62,9 +62,10 @@ tree) and router configuration (section 3.2).
 
 ### 3.2 Streams, intents and actions
 
-- `MulticastIntent(sourcePort, receivers, rendezvousPoint, bidirectional)` says what a stream should do;
-  `rendezvousPoint = null` is the shortest-path tree, `bidirectional = true` a Bidir-PIM tree through the RP. `MulticastStream.intent` is optional: streams known only by their forwarding state
-  are evaluated but cannot be rebuilt. Derived: `replicationPoints`, `receiverPorts`, `unreachedReceivers`.
+- `MulticastIntent(sourcePort, receivers, rendezvousPoint, viewers, bidirectional)` says what a stream should do;
+  `rendezvousPoint = null` is the shortest-path tree, `bidirectional = true` a Bidir-PIM tree through the RP.
+  `MulticastStream.intent` is optional: streams known only by their forwarding state are evaluated but cannot be
+  rebuilt. Derived: `replicationPoints`, `receiverPorts`, `unreachedReceivers`.
 - `MulticastTreeBuilder.sourceTree` / `sharedTree` / `bidirectionalTree` / `tree(intent, flow)` build trees from
   RPF joins. Shared trees apply PIM's (S,G,rpt) prune rule, so a router on both the source → RP path and the RP
   tree keeps one entry.
@@ -82,15 +83,16 @@ tree) and router configuration (section 3.2).
 
   `setBidirectional(state, stream, enabled)` switches a stream with an RP; `moveRendezvousPoint` keeps the choice,
   `useSourceTree` clears it, and a failed RP without a fallback leaves the stream on its source tree.
-- `MulticastControlPlane` is the action interface: `moveRendezvousPoint`, `useSourceTree`, `setBidirectional`, `join`, `leave`,
-  `apply(intent)`, the policy levers below, `rebuild`, `rebuildAll` (after failures), `rerouteBackground`. States are immutable; an action
-  returns a new state in which one stream changed (`NetworkState.withStream`, which keeps the indices and the
-  evaluation's starting point, see section 7) and the background was re-routed.
+- `MulticastControlPlane` is the action interface: `moveRendezvousPoint`, `useSourceTree`, `setBidirectional`,
+  `join`, `leave`, `apply(intent)`, the policy levers below, `rebuild`, `rebuildAll` and `switchoverWindow`
+  (failures, section 3.3), `rerouteBackground`. States are immutable; an action returns a new state in which one
+  stream changed (`NetworkState.withStream`, which keeps the indices and the evaluation's starting point, see
+  section 7) and the background was re-routed.
 - **Router configuration levers** (`NetworkState.multicastPolicy`, `runtime/MulticastPolicy.kt`): what the routers
   are configured with, as opposed to what receivers ask for. The tree builder and every control-plane action use
-  the state's policy; `setRpfOverride`, `removeRpfOverride`, `setSptThreshold`, `setMofrr` and `applyPolicy` change it and
-  rebuild only the streams whose trees change (others keep their evaluation starting point). `validateRpf` and the
-  state builder (`multicastPolicy = …`) honour it too.
+  the state's policy; `setRpfOverride`, `removeRpfOverride`, `setSptThreshold`, `setMofrr` and `applyPolicy`
+  change it and rebuild only the streams whose trees change (others keep their evaluation starting point).
+  `validateRpf` and the state builder (`multicastPolicy = …`) honour it too.
   - **Static RPF routes** (`RpfOverride(router, upstream, neighbor)`, `ip mroute`): on `router`, the reverse path
     towards `upstream` (a source's router, or an RP) goes through the adjacent `neighbor` instead of unicast
     routing; joins and the stream follow, and the next router continues with its own lookup. This moves branch
@@ -113,31 +115,7 @@ tree) and router configuration (section 3.2).
     tree highest above it (the longest protected stretch of its primary path), is shortest, then has the smallest
     router id; without one it has no standby. The standby copy costs what it really costs: link bandwidth, queue
     share, the receive port (`multicastIngress`) and state on the routers of its path. Bidirectional trees are not
-    protected.
-- **Protection** (`NetworkState.protection`, `StreamProtection`, `ReceiverProtection`). What MoFRR buys is not
-  visible in a converged state: after a failure PIM re-converges (`rebuildAll`) and the receivers get their stream
-  again, only later. So, per receiver port, the analysis lists the links and transit routers whose failure would cut
-  the receiver off before re-convergence. Copies stop at the failed element, and a router with a working standby
-  switches to it. Without MoFRR every link and transit router of the path counts. `NetworkSummary.unprotectedViewers`
-  sums the viewers of receivers with at least one such failure, for the reward. Only the forwarding counts: a
-  standby path that would be overloaded once it carries the stream still counts as protection. The result depends on
-  the stream's forwarding alone and is cached per stream. `validateRpf` reports a router whose primary upstream
-  failed but whose standby link works as `SWITCHED_TO_STANDBY` (not `UPSTREAM_DOWN`), and a different standby
-  than the converged tree's as `STANDBY_DIFFERS`.
-- **Switchover window** (`MulticastControlPlane.switchoverWindow(state)`). The state as the data plane carries it
-  right after the failures of the control plane's `Routing`, before PIM re-converges:
-  - a router keeps its entry while a copy still reaches it; a MoFRR router whose primary copy stopped takes its
-    standby copy (the standby interface becomes its incoming one, so no standby is left);
-  - a router no copy reaches loses its entry, so its receivers are reported as not reached;
-  - copies are no longer sent onto links that are down (a router may be left forwarding to nobody).
-
-  Intents, control state and the policy stay as they are; the background is re-routed around the failures (unicast
-  converges, or is protected, well before multicast is rebuilt). Streams the failures do not touch stay the same
-  objects, so the evaluation starts from where the state's left off. The ordinary evaluation of this state gives what
-  `protection` cannot. The standby copy's load on its links is already part of the converged state, since it flows
-  all the time; what only the window shows is that the receivers now get that copy, with whatever loss and delay its
-  path gives it, together with the viewers lost behind unprotected failures. A reward can weigh the window against
-  the converged state (`rebuildAll`) by how long re-convergence takes.
+    protected. What it buys is measured in section 3.3.
 - **RP eligibility:** `Router.rendezvousPointCandidate`; `rendezvousPointCandidates` (live candidates) is the RP
   action space; other routers are refused.
 - **Multicast state limits:** `MulticastReplication.maxRoutes` / `maxOutgoingInterfaces`. Usage comes from
@@ -146,17 +124,20 @@ tree) and router configuration (section 3.2).
   - **(S,G)** (`MulticastRouteKind.SOURCE_SPECIFIC`) per group and source on shortest-path trees and on a shared
     tree's source branch,
   - **(*,G)** (`SHARED`) per group below the RP, one entry for all sources of the group, outgoing lists merged,
-  - the RP keeps the group's (*,G) and an (S,G) per registered source, even when the tree was pruned past it.
+  - the RP of a unidirectional shared tree keeps the group's (*,G) and an (S,G) per registered source, even when
+    the tree was pruned past it (Bidir-PIM has no registers),
+  - none on routers of a bidirectional tree that only send the stream up to the RP (`GROUP_RANGE`, per-range
+    state).
 
-  Each `MulticastForwardingEntry` carries its `kind`, set by `MulticastTreeBuilder.sharedTree` (default (S,G) for
-  hand-made entries). Streams are keyed by `source`, else the intent's source port, else their id. Limits are
-  reported, not enforced: in `streams` order a stream is installed on a router if the entries it adds there (shared
-  ones are free) and the outgoing interfaces it adds fit; streams that do not are not forwarded, which the
-  evaluation reports as a loss.
+  Each `MulticastForwardingEntry` carries its `kind`, set by `MulticastTreeBuilder.sharedTree` and
+  `bidirectionalTree` (default (S,G) for hand-made entries). Streams are keyed by `source`, else the intent's
+  source port, else their id. Limits are reported, not enforced: in `streams` order a stream is installed on a
+  router if the entries it adds there (shared ones are free) and the outgoing interfaces it adds fit; streams that
+  do not are not forwarded, which the evaluation reports as a loss.
 
   **Shared-tree state besides forwarding** (`MulticastStream.controlState`, `MulticastControlState`). A stream has
   one forwarding entry per router, but PIM keeps more state for a shared tree. `MulticastTreeBuilder.sharedTree`
-  computes that extra state; the control plane and the generator store it on the stream. It counts against the
+  computes that extra state (`bidirectionalTree` the (*,G) joins its entries do not list); the control plane and the generator store it on the stream. It counts against the
   limits and changes no forwarding:
   - **(*,G) joins stay in place.** Every receiver's join runs up to the RP, even where the stream's packets come
     another way. Take a router A on the source branch (the RP's path to the source) with shared-tree receivers
@@ -181,16 +162,45 @@ tree) and router configuration (section 3.2).
   One approximation is left: a stream that does not fit a router's table where it has only this extra state loses
   nothing there (its forwarding is unaffected); in PIM the missing join could cut off the receivers behind it.
 
+- `validateAgainst` checks references and intents (edge ports, RP candidates, tree enters on the source and
+  leaves only on receivers); `networkState(topology, validate = false)` skips it in simulation loops.
+
+### 3.3 Failures, protection and the switchover window
+
+Failures are not events in time (section 1) but other states: the converged one, and the one in between.
+
 - **Failures:** `rebuildAll` with a `Routing` that has failed links or routers re-converges every stream. A
   stream whose RP failed is re-mapped to `fallbackRendezvousPoint` (highest hash of group and candidate among the
   live candidates that reach the source, as PIM's bootstrap router does), or to its source tree if there is none.
   Receivers on failed routers stay in the intent and are reported as not reached.
 - **RPF validation:** `MulticastControlPlane.validateRpf(state)` (`routing/RpfValidation.kt`) compares every
-  stream's entries with the tree the network would converge to and reports `RpfMismatch`es: `ROUTER_FAILED`,
-  `UPSTREAM_DOWN` (traffic lost now), `WRONG_INTERFACE`, `NOT_ON_TREE`, `MISSING_STATE`, `OUTGOING_DIFFERS`
-  (stale), with the receivers below. A separate check: the evaluation knows no routing.
-- `validateAgainst` checks references and intents (edge ports, RP candidates, tree enters on the source and
-  leaves only on receivers); `networkState(topology, validate = false)` skips it in simulation loops.
+  stream's entries with the tree the network would converge to and reports `RpfMismatch`es, with the receivers
+  below: `ROUTER_FAILED` and `UPSTREAM_DOWN` (traffic lost now); `SWITCHED_TO_STANDBY` (the primary upstream is down
+  but the MoFRR standby link works, so the router runs on its standby copy); `WRONG_INTERFACE`, `NOT_ON_TREE`,
+  `MISSING_STATE`, `OUTGOING_DIFFERS`, `STANDBY_DIFFERS` (stale state). A separate check: the evaluation knows no
+  routing.
+- **Protection** (`NetworkState.protection`, `StreamProtection`, `ReceiverProtection`). What MoFRR buys is not
+  visible in a converged state: after a failure PIM re-converges (`rebuildAll`) and the receivers get their stream
+  again, only later. So, per receiver port, the analysis lists the links and transit routers whose failure would cut
+  the receiver off before re-convergence. Copies stop at the failed element, and a router with a working standby
+  switches to it. Without MoFRR every link and transit router of the path counts. `NetworkSummary.unprotectedViewers`
+  sums the viewers of receivers with at least one such failure, for the reward. Only the forwarding counts: a
+  standby path that would be overloaded once it carries the stream still counts as protection. The result depends on
+  the stream's forwarding alone and is cached per stream.
+- **Switchover window** (`MulticastControlPlane.switchoverWindow(state)`). The state as the data plane carries it
+  right after the failures of the control plane's `Routing`, before PIM re-converges:
+  - a router keeps its entry while a copy still reaches it; a MoFRR router whose primary copy stopped takes its
+    standby copy (the standby interface becomes its incoming one, so no standby is left);
+  - a router no copy reaches loses its entry, so its receivers are reported as not reached;
+  - copies are no longer sent onto links that are down (a router may be left forwarding to nobody).
+
+  Intents, control state and the policy stay as they are; the background is re-routed around the failures (unicast
+  converges, or is protected, well before multicast is rebuilt). Streams the failures do not touch stay the same
+  objects, so the evaluation starts from where the state's left off. The ordinary evaluation of this state gives what
+  `protection` cannot. The standby copy's load on its links is already part of the converged state, since it flows
+  all the time; what only the window shows is that the receivers now get that copy, with whatever loss and delay its
+  path gives it, together with the viewers lost behind unprotected failures. A reward can weigh the window against
+  the converged state (`rebuildAll`) by how long re-convergence takes.
 
 ## 4. Routing
 
@@ -267,6 +277,9 @@ plus structured `QosFinding`s.
   counts in `expectedDelay`; all three spreads go into `HopDelay.replicationDeviation` and into `jitter`, which
   adds them to the queues' part as independent (`sqrt(a² + b²)`). The bounds leave the CPU out: scheduling has
   no worst case. So moving replication onto a busy software router now costs jitter as well as delay.
+- **MoFRR standby copies:** a copy that arrives on a router's standby interface ends there (it is dropped, never
+  forwarded), after loading the links and queues on its way and the receive port (`StreamDelivery.standbyAt`, part
+  of the fixed point). Receivers get it only in the switchover window (section 3.3).
 - **Findings:** `QosFinding(code, severity, at, magnitude, affectedReceivers, message)`, one `FindingCode` per
   check, magnitude mostly a loss rate.
 - **Viewers (subscriber weights):** every receiver has viewers, the subscribers watching the stream behind it
@@ -275,8 +288,8 @@ plus structured `QosFinding`s.
   rate), and `viewersOverBudget` (unreached receivers included). `MulticastControlPlane.join` takes the viewers of
   the new receiver.
 - **Network summary:** `NetworkState.networkSummary(topology)`: link utilization (max, p95), multicast link
-  bandwidth (tree cost), active RPs, replication and state-table headroom per router, and viewer totals
-  (`viewers`, `lostViewers`, `viewerLossRate`, `viewersOverBudget`).
+  bandwidth (tree cost), active RPs, replication and state-table headroom per router, viewer totals
+  (`viewers`, `lostViewers`, `viewerLossRate`, `viewersOverBudget`) and `unprotectedViewers` (section 3.3).
 - Results are cached with the state instance (per topology object), so reports, `delivery` and
   `networkSummary` of one state share one evaluation.
 
@@ -374,8 +387,11 @@ Two options were left out because each would gain only a few per cent:
 - computing the waits in raw doubles: matching `Duration`'s rounding at every step is fiddly, and without it
   results shift by a nanosecond;
 - sharing receiver paths instead of copying the upstream hops per hop: this needs a linked structure behind
-  `ReceiverPath`. Parallel analyses gain ~1.3–1.6x on the 6-core laptop, which lowers its clock
-under load on all cores; the main thread spends ~80 % of its time helping with analyses.
+  `ReceiverPath`.
+
+Parallel analyses gain ~1.3–1.6x on the 6-core laptop, which lowers its clock under load on all cores; the main
+thread spends ~80 % of its time helping with analyses. The protection analysis in `networkSummary` is cached per
+stream and costs ~0.1 % of an evaluation.
 
 Every step of speed IV was checked with a fingerprint of the benchmark results (end-to-end reports, summaries
 and interface loads before and after RP moves): it stayed bit-identical. The same holds for speed V and the
@@ -416,7 +432,9 @@ reward = − Σ w_r · [ α·lossRate(r) + β·max(0, expectedDelay(r) − budge
 ```
 
 Loss should dominate (α ≫ β, γ). Hard violations (RPF failure, loop, state-table exhaustion) are better
-expressed as action masks than as penalties. None of this is implemented yet (roadmap 1).
+expressed as action masks than as penalties. The η term only counts reach; to weigh quality during a failure, the
+first sum can also be taken over `switchoverWindow` states of likely failures, weighted by their probability and
+the time re-convergence takes. None of this is implemented yet (roadmap 1).
 
 ## 9. Generators
 
@@ -446,7 +464,8 @@ and optional software replication. All distributions are public settings.
 - **Subscriber sites:** every edge port serves a site of `NetworkInterface.subscribers` households. Sizes are
   log-normal (`meanSiteSubscribers` 500, `siteSubscriberSpread` 1.0: many small sites, a few large ones). They are
   drawn from a random sequence of their own (as are the transit attachments, drawn before them), so the rest of a
-  topology does not depend on them; `meanSiteSubscribers = 0` leaves them unknown (0). Hand-built topologies set them with `port { subscribers = … }`.
+  topology does not depend on them; `meanSiteSubscribers = 0` leaves them unknown (0). Hand-built topologies set
+  them with `port { subscribers = … }`.
 
 ### 9.2 Network state (`NetworkStateGenerator`, `NetworkStateSettings`)
 
@@ -460,7 +479,7 @@ and optional software replication. All distributions are public settings.
 | Line-ups | `siteAffinity` (1.0): each component's edge ports are ranked by subscribers (largest first, ties at random), and receivers are picked with weight `1 / rank^siteAffinity`, so receiver sets nest. Popular channels reach nearly every site, niche ones mostly the large sites, which carry most channels. With random ranks, the busiest site of the benchmark topology carried ~60 % of the streams (~9 % with 0 = independent uniform picks) |
 | Viewers | Per receiver, Poisson with mean `subscribers × meanViewingShare (1 %) × appeal`, at least 1 (the site joined because someone watches); appeal = Zipf popularity × class audience, averaging 1 over streams. Popular streams get both more sites and more viewers per site. Sites of unknown size get 1 viewer |
 | Sources | `sourceSites` (2) headends per component: the routers with edge ports closest to all others; 0 = any edge port |
-| Trees | Routed source trees, or with `sharedTreeProbability` (0.3) shared trees through a sampled RP candidate. The tree type is drawn first, and receivers are chosen to meet the replication-point target on that tree: for shared trees counted on the tree the builder makes, source branch included. On generated topologies this barely changes the counts (4.29 vs 4.28 branch points with all shared trees), because paths to the RP split about as often as paths to the source. It matters where they differ, e.g. an RP off the shortest paths next to the source. Exact counting makes generation with all shared trees ~2.5× slower (4.0 s vs 1.6 s for 300 streams on 117 routers). The choice is greedy, so a target can still be missed |
+| Trees | Routed source trees, or with `sharedTreeProbability` (0.3) shared trees through a sampled RP candidate. The tree type is drawn first, and receivers are chosen to meet the replication-point target on that tree: for shared trees counted on the tree the builder makes, source branch included. On generated topologies this barely changes the counts (4.29 vs 4.28 branch points with all shared trees), because paths to the RP split about as often as paths to the source. It matters where they differ, e.g. an RP off the shortest paths next to the source. Exact counting makes generation with all shared trees ~2.5× slower (4.0 s vs 1.6 s for 300 streams on 117 routers). The choice is greedy, so a target can still be missed. Generated states use no bidirectional trees, no MoFRR and no other policy levers: those are the agent's to set |
 | Background | Routed traffic matrix (section 5). Per port it is split into `BackgroundClass`es by real marking (`backgroundClasses`, default `BackgroundClass.DEFAULT_MIX`): best effort 72 %, business AF21 18 %, video AF41 6 %, voice EF 2.5 %, network control CS6 1.5 %. Each share varies per port (`backgroundClassDeviation`, 25 %). Each class lands in the queue its DSCP maps to on that port, the default queue if none. A shaped queue (e.g. network control, 5 % of the port) keeps at most `shapedQueueBackgroundShare` (half) of its shaped rate; the excess goes to the default queue, as a remarking policer would send it |
 
 ## 10. Leftovers
@@ -508,6 +527,9 @@ Item 1 is what training needs next.
 | Audience per class, channel line-ups, shared-tree-aware receiver choice (G2, G3) | 9.2 |
 | Subscriber sites and viewer weights in the results (G1, E3) | 6, 9 |
 | Realism details: transit providers, neighbor addresses, CPU-path jitter, sites (B2, R1, V1, G4) | 4, 5, 6, 9.1 |
+| Control levers: static RPF routes, SPT switchover thresholds (C2, C3) | 3.2 |
+| Bidirectional trees (Bidir-PIM), MoFRR standby paths, single-failure protection analysis (C4) | 3.2, 3.3 |
+| Switchover window: the state after a failure before re-convergence, MoFRR routers on their standby (C6) | 3.3 |
 | Control levers: static RPF routes, SPT switchover thresholds (C2, C3) | 3.2 |
 | Bidirectional trees (Bidir-PIM), MoFRR standby paths, single-failure protection analysis (C4) | 3.2 |
 | Switchover window: the state after a failure before re-convergence, MoFRR routers on their standby (C6) | 3.2 |
