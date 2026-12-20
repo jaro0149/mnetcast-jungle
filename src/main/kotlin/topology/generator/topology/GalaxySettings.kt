@@ -78,6 +78,11 @@ data class GaussianCount(
  * @property siteSubscriberSpread spread of site sizes: the standard deviation of their logarithm (log-normal, so a
  * few large sites and many small ones; 1.0 puts the middle 50 % within about half to twice the median). Not
  * negative.
+ * @property transitProviders Internet transit and peering providers attached to the topology
+ * ([sk.open.topology.model.NetworkInterface.transitProvider]); 0 = none. Each attaches with one port on each of
+ * [transitAttachments] core or bridge routers, chosen at random; their traffic volumes are part of the state.
+ * @property transitAttachments routers each provider attaches to (fewer if there are fewer core and bridge routers).
+ * @property transitPortSpeed speed of a transit port.
  * @property clusterClosingLinkProbability chance that the galaxy chain of a cluster (3+ galaxies) closes into a ring.
  * @property galaxyShortcutProbability chance, per galaxy of a cluster with 4+ galaxies, of a link to a random
  * non-neighbouring galaxy.
@@ -97,6 +102,9 @@ data class GalaxyStructureSettings(
     val edgePorts: GaussianCount = GaussianCount(mean = 2.0, standardDeviation = 0.8, minimum = 1, maximum = 4),
     val meanSiteSubscribers: Int = 500,
     val siteSubscriberSpread: Double = 1.0,
+    val transitProviders: Int = 3,
+    val transitAttachments: Int = 2,
+    val transitPortSpeed: Bandwidth = 100.gbps,
     val clusterClosingLinkProbability: Double = 0.35,
     val galaxyShortcutProbability: Double = 0.25,
     val lateralLinkProbability: Double = 0.12,
@@ -113,6 +121,8 @@ data class GalaxyStructureSettings(
         require(edgePorts.minimum >= 0) { "Edge port count must not be negative" }
         require(meanSiteSubscribers >= 0) { "Mean site subscribers must not be negative" }
         require(siteSubscriberSpread.isFinite() && siteSubscriberSpread >= 0.0) { "Site subscriber spread must be >= 0" }
+        require(transitProviders >= 0 && transitAttachments >= 1) { "Transit providers must be >= 0 and attachments >= 1" }
+        require(transitPortSpeed > Bandwidth.ZERO) { "Transit port speed must be positive" }
         requireFraction(clusterClosingLinkProbability, "cluster closing link probability")
         requireFraction(galaxyShortcutProbability, "galaxy shortcut probability")
         requireFraction(lateralLinkProbability, "lateral link probability")
@@ -140,10 +150,15 @@ data class GalaxyStructureSettings(
  * @property twistedPairShare share of links on twisted pair.
  * @property radioRelayShare share of links on radio relay.
  * @property freeSpaceOpticsShare share of links on free-space optics. The rest is single-mode fibre.
- * @property geographicLengths whether link lengths follow from router positions: routers are placed on a plane
- * (galaxies [interGalaxyLength] apart, a galaxy's core routers in one site, its other routers around it by
- * [intraGalaxyLength]) and a link's length is their distance times a [routeFactor]; a medium is used only where
- * its reach covers the length. Otherwise every link's length is drawn on its own, as below.
+ * @property geographicLengths whether link lengths follow from where routers stand: routers are placed in sites
+ * ([sk.open.topology.model.Router.site]) on a plane (galaxies [interGalaxyLength] apart, a galaxy's core routers
+ * in one site at its centre, its other routers in sites of about [routersPerSite] around it by
+ * [intraGalaxyLength]) and a link's length is their distance times a [routeFactor]. Between sites a medium is
+ * used only where its reach covers the length; inside a site links are short in-building patches. Otherwise
+ * every link's length is drawn on its own, as below, and routers have no site.
+ * @property routersPerSite mean routers in a galaxy's sites other than the core site; at least 1.
+ * @property inSiteShortReachProbability chance that a link inside a site is multi-mode fibre or twisted pair
+ * rather than single-mode fibre, in `0..1`.
  * @property routeFactor range of the factor between straight-line distance and cable length.
  * @property defaultLengthProbability without [geographicLengths]: chance that a single-mode link has the default
  * length ([sk.open.topology.model.Defaults.LINK_LENGTH]); otherwise its length is drawn around [intraGalaxyLength]
@@ -185,6 +200,8 @@ data class GalaxyLinkSettings(
     val freeSpaceOpticsShare: Double = 0.015,
     val geographicLengths: Boolean = true,
     val routeFactor: ClosedFloatingPointRange<Double> = 1.2..1.5,
+    val routersPerSite: Double = 2.0,
+    val inSiteShortReachProbability: Double = 0.7,
     val defaultLengthProbability: Double = 0.72,
     val intraGalaxyLength: Length = 1.5.kilometers,
     val interGalaxyLength: Length = 8.kilometers,
@@ -213,6 +230,8 @@ data class GalaxyLinkSettings(
         }
         requireFraction(defaultLengthProbability, "default length probability")
         require(routeFactor.start >= 1.0 && routeFactor.endInclusive.isFinite()) { "Route factor must be at least 1" }
+        require(routersPerSite.isFinite() && routersPerSite >= 1.0) { "Routers per site must be at least 1" }
+        requireFraction(inSiteShortReachProbability, "in-site short-reach probability")
         require(intraGalaxyLength.millimeters > 0 && interGalaxyLength.millimeters > 0) { "Mean link lengths must be positive" }
         require(lengthStandardDeviation.millimeters >= 0) { "Length standard deviation must not be negative" }
         requireFraction(defaultSpeedProbability, "default speed probability")
@@ -275,6 +294,7 @@ data class GalaxyLinkSettings(
  * ([sk.open.topology.model.MulticastReplication.softwareLatency]); 0 = never (the default; then no random draw
  * is made, so seeds give the same topologies as without this setting).
  * @property softwareReplicationLatency CPU-path latency of such a router.
+ * @property softwareReplicationJitter standard deviation of that latency on an idle CPU.
  * @property softwareReplicationThroughput replication throughput ceiling of such a router.
  * @property softwareReplicationRate replication rate ceiling of such a router.
  */
@@ -296,6 +316,7 @@ data class GalaxyRouterSettings(
     val accessMulticastStateShare: Double = 0.25,
     val softwareReplicationProbability: Double = 0.0,
     val softwareReplicationLatency: Duration = 100.microseconds,
+    val softwareReplicationJitter: Duration = 20.microseconds,
     val softwareReplicationThroughput: Bandwidth = 2.gbps,
     val softwareReplicationRate: PacketRate = 300.kpps,
 ) {
@@ -315,6 +336,7 @@ data class GalaxyRouterSettings(
         require(accessMulticastStateShare > 0.0 && accessMulticastStateShare <= 1.0) { "Access multicast state share must be in (0, 1]" }
         requireFraction(softwareReplicationProbability, "software replication probability")
         require(!softwareReplicationLatency.isNegative()) { "Software replication latency must not be negative" }
+        require(!softwareReplicationJitter.isNegative()) { "Software replication jitter must not be negative" }
         require(softwareReplicationThroughput > Bandwidth.ZERO && softwareReplicationRate > PacketRate.ZERO) {
             "Software replication ceilings must be positive"
         }

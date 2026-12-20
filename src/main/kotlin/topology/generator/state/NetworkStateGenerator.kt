@@ -16,6 +16,7 @@ import sk.open.topology.units.DataSize
 import java.util.Random
 import kotlin.math.exp
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
@@ -126,6 +127,12 @@ class NetworkStateGenerator(
             } else {
                 emptySet()
             }
+        // Drawn only with transit ports, so that topologies without them see the same random sequence.
+        val providers = topology.transitPorts.map { topology.interfaceAt(it).transitProvider!! }.distinct()
+        val providerWeights =
+            providers.shuffled(random).withIndex().associate { (rank, provider) ->
+                provider to (rank + 1.0).pow(-settings.transitProviderSkew)
+            }
         val matrix =
             BackgroundTrafficPlanner(
                 routing,
@@ -133,6 +140,7 @@ class NetworkStateGenerator(
                 transitShare = settings.transitShare,
                 transitUpstreamRatio = settings.transitUpstreamRatio,
                 transitGateways = settings.transitGateways,
+                providerWeight = { providerWeights.getValue(it) },
                 hotSpotFactor = { if (it in hotSpots) settings.hotSpotFactor else 1.0 },
             ) { sampleInterfaceUtilization(random) }.plan()
         val background =

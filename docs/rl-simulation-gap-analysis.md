@@ -12,15 +12,17 @@ is the roadmap built from it.
 
 The library is now **sufficient to train an agent on**: the static model is detailed where it matters, actions
 change streams the way PIM would, the background reacts to them, the evaluation gives a graded, per-receiver
-result with quantified loss, and one evaluation of a 500-stream network takes about a second.
+result with quantified loss, and one evaluation of a 500-stream network takes one to a few seconds.
 
 What is missing is mostly **around** the simulation, not in it:
 
 1. There is no **environment layer** (observation encoding, action space and masks, reward, reconfiguration
    cost); section 8 sketches the reward, but nothing implements it. This is the next step (roadmap 1).
-2. **Speed** is adequate for experiments, not for large-scale training: ~0.8 s per full evaluation and ~1.2 s
-   per action at 500 streams (section 7; roadmap 2).
-3. **Realism** gaps that remain are details (section 10; roadmap 5).
+2. **Speed** is adequate for experiments, not for large-scale training: 0.7–2.6 s per full evaluation and about
+   as much per action at 500 streams, depending on how many delivery rounds a network needs (section 7;
+   roadmap 2).
+3. **Realism:** no known gaps in what is modelled remain open; the remaining items widen the control levers
+   (roadmap 3–4).
 
 Deliberately out of scope (decision): a **time dimension** (churn, load variation over time, switchover
 transients). Every state is a steady state; failures and repairs are new states.
@@ -127,6 +129,10 @@ network has: **RP placement per group** and the **SPT switch** (shared tree or s
 - `Routing(topology, failedLinks, tieBreak, failedRouters)`: Dijkstra per destination, lazy and cached; ECMP
   next-hop sets; `distance`, `path`, `rpf`; `EcmpTieBreak.HIGHEST_NEIGHBOR` (classic PIM) or `FLOW_HASH`; bundle
   members by a stable (S,G) hash. A failed router takes its links down and cannot be reached.
+- **Neighbor addresses:** `NetworkInterface.address` (dotted IPv4). `HIGHEST_NEIGHBOR` picks the equal-cost
+  neighbor whose interface towards us has the highest address, as PIM does; neighbors without addresses rank
+  below, by router id (the old rule, so hand-built topologies keep their trees). The galaxy generator numbers every
+  physical link with a /31 from 10.0.0.0/8; endpoint ports stay unnumbered.
 - `Routing.spread(from, to)` splits unicast evenly over equal-cost next hops and bundle members (used by the
   background). Multicast takes one path per flow, as RPF does.
 
@@ -136,11 +142,18 @@ A routed unicast traffic matrix (`generator/state/BackgroundTrafficPlanner.kt`, 
 `routing/TrafficMatrixRouting.kt`), independent of the multicast placement, so moving a tree frees or squeezes
 background only where it really would:
 
-- **Demands:** per connected component a gravity matrix between routers from the edge ports' offered rates
-  (`meanInterfaceLoad`), weighted by **Internet transit** (`transitShare` of the traffic from up to
-  `transitGateways` best-connected routers without edge ports, `transitUpstreamRatio` back) and **hot spots**
-  (`hotSpotProbability`, `hotSpotFactor`). Scaled down if the busiest link would exceed
-  `maximumLinkUtilization` (0.8).
+- **Demands:** per connected component a gravity matrix between routers from the endpoint ports' offered rates
+  (`meanInterfaceLoad`), plus **Internet transit** (`transitShare` 0.3 of the traffic comes in from outside,
+  `transitUpstreamRatio` 0.25 of that goes back), weighted by **hot spots** (`hotSpotProbability`,
+  `hotSpotFactor`). Scaled down if the busiest link would exceed `maximumLinkUtilization` (0.8).
+- **Transit providers:** a port with `NetworkInterface.transitProvider` connects to a network outside the
+  topology (transit, peering); it has no link and no subscribers, and is not an endpoint port
+  (`Topology.isEndpointPort`, `Topology.transitPorts`), so no source or receiver is placed there. Transit traffic
+  enters and leaves on these ports: each provider carries its volume share, split over its ports by speed. The
+  state generator ranks providers at random with weights `1 / rank^transitProviderSkew` (1.0: with three
+  providers the largest carries ~55 %). The ports are real ingress and egress interfaces, so a provider's port can
+  saturate and the gateway's fabric sees the traffic. A component without transit ports falls back to the
+  `transitGateways` best-connected portless routers, whose traffic enters on no modelled port.
 - **Routing:** each demand is spread over its equal-cost paths; flow is conserved at every router; demands to
   unreachable routers are not sent (`RoutedTraffic.unroutable`).
 - **Back-off:** background (TCP) gets only what multicast (UDP) leaves on each interface, shared weighted max-min
@@ -163,8 +176,9 @@ plus structured `QosFinding`s.
   kept separately (`guaranteedServiceRate`, `guaranteedDelayBound`); exceeding the guarantee within the actual
   share is a warning.
 - **Delay and jitter:** per hop `expectedQueueingDelay` (M/D/1 wait + half the own burst + blocking by other
-  queues' frames) and its deviation; per receiver `expectedDelay`, `jitter` = 2.33·sqrt(Σ deviation²), and
-  `delayBound` (network-calculus bound at the current load).
+  queues' frames) and its deviation; per receiver `expectedDelay`, `jitter` = 2.33·sqrt(Σ deviation²) (queues,
+  at most their bound, plus replication, see below), and `delayBound` (network-calculus bound at the current
+  load).
 - **Loss per cause** (`HopDelay.losses`): ingress overload, queue overload, buffer overflow, fabric, replication,
   forwarding, state tables, MTU. `ReceiverPath.lossRate = 1 − Π(1 − hop loss)`.
 - **Delivery fixed point:** dropped packets do not load later hops. `NetworkState.delivery(topology)` gives the
@@ -175,6 +189,14 @@ plus structured `QosFinding`s.
   bring their own grown bursts. Peak rate behind the entry router is what the upstream queue can send.
 - **Replication:** software replication (`MulticastReplication.softwareLatency`) adds CPU-path latency and
   sequential copies; ingress replication skews copies to other engines (`Router.replicationSkew`).
+- **Replication jitter:** the copy's place among copies made one after another varies (uniform over the skew,
+  σ = skew/√12, for software and ingress replication). On the CPU path two more parts come in: the CPU's own
+  latency spread (`MulticastReplication.softwareJitter`, σ; generator 20 µs) and the wait for a busy CPU,
+  `HopDelay.replicationWait`, an M/D/1 wait at the router's replication utilization with the packet's copies as
+  the service time (utilization capped at 0.99; above 1 the copies are lost as replication overload). The wait
+  counts in `expectedDelay`; all three spreads go into `HopDelay.replicationDeviation` and into `jitter`, which
+  adds them to the queues' part as independent (`sqrt(a² + b²)`). The bounds leave the CPU out: scheduling has
+  no worst case. So moving replication onto a busy software router now costs jitter as well as delay.
 - **Findings:** `QosFinding(code, severity, at, magnitude, affectedReceivers, message)`, one `FindingCode` per
   check, magnitude mostly a loss rate.
 - **Viewers (subscriber weights):** every receiver has viewers, the subscribers watching the stream behind it
@@ -215,6 +237,13 @@ What made the difference:
   takes ~9 rounds, a warm one 5–7.
 - **Convergence.** Adaptive damping instead of averaging every round: 26 → 9 rounds for a cold evaluation.
 
+**Rounds depend on the network.** With sites, transit ports and neighbor addresses (2026-12-20) the benchmark's
+seed now generates a different network (12 089 forwarding entries), whose cold evaluation needs ~20 delivery
+rounds instead of 6: 2.4 s full evaluation, 2.4 s per RP move. The code per round is as fast as before. The
+previous code shows the same spread on other seeds (seeds 12 and 14: 20–22 rounds, 2.1–2.6 s; seed 13: 7 rounds,
+1.1 s), and the new code takes 6 rounds (0.7 s) on seed 14. The table above is for the earlier networks. Slow
+convergence on some networks is the main speed risk (roadmap 2).
+
 Caveat: a warm-started evaluation may differ from a cold one within the fixed point's tolerance; a finding
 exactly at a threshold (e.g. a port at 100 % + 1e-8) can then appear in one and not the other. Tests compare
 both on significant findings and loss rates (`IncrementalEvaluationTest`).
@@ -244,15 +273,24 @@ and optional software replication. All distributions are public settings.
 - **Metrics:** Gaussian around the automatic metric (σ 25 %), biased by place and medium: core-to-core × 0.5,
   inter-galaxy × 1.5, inter-cluster × 2, island chains × 3, radio relay / FSO a further × 2.
   `GalaxyLinkSettings.UNBIASED_METRICS` turns the biases off.
-- **Geography** (`geographicLengths`, default on; `generator/topology/RouterPlacement.kt`): routers are placed on a
-  plane (galaxy centres a random walk ~`interGalaxyLength` apart, a galaxy's core routers in one site, its other
-  routers scattered by `intraGalaxyLength`, bridges and islands next to their neighbours). A link's length is the
-  distance × a route factor (1.2–1.5), so lengths are consistent with each other; a medium is used only where its
-  reach covers the length (short in-site links may be multi-mode or twisted pair). Off: lengths drawn per link.
+- **Geography** (`geographicLengths`, default on; `generator/topology/RouterPlacement.kt`): routers stand in
+  **sites** (`Router.site`, buildings / points of presence) on a plane. Galaxy centres follow a random walk
+  ~`interGalaxyLength` apart; a galaxy's core routers share one site at the centre; its other routers are grouped,
+  in plan order and within one tier, into sites of about `routersPerSite` (2.0) scattered by `intraGalaxyLength`;
+  bridges and islands get their own sites next to their neighbours. Routers of a site are within ~20 m. A link's
+  length is the distance × a route factor (1.2–1.5), so lengths are consistent with each other.
+  - Inside a site a link is an in-building patch of at most 95 m: multi-mode fibre or twisted pair with
+    `inSiteShortReachProbability` (0.7), otherwise single-mode; never wireless.
+  - Between sites a medium is drawn by its share and used only where its reach covers the length (twisted pair
+    only between neighbouring buildings, radio relay and FSO only here).
+  - Off: lengths drawn per link, no sites.
+  Not modelled: terrain, and fibre rings as a physical layout (rings exist in the graph: cluster closing links).
+- **Transit providers:** `transitProviders` (3) providers `transit-N`, each with one `transitPortSpeed` (100G)
+  port on `transitAttachments` (2) distinct core or bridge routers (routers without endpoint ports first).
 - **Subscriber sites:** every edge port serves a site of `NetworkInterface.subscribers` households. Sizes are
   log-normal (`meanSiteSubscribers` 500, `siteSubscriberSpread` 1.0: many small sites, a few large ones). They are
-  drawn after everything else, so the rest of a topology does not depend on them; `meanSiteSubscribers = 0` leaves
-  them unknown (0). Hand-built topologies set them with `port { subscribers = … }`.
+  drawn from a random sequence of their own (as are the transit attachments, drawn before them), so the rest of a
+  topology does not depend on them; `meanSiteSubscribers = 0` leaves them unknown (0). Hand-built topologies set them with `port { subscribers = … }`.
 
 ### 9.2 Network state (`NetworkStateGenerator`, `NetworkStateSettings`)
 
@@ -292,6 +330,8 @@ Everything known to be open, by area. IDs are referenced by the roadmap.
   10 times per action; only demands crossing interfaces whose multicast changed need re-filling.
 - **P4 — History dependence.** A warm-started evaluation agrees with a cold one only within tolerance; an exact
   mode (cold start on demand) or a tighter tolerance for warm starts may be wanted for reproducible rewards.
+- **P5 — Slow fixed points.** Some networks need ~20 delivery rounds instead of 5–7 (section 7), which triples
+  the evaluation time; better damping or acceleration (e.g. Anderson) for those would help most.
 
 **Control plane**
 
@@ -299,35 +339,17 @@ Everything known to be open, by area. IDs are referenced by the roadmap.
 - **C3 — SPT switchover thresholds** between "never" (`sharedTree`) and "always" (`sourceTree`).
 - **C4 — Bidir-PIM, MoFRR** (protection trees).
 
-**Routing**
-
-- **R1 — Neighbor addresses.** `HIGHEST_NEIGHBOR` compares router ids, not interface addresses: deterministic, not
-  identical to a real network's choice.
-
-**Background**
-
-- **B2 — Transit providers.** Gateways are chosen by structure and transit volume is a share of the edge offers;
-  no modelled providers or per-gateway volumes.
-
-**Generators**
-
-- **G4 — Geography.** A planar random walk: no real sites, terrain or rings; media choice depends on length only.
-
-**Evaluation**
-
-- **V1 — CPU-path jitter** of software replication is not modelled (latency and sequential copies are).
 
 ## 11. Roadmap
 
 | # | Item | Leftovers | Priority | Effort |
 |---|---|---|---|---|
 | 1 | Environment layer: observations, actions and masks, reward (section 8), reconfiguration cost (no step / episode API) | E1, E2 | P0 | M |
-| 2 | Evaluation speed II: dirty tracking per round, parallel analyses, incremental background re-routing; exact mode for reproducible rewards | P1–P4 | P0 | M |
+| 2 | Evaluation speed II: faster convergence on slow networks, dirty tracking per round, parallel analyses, incremental background re-routing; exact mode for reproducible rewards | P1–P5 | P0 | M |
 | 3 | More control levers: static RPF overrides, SPT switchover thresholds | C2, C3 | P2 | M |
 | 4 | Protection and bidirectional trees (MoFRR, Bidir-PIM) | C4 | P2 | L |
-| 5 | Realism details: transit providers, neighbor addresses, CPU-path jitter, site-based geography | B2, R1, V1, G4 | P2 | S each |
 
-Items 1–2 are what training needs next; 3–5 widen the action space and add details.
+Items 1–2 are what training needs next; 3–4 widen the action space.
 
 ### 11.1 Completed (previous roadmap)
 
@@ -346,6 +368,7 @@ Items 1–2 are what training needs next; 3–5 widen the action space and add d
 | Background per queue by traffic class, within shapers (B1) | 9.2 |
 | Audience per class, channel line-ups, shared-tree-aware receiver choice (G2, G3) | 9.2 |
 | Subscriber sites and viewer weights in the results (G1, E3) | 6, 9 |
+| Realism details: transit providers, neighbor addresses, CPU-path jitter, sites (B2, R1, V1, G4) | 4, 5, 6, 9.1 |
 | RPF validation, router failures with RP failover | 3.2, 4 |
 | Clean-ups (section 12) | 12 |
 

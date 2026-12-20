@@ -48,7 +48,7 @@ internal class MulticastTreePlanner(
     private val endpointPorts: List<InterfaceRef> =
         topology.routers.flatMap { router ->
             router.interfaces
-                .filter { topology.linkAt(InterfaceRef(router.id, it.name)) == null }
+                .filter { topology.isEndpointPort(InterfaceRef(router.id, it.name)) }
                 .map { InterfaceRef(router.id, it.name) }
         }
 

@@ -196,10 +196,11 @@ class NetworkStateGeneratorTest {
             }
             val shared = state.streams.count { it.intent!!.usesSharedTree }
             assertTrue(shared in 1 until state.streams.size, "$shared of ${state.streams.size} streams on shared trees")
-            // Internet transit enters at routers without edge ports, and the background knows its fabric crossings.
-            val gateways = state.backgroundMatrix!!.transitRouters
-            assertTrue(gateways.isNotEmpty())
-            assertTrue(gateways.all { id -> topology.router(id).interfaces.all { topology.linkAt(InterfaceRef(id, it.name)) != null } })
+            // Internet transit enters on the providers' transit ports, and the background knows its fabric crossings.
+            assertTrue(state.backgroundMatrix!!.transitRouters.isEmpty())
+            assertTrue(topology.transitPorts.isNotEmpty())
+            assertTrue(topology.transitPorts.all { state.interfaceLoads.getValue(it).ingressBackgroundTraffic > Bandwidth.ZERO })
+            assertTrue(state.streams.none { s -> s.intent!!.receivers.any { it in topology.transitPorts } })
             assertTrue(
                 state.interfaceLoads.values
                     .filter { it.backgroundTraffic > Bandwidth.ZERO }

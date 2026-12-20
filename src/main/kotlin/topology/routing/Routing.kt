@@ -6,6 +6,7 @@ import sk.open.topology.model.RouterId
 import sk.open.topology.model.Topology
 import sk.open.topology.runtime.MulticastStream
 import sk.open.topology.units.sum
+import java.util.IdentityHashMap
 import java.util.PriorityQueue
 
 /*
@@ -49,8 +50,10 @@ data class FlowKey(
  */
 enum class EcmpTieBreak {
     /**
-     * The neighbor with the highest id, for every flow: classic PIM, which picks the neighbor with the highest
-     * address. All streams towards one source share the same path.
+     * The neighbor with the highest address, for every flow, as classic PIM does: the highest
+     * [sk.open.topology.model.NetworkInterface.address] at the neighbor's end of the adjacency (of any working member
+     * of a bundle). Neighbors without addresses rank below those with one, and among themselves by router id. All
+     * streams towards one source share the same path.
      */
     HIGHEST_NEIGHBOR,
 
@@ -222,12 +225,22 @@ class Routing(
         val adjacency =
             when {
                 tieBreak == EcmpTieBreak.FLOW_HASH && flow != null -> candidates[Math.floorMod(flow.hash, candidates.size)]
-                else -> candidates.last()
+                candidates.size == 1 -> candidates.single()
+                else -> candidates.withIndex().maxWith(compareBy({ neighborAddress(it.value) }, { it.index })).value
             }
         val link = adjacency.linkFor(flow)
         val local = link.endOn(from)
         return NextHop(from, adjacency.to, link, local, link.otherEnd(local), adjacency.cost)
     }
+
+    private val neighborAddresses = IdentityHashMap<Adjacency, Long>()
+
+    /** Highest address at the neighbor's end of [adjacency]'s working links; -1 if none has one. */
+    private fun neighborAddress(adjacency: Adjacency): Long =
+        neighborAddresses.getOrPut(adjacency) {
+            adjacency.links.maxOfOrNull { link -> topology.interfaceAt(link.otherEnd(link.endOn(adjacency.from))).addressValue ?: -1L }
+                ?: -1L
+        }
 
     /**
      * Reverse-path-forwarding lookup: the next hop of [router] towards the [upstream] router (the source's

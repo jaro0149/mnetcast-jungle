@@ -28,8 +28,8 @@ class GalaxyTopologyGeneratorTest {
     @Test
     fun `edge ports serve log-normal subscriber sites drawn after everything else`() {
         val topology = GalaxyTopologyGenerator(clusterCount = 3, meanGalaxySize = 10.0, meanClusterSize = 2.0, seed = 31L).generate()
-        val edges = topology.routers.flatMap { r -> r.interfaces.filter { topology.linkAt(r.ref(it.name)) == null } }
-        val linked = topology.routers.flatMap { r -> r.interfaces.filter { topology.linkAt(r.ref(it.name)) != null } }
+        val edges = topology.routers.flatMap { r -> r.interfaces.filter { topology.isEndpointPort(r.ref(it.name)) } }
+        val linked = topology.routers.flatMap { r -> r.interfaces.filterNot { topology.isEndpointPort(r.ref(it.name)) } }
         assertTrue(edges.all { it.subscribers >= 1 } && linked.all { it.subscribers == 0 })
         val mean = edges.map { it.subscribers }.average()
         assertTrue(mean in 300.0..750.0, "mean site $mean")
@@ -854,7 +854,12 @@ class GalaxyTopologyGeneratorTest {
         assertTrue(topology.routers.none { it.id.startsWith(RouterTierRole.BRIDGE.label) })
         assertTrue(topology.links.all { it.metric == null && it.reverseMetric == null })
         assertTrue(topology.links.all { it.medium == Defaults.LINK_MEDIUM })
-        assertTrue(topology.routers.flatMap { it.interfaces }.all { it.mtu == JUMBO_MTU })
+        assertTrue(
+            topology.routers
+                .flatMap { it.interfaces }
+                .filterNot { it.isTransit }
+                .all { it.mtu == JUMBO_MTU },
+        )
         topology.routers.forEach { router ->
             val deep = router.id.contains("-core-") || router.id.startsWith(RouterTierRole.BRIDGE.label)
             assertTrue(router.hardware.forwardingEngines.all { (it.buffer is VoqBuffer) == deep }, router.id)

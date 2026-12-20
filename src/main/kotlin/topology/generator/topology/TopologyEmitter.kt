@@ -16,6 +16,7 @@ import sk.open.topology.model.Topology
 import sk.open.topology.model.TwistedPair
 import sk.open.topology.model.TwistedPairCategory
 import sk.open.topology.model.WirelessMedium
+import sk.open.topology.model.ipv4Text
 import sk.open.topology.units.Bandwidth
 import sk.open.topology.units.Length
 import sk.open.topology.units.gbps
@@ -32,8 +33,8 @@ import kotlin.math.roundToInt
  *
  * @param random the shared random sequence for everything but site sizes.
  * @param settings distributions of the generated values.
- * @param siteRandom random sequence of the edge ports' subscribers, kept apart so that the rest of the topology is
- * the same whatever the site sizes (and with them turned off).
+ * @param siteRandom random sequence of what is attached at the edge of the network, the edge ports' subscribers
+ * and where transit providers attach, kept apart so that the rest of the plan's draws do not shift with them.
  */
 internal class TopologyEmitter(
     private val random: Random,
@@ -47,8 +48,8 @@ internal class TopologyEmitter(
         name: String,
         plan: TopologyPlan,
     ): Topology {
-        val positions = if (links.geographicLengths) RouterPlacement(plan, random, links).place() else null
-        val linkGroups = plan.links.mapIndexed { index, link -> createLinkGroup(index, link, positions) }
+        val placement = if (links.geographicLengths) RouterPlacement(plan, random, links).place() else null
+        val linkGroups = plan.links.mapIndexed { index, link -> createLinkGroup(index, link, placement) }
         val portProfilesByRouter = collectPortProfiles(plan.routers, linkGroups)
         var linkNumber = 1
 
@@ -64,7 +65,7 @@ internal class TopologyEmitter(
             defaultLinkLength = Defaults.LINK_LENGTH
             defaultLinkMedium = Defaults.LINK_MEDIUM
 
-            val portsByRouter = emitRouters(plan.routers, portProfilesByRouter)
+            val portsByRouter = emitRouters(plan.routers, portProfilesByRouter, placement?.sites.orEmpty())
             emitLinkGroups(linkGroups, portsByRouter, plan.routers.associate { it.id to it.role }, ::nextLinkId)
         }
     }
@@ -88,6 +89,10 @@ internal class TopologyEmitter(
     ): Map<RouterId, List<EmittedPortProfile>> {
         val routerById = routers.associateBy { it.id }
         val profilesByRouter = routers.associate { it.id to mutableListOf<EmittedPortProfile>() }
+        // Drawn before the site sizes, so that the attachments do not depend on whether sites have sizes.
+        val transit = transitAttachments(routers)
+        // Every physical link gets a /31 from 10.0.0.0/8, in emission order: the lower address on its first router.
+        var nextAddress = LINK_ADDRESS_BASE
         linkGroups.forEach { group ->
             group.members.forEach { member ->
                 val link = group.link
@@ -98,6 +103,7 @@ internal class TopologyEmitter(
                         isEdge = false,
                         mtu = group.mtu,
                         description = "${link.region.bundleLabel} link",
+                        address = ipv4Text(nextAddress),
                     )
                 profilesByRouter.getValue(link.secondRouter) +=
                     samplePortProfile(
@@ -106,7 +112,9 @@ internal class TopologyEmitter(
                         isEdge = false,
                         mtu = group.mtu,
                         description = "${link.region.bundleLabel} link",
+                        address = ipv4Text(nextAddress + 1),
                     )
+                nextAddress += 2
             }
         }
         routers.forEach { router ->
@@ -124,12 +132,45 @@ internal class TopologyEmitter(
                     )
             }
         }
+        transit.forEach { (routerId, provider) ->
+            profilesByRouter.getValue(routerId) +=
+                EmittedPortProfile(
+                    speed = settings.structure.transitPortSpeed,
+                    mtu = Defaults.MTU,
+                    shapingRate = null,
+                    description = "Transit to $provider",
+                    isEdge = false,
+                    edgeName = null,
+                    transitProvider = provider,
+                )
+        }
         return profilesByRouter
+    }
+
+    /**
+     * Where the transit providers attach: provider `transit-N` on [GalaxyStructureSettings.transitAttachments]
+     * distinct core or bridge routers drawn from [siteRandom] (routers with endpoint ports only if there are no
+     * others), as (router, provider) pairs.
+     */
+    private fun transitAttachments(routers: List<PlannedRouter>): List<Pair<RouterId, String>> {
+        val structure = settings.structure
+        if (structure.transitProviders == 0) return emptyList()
+        val upstream = routers.filter { it.role == RouterTierRole.CORE || it.role == RouterTierRole.BRIDGE }
+        val candidates = upstream.filter { it.edgePortCount == 0 }.ifEmpty { upstream }.map { it.id }
+        if (candidates.isEmpty()) return emptyList()
+        return (1..structure.transitProviders).flatMap { number ->
+            val provider = "transit-$number"
+            candidates
+                .shuffled(siteRandom)
+                .take(structure.transitAttachments)
+                .map { it to provider }
+        }
     }
 
     private fun TopologyBuilder.emitRouters(
         routers: List<PlannedRouter>,
         portProfilesByRouter: Map<RouterId, List<EmittedPortProfile>>,
+        sites: Map<RouterId, String>,
     ): MutableMap<RouterId, MutableList<String>> {
         val portsByRouter = mutableMapOf<RouterId, MutableList<String>>()
         val firstCore = routers.firstOrNull { it.role == RouterTierRole.CORE }?.id
@@ -139,6 +180,7 @@ internal class TopologyEmitter(
             router(node.id) {
                 qos = settings.qos
                 rendezvousPointCandidate = settings.rendezvousPointCandidate || node.id == firstCore
+                site = sites[node.id]
                 hardware {
                     model = settings.model
                     switchFabricBandwidth = settings.switchFabricBandwidth
@@ -160,6 +202,7 @@ internal class TopologyEmitter(
                         maxRoutes = settings.replication.maxRoutes
                         maxOutgoingInterfaces = settings.replication.maxOutgoingInterfaces
                         softwareLatency = settings.replication.softwareLatency
+                        softwareJitter = settings.replication.softwareJitter
                     }
                 }
                 if (portProfiles.isNotEmpty()) {
@@ -181,6 +224,8 @@ internal class TopologyEmitter(
                                             description = profile.description
                                             shapingRate = profile.shapingRate
                                             subscribers = profile.subscribers
+                                            address = profile.address
+                                            transitProvider = profile.transitProvider
                                             if (interfaceQos) qos = edgeQosOverride(settings.qos, profile.speed, portNumber)
                                         }
                                 }
@@ -278,15 +323,16 @@ internal class TopologyEmitter(
     private fun createLinkGroup(
         index: Int,
         plannedLink: PlannedLink,
-        positions: Map<RouterId, Position>?,
+        placement: Placement?,
     ): EmittedLinkGroup {
         val memberCount = sampleBundleMemberCount(plannedLink.region)
         val (length, medium) =
-            if (positions == null) {
+            if (placement == null) {
                 sampleLink(plannedLink.region)
             } else {
-                val distance = positions.getValue(plannedLink.firstRouter).distanceTo(positions.getValue(plannedLink.secondRouter))
-                geographicLink(distance)
+                val (first, second) = plannedLink.firstRouter to plannedLink.secondRouter
+                val distance = placement.positions.getValue(first).distanceTo(placement.positions.getValue(second))
+                geographicLink(distance, placement.sameSite(first, second))
             }
         val sharedSpeed = samplePortSpeed(medium, length)
         val members = List(memberCount) { EmittedLinkMember(sharedSpeed, sharedSpeed) }
@@ -308,6 +354,7 @@ internal class TopologyEmitter(
         description: String,
         edgeName: String? = null,
         subscribers: Int = 0,
+        address: String? = null,
     ): EmittedPortProfile {
         val shaperProbability =
             if (isEdge || role == RouterTierRole.ACCESS) links.shaperProbability else links.shaperProbability / 2
@@ -328,6 +375,7 @@ internal class TopologyEmitter(
             isEdge = isEdge,
             edgeName = edgeName,
             subscribers = subscribers,
+            address = address,
         )
     }
 
@@ -450,12 +498,31 @@ internal class TopologyEmitter(
 
     /**
      * Length and medium of a link between routers [distanceKilometers] apart: the distance times a route factor
-     * drawn from [GalaxyLinkSettings.routeFactor] (cables follow roads and ducts), at least 10 m. The medium is
-     * drawn by its share as usual, but one whose reach does not cover the length (multi-mode fibre 390 m, twisted
-     * pair 99 m, free-space optics 4.9 km, radio relay 45 km) falls back to single-mode fibre.
+     * drawn from [GalaxyLinkSettings.routeFactor] (cables follow roads and ducts), at least 10 m.
+     *
+     * - Between sites, the medium is drawn by its share as usual, but one whose reach does not cover the length
+     *   (multi-mode fibre 390 m, twisted pair 99 m, free-space optics 4.9 km, radio relay 45 km) falls back to
+     *   single-mode fibre.
+     * - Inside a site ([sameSite]) the link is an in-building patch of at most 95 m: with
+     *   [GalaxyLinkSettings.inSiteShortReachProbability] multi-mode fibre or twisted pair (in the ratio of their
+     *   shares), otherwise single-mode fibre; never a wireless medium.
      */
-    private fun geographicLink(distanceKilometers: Double): Pair<Length, LinkMedium> {
+    private fun geographicLink(
+        distanceKilometers: Double,
+        sameSite: Boolean,
+    ): Pair<Length, LinkMedium> {
         val factor = links.routeFactor.start + random.nextDouble() * (links.routeFactor.endInclusive - links.routeFactor.start)
+        if (sameSite) {
+            val kilometers = (distanceKilometers * factor).coerceIn(MINIMUM_GEOGRAPHIC_KILOMETERS, IN_BUILDING_KILOMETERS)
+            val shortReach = links.multiModeFibreShare + links.twistedPairShare
+            val medium =
+                when {
+                    shortReach <= 0.0 || random.nextDouble() >= links.inSiteShortReachProbability -> Defaults.LINK_MEDIUM
+                    random.nextDouble() * shortReach < links.multiModeFibreShare -> MultiModeFibre(grade = MultiModeGrade.OM4)
+                    else -> TwistedPair(category = TwistedPairCategory.CAT6A)
+                }
+            return kilometers.kilometers to medium
+        }
         val kilometers = (distanceKilometers * factor).coerceIn(MINIMUM_GEOGRAPHIC_KILOMETERS, MAXIMUM_SINGLE_MODE_KILOMETERS)
         // Each medium with its share and the lengths it reaches; single-mode fibre takes the rest.
         val options =
@@ -496,6 +563,8 @@ private data class EmittedPortProfile(
     val isEdge: Boolean,
     val edgeName: String?,
     val subscribers: Int = 0,
+    val address: String? = null,
+    val transitProvider: String? = null,
 )
 
 /** Speeds assigned to the two interface ends of one emitted physical link. */
@@ -503,6 +572,9 @@ private data class EmittedLinkMember(
     val firstSpeed: Bandwidth,
     val secondSpeed: Bandwidth,
 )
+
+/** First link address, 10.0.0.0. */
+private const val LINK_ADDRESS_BASE = 0x0A00_0000L
 
 /** Seed of the site sizes when the emitter is not given their own random sequence. */
 internal const val DEFAULT_SITE_SEED = 0x5173L
@@ -532,6 +604,9 @@ private const val MINIMUM_SINGLE_MODE_KILOMETERS = 0.05
 
 /** Shortest geographic link: two routers in one rack row. */
 private const val MINIMUM_GEOGRAPHIC_KILOMETERS = 0.01
+
+/** Longest in-building link: within twisted pair's reach. */
+private const val IN_BUILDING_KILOMETERS = 0.095
 private const val MAXIMUM_SINGLE_MODE_KILOMETERS = 40.0
 private const val SHAPER_MEAN_FRACTION = 0.5
 private const val SHAPER_FRACTION_STANDARD_DEVIATION = 0.15

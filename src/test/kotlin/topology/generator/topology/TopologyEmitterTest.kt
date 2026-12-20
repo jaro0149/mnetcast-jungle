@@ -340,7 +340,13 @@ class TopologyEmitterTest {
         seed: Long,
     ): Topology =
         // Many parallel links between two routers: lengths drawn per link, not from the routers' one distance.
-        TopologyEmitter(Random(seed), GalaxySettings(links = GalaxyLinkSettings(geographicLengths = false))).emit(
+        TopologyEmitter(
+            Random(seed),
+            GalaxySettings(
+                structure = GalaxyStructureSettings(transitProviders = 0),
+                links = GalaxyLinkSettings(geographicLengths = false),
+            ),
+        ).emit(
             name,
             TopologyPlan(
                 routers = listOf(PlannedRouter("first", RouterTierRole.CORE), PlannedRouter("second", RouterTierRole.CORE)),

@@ -164,6 +164,9 @@ enum class SwitchingMode {
  * made one after another at [rate] ([Router.replicationSkew]), and [rate] and [throughput] are the CPU's
  * ceilings, typically far below a chip's (e.g. 100 us, 300 kpps, 2 Gbps). [architecture] does not apply then.
  * Not negative.
+ * @property softwareJitter standard deviation of the CPU path's latency on an idle CPU, from interrupts and
+ * scheduling (e.g. 20 us); only with [softwareLatency]. Waiting for a busy CPU comes on top
+ * ([sk.open.topology.runtime.HopDelay.replicationWait]). Not negative.
  */
 data class MulticastReplication(
     val throughput: Bandwidth = Defaults.REPLICATION_THROUGHPUT,
@@ -172,6 +175,7 @@ data class MulticastReplication(
     val maxRoutes: Int = Defaults.MULTICAST_ROUTE_LIMIT,
     val maxOutgoingInterfaces: Int = Defaults.MULTICAST_OUTGOING_INTERFACE_LIMIT,
     val softwareLatency: Duration? = null,
+    val softwareJitter: Duration = Duration.ZERO,
 ) {
     init {
         require(throughput > Bandwidth.ZERO) { "Replication throughput must be positive" }
@@ -179,6 +183,8 @@ data class MulticastReplication(
         require(maxRoutes > 0) { "Multicast route limit must be positive, was $maxRoutes" }
         require(maxOutgoingInterfaces > 0) { "Outgoing interface limit must be positive, was $maxOutgoingInterfaces" }
         require(softwareLatency == null || !softwareLatency.isNegative()) { "Software replication latency must not be negative" }
+        require(!softwareJitter.isNegative()) { "Software replication jitter must not be negative" }
+        require(softwareJitter == Duration.ZERO || softwareLatency != null) { "Software replication jitter needs a software latency" }
     }
 
     /** `true` if multicast is replicated on the CPU ([softwareLatency] is set). */

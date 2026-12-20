@@ -397,7 +397,8 @@ class ReceiverQualityTest {
         assertTrue(hop.transitDelay > 100.microseconds)
         assertEquals(1.microseconds, hop.replicationSkew, "two copies at 1 Mpps")
         assertEquals(path.fixedDelay + 1.microseconds + path.queueingDelay, path.delayBound)
-        assertEquals(path.fixedDelay + 500.nanoseconds + hop.expectedQueueingDelay, path.expectedDelay)
+        assertTrue(hop.replicationWait > Duration.ZERO, "the CPU is busy with the stream")
+        assertEquals(path.fixedDelay + 500.nanoseconds + hop.expectedQueueingDelay + hop.replicationWait, path.expectedDelay)
         assertEquals(path.fixedDelay + 1.microseconds + hop.guaranteedQueueingDelay, path.guaranteedDelayBound)
     }
 

@@ -398,6 +398,9 @@ class RouterBuilder internal constructor(
     /** Whether the router may be a rendezvous point ([Router.rendezvousPointCandidate]). Default: `false`. */
     var rendezvousPointCandidate: Boolean = false
 
+    /** Building the router stands in ([Router.site]); `null` = unknown. */
+    var site: String? = null
+
     private val hardware = HardwareBuilder()
     private val slots = LinkedHashMap<Int, SlotBuilder>()
 
@@ -466,7 +469,7 @@ class RouterBuilder internal constructor(
                 .flatMap { slot ->
                     slot.interfaces.map { it.forwardingEngine ?: slot.forwardingEngine }
                 }.toSet()
-        return Router(id, hardware.build(referencedEngines), qos, builtSlots, rendezvousPointCandidate)
+        return Router(id, hardware.build(referencedEngines), qos, builtSlots, rendezvousPointCandidate, site)
     }
 }
 
@@ -625,7 +628,11 @@ class ReplicationBuilder internal constructor(
     /** CPU-path latency of software replication, `null` = hardware ([MulticastReplication.softwareLatency]). */
     var softwareLatency: Duration? = initial.softwareLatency
 
-    internal fun build() = MulticastReplication(throughput, rate, architecture, maxRoutes, maxOutgoingInterfaces, softwareLatency)
+    /** Spread of the CPU path's latency ([MulticastReplication.softwareJitter]). */
+    var softwareJitter: Duration = initial.softwareJitter
+
+    internal fun build() =
+        MulticastReplication(throughput, rate, architecture, maxRoutes, maxOutgoingInterfaces, softwareLatency, softwareJitter)
 }
 
 /**
@@ -698,6 +705,8 @@ class SlotBuilder internal constructor(
                 forwardingEngine = ib.forwardingEngine,
                 shapingRate = ib.shapingRate,
                 subscribers = ib.subscribers,
+                address = ib.address,
+                transitProvider = ib.transitProvider,
             )
         interfaces += iface
         nextPort = maxOf(nextPort, number + 1)
@@ -741,6 +750,12 @@ class InterfaceBuilder internal constructor() {
 
     /** Subscribers behind an edge port ([NetworkInterface.subscribers]); 0 = none or unknown. */
     var subscribers: Int = 0
+
+    /** IPv4 address in dotted form ([NetworkInterface.address]); `null` = unnumbered or unknown. */
+    var address: String? = null
+
+    /** Provider outside the topology this port connects to ([NetworkInterface.transitProvider]); `null` = none. */
+    var transitProvider: String? = null
 
     /**
      * Interface-specific QoS policy ([NetworkInterface.qos]); `null` = inherit the router policy.

@@ -123,6 +123,7 @@ internal class RouterSettingsSampler(
     private fun inSoftware(hardware: MulticastReplication) =
         hardware.copy(
             softwareLatency = settings.softwareReplicationLatency,
+            softwareJitter = settings.softwareReplicationJitter,
             throughput = minOf(hardware.throughput, settings.softwareReplicationThroughput),
             rate = minOf(hardware.rate, settings.softwareReplicationRate),
         )

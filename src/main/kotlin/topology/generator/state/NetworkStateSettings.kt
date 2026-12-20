@@ -70,11 +70,14 @@ import kotlin.time.Duration.Companion.milliseconds
  * @property maximumLinkUtilization highest utilization the routed background may put on a linked interface;
  * when a component's traffic matrix would exceed it, the matrix is scaled down, so edge ports get less than
  * their target.
- * @property transitShare share of each component's background that comes from the Internet through transit
- * gateways (its best-connected routers without edge ports, e.g. core and bridge routers), in `0..1`.
- * @property transitUpstreamRatio traffic the routers send to the gateways relative to what they receive from
- * them, in `0..1` (Internet traffic is mostly downstream).
- * @property transitGateways most transit gateways per component; 0 = no transit.
+ * @property transitShare share of each component's background that comes from the Internet, in `0..1`: through
+ * its transit ports ([sk.open.topology.model.Topology.transitPorts]) if it has any, otherwise through transit
+ * gateways (its best-connected routers without ports, e.g. core and bridge routers).
+ * @property transitUpstreamRatio traffic the routers send to the Internet relative to what they receive from it,
+ * in `0..1` (Internet traffic is mostly downstream).
+ * @property transitGateways most transit gateways per component without transit ports; 0 = none.
+ * @property transitProviderSkew how unequal the providers' volumes are: the providers are ranked at random and
+ * get weights `1 / rank^skew` (0 = equal, 1 = the largest carries about half with three providers). Not negative.
  * @property hotSpotProbability chance that a router is a hot spot (a data centre, popular servers), in `0..1`.
  * @property hotSpotFactor how much more a hot spot's edge ports offer and absorb (up to their full rate); at least 1.
  */
@@ -108,6 +111,7 @@ data class NetworkStateSettings(
     val transitShare: Double = 0.3,
     val transitUpstreamRatio: Double = 0.25,
     val transitGateways: Int = 2,
+    val transitProviderSkew: Double = 1.0,
     val hotSpotProbability: Double = 0.1,
     val hotSpotFactor: Double = 3.0,
 ) {
@@ -141,6 +145,7 @@ data class NetworkStateSettings(
         require(maximumLinkUtilization > 0.0 && maximumLinkUtilization <= 1.0) { "Maximum link utilization must be in (0, 1]" }
         require(transitShare in 0.0..1.0 && transitUpstreamRatio in 0.0..1.0) { "Transit share and upstream ratio must be in 0..1" }
         require(transitGateways >= 0) { "Transit gateway count must not be negative" }
+        require(transitProviderSkew.isFinite() && transitProviderSkew >= 0.0) { "Transit provider skew must be >= 0" }
         require(hotSpotProbability in 0.0..1.0) { "Hot spot probability must be in 0..1" }
         require(hotSpotFactor.isFinite() && hotSpotFactor >= 1.0) { "Hot spot factor must be at least 1" }
     }

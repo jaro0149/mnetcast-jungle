@@ -16,6 +16,7 @@ import sk.open.topology.units.sum
 import kotlin.math.sqrt
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.nanoseconds
+import kotlin.time.Duration.Companion.seconds
 
 /*
  * Delay, loss and QoS checks of a multicast stream along its distribution tree.
@@ -156,6 +157,14 @@ data class QosFinding(
  * @property replicationSkew most the copy for [egress] waits for the router's other copies of the packet when they
  * are made one after another ([Router.replicationSkew]); zero where copies are made in parallel. Counted in full
  * in the bounds and by half in the expected delay.
+ * @property replicationWait expected wait for a busy CPU on a router that replicates in software: an M/D/1 wait
+ * with the router's replication utilization `ρ` (at most [MAX_CPU_UTILIZATION]) and this packet's copies as the
+ * service time, `ρ s / (2 (1 − ρ))` with `s` = fan-out / [sk.open.topology.model.MulticastReplication.rate];
+ * zero in hardware. Counted in the expected delay, not in the bounds: CPU scheduling has no worst case.
+ * @property replicationDeviation standard deviation of the hop's replication delay: the copy's place among copies
+ * made one after another (uniform over [replicationSkew]), and in software the CPU path's own spread
+ * ([sk.open.topology.model.MulticastReplication.softwareJitter]) and the spread of [replicationWait] (about the
+ * wait itself).
  */
 data class HopDelay(
     val routerId: RouterId,
@@ -173,6 +182,8 @@ data class HopDelay(
     val guaranteedServiceRate: Bandwidth,
     val losses: Map<FindingCode, Double>,
     val replicationSkew: Duration = Duration.ZERO,
+    val replicationWait: Duration = Duration.ZERO,
+    val replicationDeviation: Duration = Duration.ZERO,
 ) {
     /** [egress] as a global reference. */
     val egressRef: InterfaceRef get() = InterfaceRef(routerId, egress)
@@ -223,27 +234,26 @@ data class ReceiverPath(
 
     /**
      * Typical end-to-end delay: [fixedDelay] + half the [replicationSkew] (a copy's place among the others is
-     * arbitrary) + the sum of [HopDelay.expectedQueueingDelay].
+     * arbitrary) + the sum of [HopDelay.expectedQueueingDelay] and [HopDelay.replicationWait].
      */
-    val expectedDelay: Duration get() = hops.fold(fixedDelay + replicationSkew / 2) { sum, hop -> sum + hop.expectedQueueingDelay }
+    val expectedDelay: Duration
+        get() = hops.fold(fixedDelay + replicationSkew / 2) { sum, hop -> sum + hop.expectedQueueingDelay + hop.replicationWait }
 
     /**
-     * Estimated delay variation, p99 − p50 of the end-to-end delay: the waits of the hops add up, so their
-     * spread is about normal with `sigma = sqrt(sum of HopDelay.queueingDelayDeviation²)`, and p99 − p50 =
-     * 2.33 sigma. At most the [queueingDelay] bound. [Duration.INFINITE] if a queue gets no service at all.
+     * Estimated delay variation, p99 − p50 of the end-to-end delay. The waits of the hops add up, so their spread
+     * is about normal, and p99 − p50 = 2.33 sigma:
+     *
+     * - queues: `sigma = sqrt(sum of HopDelay.queueingDelayDeviation²)`, at most the [queueingDelay] bound;
+     * - replication: `sigma = sqrt(sum of HopDelay.replicationDeviation²)` (place among sequential copies, CPU path);
+     *
+     * the two parts are independent and add as `sqrt(a² + b²)`. [Duration.INFINITE] if a queue gets no service.
      */
     val jitter: Duration
         get() {
             if (hops.any { it.expectedQueueingDelay.isInfinite() }) return Duration.INFINITE
-            val sigma =
-                sqrt(
-                    hops.sumOf {
-                        it.queueingDelayDeviation.inWholeNanoseconds
-                            .toDouble()
-                            .let { d -> d * d }
-                    },
-                )
-            return minOf((sigma * P99_MINUS_P50).nanoseconds, queueingDelay)
+            val queues = minOf((rootSumOfSquares(hops.map { it.queueingDelayDeviation }) * P99_MINUS_P50).nanoseconds, queueingDelay)
+            val replication = rootSumOfSquares(hops.map { it.replicationDeviation }) * P99_MINUS_P50
+            return rootSumOfSquares(listOf(queues, replication.nanoseconds)).nanoseconds
         }
 
     /** Fraction of the stream's packets lost on the way: `1 − Π(1 − hop loss)` over [hops]. */
@@ -1143,6 +1153,9 @@ private class StreamDelayAnalysis(
             )
         }
         val wait = expectedWait(router, egress, queue, traffic.rate, service, burst, depth, otherQueues, queueing)
+        val skew = router.replicationSkew(ingress, egress, outgoing, stream.packetSize)
+        val cpuWait = cpuWait(router, outgoing.size)
+        val skewDeviation = skew / sqrt(UNIFORM_VARIANCE_DIVISOR)
         return HopDelay(
             routerId = router.id,
             ingress = ingress.name,
@@ -1158,8 +1171,24 @@ private class StreamDelayAnalysis(
             serviceRate = service,
             guaranteedServiceRate = guaranteed,
             losses = losses,
-            replicationSkew = router.replicationSkew(ingress, egress, outgoing, stream.packetSize),
+            replicationSkew = skew,
+            replicationWait = cpuWait,
+            replicationDeviation =
+                rootSumOfSquares(listOf(skewDeviation, router.hardware.replication.softwareJitter, cpuWait)).nanoseconds,
         )
+    }
+
+    /** [HopDelay.replicationWait] of a packet replicated to [fanOut] ports on [router]. */
+    private fun cpuWait(
+        router: Router,
+        fanOut: Int,
+    ): Duration {
+        val replication = router.hardware.replication
+        if (!replication.isSoftware) return Duration.ZERO
+        val (rate, throughput) = context.replication(router.id)
+        val rho = minOf(maxOf(rate / replication.rate, throughput / replication.throughput), MAX_CPU_UTILIZATION)
+        val service = fanOut.toDouble() / replication.rate.packetsPerSecond
+        return (service * rho / (2 * (1 - rho))).seconds
     }
 
     /** Typical packet of queue [queueId] on [ref], for WRR: its smallest stream packet, else the background's, else the MTU. */
@@ -1309,6 +1338,19 @@ private fun percent(loss: Double) = "%.1f %%".format(loss * 100)
 
 /** A uniform distribution of width `w` has variance `w² / 12`. */
 private const val UNIFORM_VARIANCE_DIVISOR = 12.0
+
+/** Highest CPU utilization in [HopDelay.replicationWait]: above it the CPU drops copies and its queue stays full. */
+const val MAX_CPU_UTILIZATION = 0.99
+
+/** `sqrt(sum of d²)` in nanoseconds: the standard deviation of a sum of independent parts with deviations [parts]. */
+private fun rootSumOfSquares(parts: List<Duration>): Double =
+    sqrt(
+        parts.sumOf {
+            it.inWholeNanoseconds
+                .toDouble()
+                .let { d -> d * d }
+        },
+    )
 
 /** p99 − p50 of a normal distribution, in standard deviations. */
 private const val P99_MINUS_P50 = 2.326

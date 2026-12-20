@@ -98,6 +98,12 @@ data class InterfaceRef(
  * @property subscribers subscribers (households, users) behind an edge port: the size of the site it serves. Weights
  * the quality of its streams ([sk.open.topology.runtime.MulticastIntent.viewers]) and how likely a site is to join a
  * channel. 0 = none or unknown (e.g. ports with a link, or a source). Not negative.
+ * @property address IPv4 address of the interface in dotted form (e.g. `10.0.0.1`); `null` = unnumbered or unknown.
+ * PIM picks among equal-cost upstream neighbors the one with the highest address
+ * ([sk.open.topology.routing.EcmpTieBreak.HIGHEST_NEIGHBOR]).
+ * @property transitProvider name of the network outside the topology (an Internet transit or peering provider)
+ * this port connects to; `null` for an ordinary port. A transit port has no link and no [subscribers]: it is where
+ * unicast background traffic of that provider enters and leaves, not a site with endpoints.
  */
 data class NetworkInterface(
     val name: String,
@@ -110,8 +116,12 @@ data class NetworkInterface(
     val forwardingEngine: Int? = null,
     val shapingRate: Bandwidth? = null,
     val subscribers: Int = 0,
+    val address: String? = null,
+    val transitProvider: String? = null,
 ) {
     init {
+        require(transitProvider == null || transitProvider.isNotBlank()) { "Interface $name: transit provider must not be blank" }
+        require(transitProvider == null || subscribers == 0) { "Interface $name: a transit port has no subscribers" }
         require(name.isNotBlank()) { "Interface name must not be blank" }
         require(subscribers >= 0) { "Interface $name: subscribers must not be negative" }
         require(port >= 0) { "Interface $name: port must be >= 0" }
@@ -120,6 +130,16 @@ data class NetworkInterface(
         require(shapingRate == null || (shapingRate > Bandwidth.ZERO && shapingRate <= speed)) {
             "Interface $name: shaping rate $shapingRate not in (0, $speed]"
         }
+    }
+
+    /** `true` if the port connects to a [transitProvider]. */
+    val isTransit: Boolean get() = transitProvider != null
+
+    /** [address] as a 32-bit number, for comparing addresses; `null` without one. */
+    val addressValue: Long? = address?.let(::ipv4Value)
+
+    init {
+        require(address == null || addressValue != null) { "Interface $name: '$address' is not an IPv4 address" }
     }
 
     /** Rate the port sends at in the long run: [shapingRate], or [speed] if the port is not shaped. */
@@ -207,6 +227,8 @@ data class Slot(
  * @property rendezvousPointCandidate whether the router is configured as a candidate rendezvous point
  * (C-RP / static RP), i.e. whether a stream's shared tree may be rooted here. Only candidates can be chosen
  * as [sk.open.topology.runtime.MulticastIntent.rendezvousPoint]; see [Topology.rendezvousPointCandidates].
+ * @property site the building (point of presence) the router stands in; routers of one site share premises,
+ * power and the cable routes out of it, and links between them are short in-building links. `null` = unknown.
  */
 data class Router(
     val id: RouterId,
@@ -214,6 +236,7 @@ data class Router(
     val qos: QosPolicy = QosPolicy.DEFAULT,
     val slots: List<Slot> = emptyList(),
     val rendezvousPointCandidate: Boolean = false,
+    val site: String? = null,
 ) {
     /** All interfaces of all slots, in slot order. */
     val interfaces: List<NetworkInterface> = slots.flatMap { it.interfaces }
@@ -228,6 +251,7 @@ data class Router(
 
     init {
         require(id.isNotBlank()) { "Router id must not be blank" }
+        require(site == null || site.isNotBlank()) { "Router $id: site must not be blank" }
         requireUnique(slots.map { it.number }) { "Router $id: duplicate slot numbers $it" }
         requireUnique(interfaces.map { it.name }) { "Router $id: duplicate interface names $it" }
         val engineIds = hardware.forwardingEngines.map { it.id }.toSet()
@@ -817,6 +841,9 @@ data class Topology(
             }
         }
         requireUnique(links.flatMap { it.endpoints }) { "Interfaces used by more than one link: $it" }
+        links.flatMap { it.endpoints }.filter { interfaceAt(it).isTransit }.let { transit ->
+            require(transit.isEmpty()) { "Transit ports $transit must not have links" }
+        }
     }
 
     /** All link bundles, grouped from [Link.bundle] of [links], in order of their first member. */
@@ -856,6 +883,16 @@ data class Topology(
 
     /** The link attached to [ref], or `null` if it is an edge port. */
     fun linkAt(ref: InterfaceRef): Link? = linkByEndpoint[ref]
+
+    /**
+     * `true` if [ref] is an endpoint port: no link and no [NetworkInterface.transitProvider]. Sources, receivers
+     * and the sites behind them sit on such ports.
+     */
+    fun isEndpointPort(ref: InterfaceRef): Boolean = linkAt(ref) == null && !interfaceAt(ref).isTransit
+
+    /** Ports that connect to a [NetworkInterface.transitProvider], in router and interface order. */
+    val transitPorts: List<InterfaceRef>
+        get() = routers.flatMap { r -> r.interfaces.filter { it.isTransit }.map { r.ref(it.name) } }
 
     /** Usable capacity of [link]: the slower of its two ports. */
     fun capacityOf(link: Link): Bandwidth = minOf(interfaceAt(link.a).speed, interfaceAt(link.b).speed)
@@ -912,3 +949,21 @@ internal fun <T> requireUnique(
 }
 
 private const val NANOS_PER_SECOND = 1e9
+
+/** The 32-bit value of a dotted IPv4 address, e.g. `10.0.0.1` = 167772161; `null` if [text] is not one. */
+internal fun ipv4Value(text: String): Long? {
+    val parts = text.split('.')
+    if (parts.size != IPV4_OCTETS) return null
+    return parts.fold(0L) { value, part ->
+        val octet = part.toIntOrNull()?.takeIf { it in 0..MAX_OCTET && part == it.toString() } ?: return null
+        value * (MAX_OCTET + 1) + octet
+    }
+}
+
+/** The dotted form of a 32-bit IPv4 [value]. */
+internal fun ipv4Text(value: Long): String =
+    (IPV4_OCTETS - 1 downTo 0).joinToString(".") { shift -> ((value shr (shift * BITS_PER_OCTET)) and MAX_OCTET.toLong()).toString() }
+
+private const val IPV4_OCTETS = 4
+private const val MAX_OCTET = 255
+private const val BITS_PER_OCTET = 8
