@@ -280,6 +280,9 @@ data class Router(
     fun interfaceNamed(name: String): NetworkInterface =
         interfaceOrNull(name) ?: throw NoSuchElementException("Router $id has no interface '$name'")
 
+    /** `true` if [iface] is one of this router's [interfaces] (by name lookup, not a scan). */
+    private fun owns(iface: NetworkInterface): Boolean = interfaceByName[iface.name] == iface
+
     /** Builds an [InterfaceRef] for [interfaceName] on this router (the interface is not checked to exist). */
     fun ref(interfaceName: String) = InterfaceRef(id, interfaceName)
 
@@ -340,7 +343,7 @@ data class Router(
         egress: NetworkInterface,
         packet: DataSize,
     ): Duration {
-        require(ingress in interfaces && egress in interfaces) {
+        require(owns(ingress) && owns(egress)) {
             "Router $id: ${ingress.name} and ${egress.name} are not both its interfaces"
         }
         val latency = hardware.baselineLatency + if (crossesFabric(ingress, egress)) hardware.fabricLatency else Duration.ZERO
@@ -513,29 +516,11 @@ data class Router(
         demand: Map<Int, Bandwidth>,
         packetSizes: Map<Int, DataSize> = emptyMap(),
     ): Bandwidth {
-        val policy = qosOf(iface)
-        require(queue in policy.queues) { "Router $id: queue ${queue.name} is not in the QoS policy of ${iface.name}" }
-        val port = iface.egressRate
-
-        fun offered(q: QueueConfig) = minOf(demand[q.id] ?: Bandwidth.ZERO, q.shapedRate(port))
-        val left = maxOf(Bandwidth.ZERO, port - policy.servedBefore(queue).map { offered(it) }.sum())
-        if (policy.isPriority(queue)) return minOf(left, queue.shapedRate(port))
-
-        fun weightOf(q: QueueConfig): Double =
-            if (policy.scheduler == SchedulerAlgorithm.WRR) {
-                q.weight * iface.frameSize(packetSizes[q.id] ?: iface.mtu.bytes).bytes.toDouble()
-            } else {
-                q.weight.toDouble()
-            }
-        var remaining = left.bitsPerSecond.toDouble()
-        var active = policy.weightedQueues
-        while (true) {
-            val level = remaining / active.sumOf { weightOf(it) }
-            val satisfied = active.filter { it != queue && offered(it).bitsPerSecond < weightOf(it) * level }
-            if (satisfied.isEmpty()) return minOf(Bandwidth((weightOf(queue) * level).toLong()), queue.shapedRate(port))
-            remaining -= satisfied.sumOf { offered(it).bitsPerSecond.toDouble() }
-            active = active - satisfied.toSet()
-        }
+        val rates = ServiceRates(this, iface)
+        require(queue in rates.queues) { "Router $id: queue ${queue.name} is not in the QoS policy of ${iface.name}" }
+        val offered = LongArray(rates.queues.size) { (demand[rates.queues[it].id] ?: Bandwidth.ZERO).bitsPerSecond }
+        val sizes = LongArray(rates.queues.size) { (packetSizes[rates.queues[it].id] ?: iface.mtu.bytes).bytes }
+        return Bandwidth(rates.rate(rates.queues.indexOf(queue), offered, sizes))
     }
 
     /**
@@ -683,8 +668,8 @@ data class Link(
         }
     }
 
-    /** One-way delay of the link: [LinkMedium.delay] over its [length]. */
-    val delay: Duration get() = medium.delay(length)
+    /** One-way delay of the link: [LinkMedium.delay] over its [length]. Computed once: a link is immutable. */
+    val delay: Duration = medium.delay(length)
 
     /** Both endpoints, `[a, b]`. */
     val endpoints: List<InterfaceRef> get() = listOf(a, b)
@@ -884,6 +869,25 @@ data class Topology(
     /** The link attached to [ref], or `null` if it is an edge port. */
     fun linkAt(ref: InterfaceRef): Link? = linkByEndpoint[ref]
 
+    /** Every interface of every router, numbered: [routers] in order, each with its interfaces in order. */
+    internal val interfaceRefs: List<InterfaceRef> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        routers.flatMap { router -> router.interfaces.map { router.ref(it.name) } }
+    }
+
+    /** The interface of each number of [interfaceRefs]. */
+    internal val numberedInterfaces: List<NetworkInterface> by lazy(LazyThreadSafetyMode.PUBLICATION) { interfaceRefs.map(::interfaceAt) }
+
+    private val interfaceNumbers: Map<InterfaceRef, Int> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        HashMap<InterfaceRef, Int>(interfaceRefs.size * 2).apply { interfaceRefs.forEachIndexed { i, ref -> put(ref, i) } }
+    }
+    private val routerNumbers: Map<RouterId, Int> = routers.withIndex().associate { (i, router) -> router.id to i }
+
+    /** Number of [ref] in [interfaceRefs]; -1 if it is not an interface of this topology. */
+    internal fun interfaceNumber(ref: InterfaceRef): Int = interfaceNumbers[ref] ?: -1
+
+    /** Position of router [id] in [routers]; -1 if there is none. */
+    internal fun routerNumber(id: RouterId): Int = routerNumbers[id] ?: -1
+
     /**
      * `true` if [ref] is an endpoint port: no link and no [NetworkInterface.transitProvider]. Sources, receivers
      * and the sites behind them sit on such ports.
@@ -967,3 +971,62 @@ internal fun ipv4Text(value: Long): String =
 private const val IPV4_OCTETS = 4
 private const val MAX_OCTET = 255
 private const val BITS_PER_OCTET = 8
+
+/**
+ * [Router.workConservingServiceRate] on port [iface] of [router], with what does not depend on the demand computed
+ * once: queues are addressed by their position in the port's policy ([queues]).
+ */
+internal class ServiceRates(
+    router: Router,
+    private val iface: NetworkInterface,
+) {
+    private val policy = router.qosOf(iface)
+
+    /** The queues of [iface]'s policy, in policy order. */
+    val queues: List<QueueConfig> = policy.queues
+    private val port = iface.egressRate.bitsPerSecond
+    private val shaped = LongArray(queues.size) { queues[it].shapedRate(iface.egressRate).bitsPerSecond }
+    private val priority = BooleanArray(queues.size) { policy.isPriority(queues[it]) }
+
+    /** Per queue, the queues served before it ([QosPolicy.servedBefore]), in policy order. */
+    private val before: Array<IntArray> =
+        Array(queues.size) { q ->
+            queues.indices
+                .filter { j -> queues[j] != queues[q] && priority[j] && (!priority[q] || queues[j].id > queues[q].id) }
+                .toIntArray()
+        }
+    private val weighted: List<Int> = queues.indices.filter { !priority[it] }
+    private val packetWeights = policy.scheduler == SchedulerAlgorithm.WRR
+
+    /**
+     * Service rate in bps of the queue at [index] with [demand] (bps) and, for WRR, [packetSizes] (bytes), both by
+     * queue position: the same arithmetic, in the same order, as [Router.workConservingServiceRate].
+     */
+    fun rate(
+        index: Int,
+        demand: LongArray,
+        packetSizes: LongArray,
+    ): Long {
+        fun offered(q: Int) = minOf(demand[q], shaped[q])
+        var servedBefore = 0L
+        for (q in before[index]) servedBefore += offered(q)
+        val left = maxOf(0L, port - servedBefore)
+        if (priority[index]) return minOf(left, shaped[index])
+
+        fun weightOf(q: Int): Double =
+            if (packetWeights) {
+                queues[q].weight * iface.frameSize(DataSize(packetSizes[q])).bytes.toDouble()
+            } else {
+                queues[q].weight.toDouble()
+            }
+        var remaining = left.toDouble()
+        var active = weighted
+        while (true) {
+            val level = remaining / active.sumOf { weightOf(it) }
+            val satisfied = active.filter { it != index && offered(it) < weightOf(it) * level }
+            if (satisfied.isEmpty()) return minOf((weightOf(index) * level).toLong(), shaped[index])
+            remaining -= satisfied.sumOf { offered(it).toDouble() }
+            active = active.filter { it !in satisfied }
+        }
+    }
+}

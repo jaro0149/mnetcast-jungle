@@ -7,12 +7,15 @@ import sk.open.topology.model.NetworkInterface
 import sk.open.topology.model.QueueConfig
 import sk.open.topology.model.Router
 import sk.open.topology.model.RouterId
+import sk.open.topology.model.ServiceRates
 import sk.open.topology.model.Topology
 import sk.open.topology.units.Bandwidth
 import sk.open.topology.units.DataSize
 import sk.open.topology.units.PacketRate
 import sk.open.topology.units.bytes
 import sk.open.topology.units.sum
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReferenceArray
 import kotlin.math.sqrt
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.nanoseconds
@@ -211,14 +214,16 @@ data class ReceiverPath(
     val receiver: InterfaceRef,
     val hops: List<HopDelay>,
 ) {
+    // The sums are computed once (a path is immutable); every delay figure below starts from them.
+
     /** Delay of a packet that never waits: the sum of [HopDelay.fixedDelay]. */
-    val fixedDelay: Duration get() = hops.fold(Duration.ZERO) { sum, hop -> sum + hop.fixedDelay }
+    val fixedDelay: Duration = hops.fold(Duration.ZERO) { sum, hop -> sum + hop.fixedDelay }
 
     /** Most a packet can wait in queues at the current load: the sum of [HopDelay.queueingDelay]. */
-    val queueingDelay: Duration get() = hops.fold(Duration.ZERO) { sum, hop -> sum + hop.queueingDelay }
+    val queueingDelay: Duration = hops.fold(Duration.ZERO) { sum, hop -> sum + hop.queueingDelay }
 
     /** Most the copies wait for other copies of the same packet: the sum of [HopDelay.replicationSkew]. */
-    val replicationSkew: Duration get() = hops.fold(Duration.ZERO) { sum, hop -> sum + hop.replicationSkew }
+    val replicationSkew: Duration = hops.fold(Duration.ZERO) { sum, hop -> sum + hop.replicationSkew }
 
     /**
      * Upper bound of the end-to-end delay: [fixedDelay] + [replicationSkew] + [queueingDelay]; [Duration.INFINITE]
@@ -502,21 +507,24 @@ private fun NetworkState.settleUncached(topology: Topology): Settled {
     for (round in 0 until MAX_DELIVERY_ROUNDS) {
         val context = evaluation.round(current)
         val analyses = streams.map { StreamDelayAnalysis(context, it) }
-        val reports = analyses.map { it.run() }
-        val next =
-            StreamDelivery(
-                analyses.associate { it.streamId to it.arriving },
-                analyses.associate { it.streamId to it.offered },
-                analyses.associate { it.streamId to it.bursts },
-            )
-        val distance = next.distanceTo(current, streams)
-        if (distance <= DELIVERY_TOLERANCE) return Settled(current, reports)
+        // Each analysis also measures its own change against the round's delivery, on the same thread. Reports
+        // are built only for the round that settles.
+        val changes = analyses.runAll { it.walk().changeFrom(context.delivery) }
+        val next = StreamDelivery(analyses.associate { it.streamId to it.shares })
+        val distance = changes.maxOrNull() ?: 0.0
+        if (distance <= DELIVERY_TOLERANCE) return Settled(current, analyses.runAll { it.report() })
         current = if (round == 0 || distance <= lastDistance * FAST_CONVERGENCE) next else current.averagedWith(next, streams)
         lastDistance = distance
     }
     val context = evaluation.round(current)
-    return Settled(current, streams.map { StreamDelayAnalysis(context, it).run() })
+    return Settled(current, streams.map { StreamDelayAnalysis(context, it) }.runAll { it.walk().report() })
 }
+
+/**
+ * Runs [run] on every analysis, in parallel ([parallelMap]): within a round the analyses only read the previous
+ * round's delivery and the shared memos (concurrent maps of values that do not depend on who computes them first).
+ */
+private fun <T> List<StreamDelayAnalysis>.runAll(run: (StreamDelayAnalysis) -> T): List<T> = parallelMap(run)
 
 /**
  * What the analyses of all streams of one state share, computed once per state ([Evaluation]) or once per
@@ -527,26 +535,24 @@ private class Evaluation(
     val state: NetworkState,
     val topology: Topology,
 ) {
-    private val queueStreams = HashMap<Pair<InterfaceRef, Int>, List<MulticastStream>>()
-    private val smallestPackets = HashMap<Pair<InterfaceRef, Int>, Optional<DataSize>>()
-    private val queueBackground = HashMap<Pair<InterfaceRef, Int>, TrafficProfile>()
-    private val installed = HashMap<RouterId, Set<String>>()
-    private val entryRouters = HashMap<String, Set<RouterId>>()
-    private val upstreamPeaks = HashMap<Pair<String, RouterId>, Bandwidth?>()
+    private val ports = AtomicReferenceArray<PortStatic?>(topology.interfaceRefs.size)
+    private val installed = AtomicReferenceArray<Set<String>?>(topology.routers.size)
+
+    /** [NetworkState.interfaceLoads] of each interface by number ([Topology.interfaceNumber]). */
+    val interfaceLoads: Array<InterfaceLoad?> = Array(topology.interfaceRefs.size) { state.interfaceLoads[topology.interfaceRefs[it]] }
+
+    /** The background part of [NetworkState.forwardingDemand] of each router by number ([Topology.routerNumber]). */
+    val backgroundPacketRates: Array<PacketRate> = Array(topology.routers.size) { state.backgroundPacketRateAt(topology.routers[it].id) }
+    private val profiles = ConcurrentHashMap<String, Array<TrafficProfile>>(MEMO_CAPACITY)
+    private val plans = ConcurrentHashMap<String, StreamPlan>(MEMO_CAPACITY)
 
     fun round(delivery: StreamDelivery) = Round(this, delivery)
 
-    /** [NetworkState.streamsInQueue]. */
-    fun streamsInQueue(
-        ref: InterfaceRef,
-        queueId: Int,
-    ): List<MulticastStream> = queueStreams.getOrPut(ref to queueId) { state.streamsInQueue(topology, ref, queueId) }
+    /** What does not change between rounds about the egress port numbered [port] ([Topology.interfaceNumber]). */
+    fun port(port: Int): PortStatic = ports.memo(port) { PortStatic(this, topology.interfaceRefs[port]) }
 
-    /** [NetworkState.backgroundInQueue]. */
-    fun backgroundInQueue(
-        ref: InterfaceRef,
-        queueId: Int,
-    ): TrafficProfile = queueBackground.getOrPut(ref to queueId) { state.backgroundInQueue(topology, ref, queueId) }
+    /** The topology objects along [s]'s tree. */
+    fun plan(s: MulticastStream): StreamPlan = plans.memo(s.id) { StreamPlan(topology, s) }
 
     /**
      * Streams [router] has multicast state for: in [NetworkState.streams] order, every stream that needs state
@@ -554,8 +560,11 @@ private class Evaluation(
      * already installed are shared) and the outgoing interfaces it adds to them fit the route and the
      * outgoing-interface limits.
      */
-    fun installedStreams(router: Router): Set<String> =
-        installed.getOrPut(router.id) {
+    fun installedStreams(
+        number: Int,
+        router: Router,
+    ): Set<String> =
+        installed.memo(number) {
             val limits = router.hardware.replication
             val table = HashMap<MulticastRouteKey, MutableSet<String>>()
             var outgoing = 0
@@ -583,35 +592,167 @@ private class Evaluation(
     fun profileAt(
         s: MulticastStream,
         routerId: RouterId,
+    ): TrafficProfile =
+        s.layout.entryIndex[routerId]?.let { profileAtEntry(s, it) }
+            ?: computeProfile(s, routerId, s.entryPoints(topology).map { it.routerId }.toSet())
+
+    /** [profileAt] the router of [s]'s entry at position [entry] of its [StreamLayout]. */
+    fun profileAtEntry(
+        s: MulticastStream,
+        entry: Int,
+    ): TrafficProfile =
+        profiles.memo(s.id) {
+            val entryRouters = s.entryPoints(topology).map { it.routerId }.toSet()
+            Array(s.layout.entries) { i -> computeProfile(s, s.layout.routerIds[i], entryRouters) }
+        }[entry]
+
+    private fun computeProfile(
+        s: MulticastStream,
+        routerId: RouterId,
+        entryRouters: Set<RouterId>,
     ): TrafficProfile {
-        if (routerId in entryRouters(s)) return s.profile
+        if (routerId in entryRouters) return s.profile
         val peak = upstreamPeak(s, routerId) ?: return s.profile.withoutPeakRate()
         return s.profile.copy(peakRate = maxOf(peak, s.bandwidth), maxPacket = s.packetSize)
     }
 
-    /** Smallest packet of the streams in queue [queueId] of [ref]; `null` if there are none. */
-    fun smallestPacket(
-        ref: InterfaceRef,
-        queueId: Int,
-    ): DataSize? = smallestPackets.getOrPut(ref to queueId) { Optional(streamsInQueue(ref, queueId).minOfOrNull { it.packetSize }) }.value
-
-    /** Routers where [s] enters its tree; the only place its own peak rate holds. */
-    fun entryRouters(s: MulticastStream): Set<RouterId> =
-        entryRouters.getOrPut(s.id) { s.entryPoints(topology).map { it.routerId }.toSet() }
-
     /** Fastest [s] can arrive at [routerId] from the router before it; `null` if it has no upstream link there. */
-    fun upstreamPeak(
+    private fun upstreamPeak(
         s: MulticastStream,
         routerId: RouterId,
-    ): Bandwidth? =
-        upstreamPeaks.getOrPut(s.id to routerId) {
-            val incoming = s.entryAt(routerId)?.incomingRef ?: return@getOrPut null
-            val upstream = topology.linkAt(incoming)?.otherEnd(incoming) ?: return@getOrPut null
-            val upstreamRouter = topology.router(upstream.routerId)
-            val port = upstreamRouter.interfaceNamed(upstream.interfaceName)
-            val queueRate = upstreamRouter.qosOf(port).queueFor(s.dscp).shapedRate(port.egressRate)
-            minOf(queueRate, topology.interfaceAt(incoming).speed)
+    ): Bandwidth? {
+        val incoming = s.entryAt(routerId)?.incomingRef ?: return null
+        val upstream = topology.linkAt(incoming)?.otherEnd(incoming) ?: return null
+        val upstreamRouter = topology.router(upstream.routerId)
+        val port = upstreamRouter.interfaceNamed(upstream.interfaceName)
+        val queueRate = upstreamRouter.qosOf(port).queueFor(s.dscp).shapedRate(port.egressRate)
+        return minOf(queueRate, topology.interfaceAt(incoming).speed)
+    }
+}
+
+/**
+ * The topology objects along [stream]'s tree, by the positions of its [StreamLayout]: each entry's router, incoming
+ * interface and outgoing interfaces (in [MulticastForwardingEntry.outgoing] order); each slot's interface, link
+ * (`null` at an edge port), the interface at the link's other end and the position of the entry there (-1 if the
+ * stream has none).
+ */
+private class StreamPlan(
+    topology: Topology,
+    stream: MulticastStream,
+) {
+    private val layout = stream.layout
+    val ports: StreamPorts = stream.ports(topology)
+    val routers: Array<Router> = Array(layout.entries) { topology.router(layout.routerIds[it]) }
+    val ingress: Array<NetworkInterface> = Array(layout.entries) { routers[it].interfaceNamed(stream.forwarding[it].incoming) }
+    val outgoing: Array<List<NetworkInterface>> =
+        Array(layout.entries) { i -> stream.forwarding[i].outgoing.map(routers[i]::interfaceNamed) }
+    val egress: Array<NetworkInterface>
+    val links: Array<Link?> = Array(layout.slots) { topology.linkAt(layout.slotRefs[it]) }
+    val nextRefs: Array<InterfaceRef?> = Array(layout.slots) { slot -> links[slot]?.otherEnd(layout.slotRefs[slot]) }
+    val nextEntries = IntArray(layout.slots) { slot -> nextRefs[slot]?.let { layout.entryIndex[it.routerId] } ?: -1 }
+
+    /** [Router.multicastTransitDelay] of each slot's copy. */
+    val transitDelays: Array<Duration>
+
+    /** [Router.replicationSkew] of each slot's copy. */
+    val replicationSkews: Array<Duration>
+
+    init {
+        val entryOfSlot = IntArray(layout.slots)
+        for (i in 0 until layout.entries) for (slot in layout.firstSlot[i] until layout.firstSlot[i + 1]) entryOfSlot[slot] = i
+        egress = Array(layout.slots) { routers[entryOfSlot[it]].interfaceNamed(layout.slotNames[it]) }
+        transitDelays =
+            Array(layout.slots) {
+                val e = entryOfSlot[it]
+                routers[e].multicastTransitDelay(ingress[e], egress[it], stream.packetSize)
+            }
+        replicationSkews =
+            Array(layout.slots) {
+                val e = entryOfSlot[it]
+                routers[e].replicationSkew(ingress[e], egress[it], outgoing[e], stream.packetSize)
+            }
+    }
+}
+
+/**
+ * What a hop needs about egress port [ref] that stays the same during an evaluation, per queue in policy order:
+ * the streams ([NetworkState.streamsInQueue]), the background ([NetworkState.backgroundInQueue]) and the smallest
+ * stream packet; and the typical packet of every queue for WRR (its smallest stream packet, else the background's,
+ * else the MTU).
+ */
+private class PortStatic(
+    evaluation: Evaluation,
+    val ref: InterfaceRef,
+) {
+    private val state = evaluation.state
+    private val topology = evaluation.topology
+    val router: Router = topology.router(ref.routerId)
+    val egress: NetworkInterface = router.interfaceNamed(ref.interfaceName)
+    val policy = router.qosOf(egress)
+    val queues: List<QueueConfig> = policy.queues
+    val streams: List<List<MulticastStream>>
+    val background: List<TrafficProfile> = queues.map { state.backgroundInQueue(topology, ref, it.id) }
+    val smallestPacket: List<DataSize?>
+    val packetSizes: Map<Int, DataSize>
+
+    /** Slot of [ref] in each stream's [StreamLayout], per queue as [streams]. */
+    val slots: List<IntArray>
+
+    /** [Evaluation.profileAt] this router of each stream, per queue as [streams]. */
+    val profiles: List<List<TrafficProfile>>
+
+    init {
+        val out = state.streamsOut(ref)
+        streams = queues.map { q -> out.filter { policy.queueFor(it.dscp).id == q.id } }
+        slots = streams.map { inQueue -> IntArray(inQueue.size) { inQueue[it].layout.slotOf.getValue(ref) } }
+        profiles = streams.map { inQueue -> inQueue.map { evaluation.profileAt(it, ref.routerId) } }
+        smallestPacket = streams.map { inQueue -> inQueue.minOfOrNull { it.packetSize } }
+        val backgroundPacket = state.interfaceLoads[ref]?.backgroundPacketSize
+        packetSizes = queues.indices.associate { i -> queues[i].id to (smallestPacket[i] ?: backgroundPacket ?: egress.mtu.bytes) }
+    }
+
+    /** [Router.effectiveQueueDepth] of each queue. */
+    val depths: List<DataSize> = queues.map { router.effectiveQueueDepth(egress, it) }
+
+    /** [Router.nonPreemptionDelay] of each queue. */
+    val nonPreemptionDelays: List<Duration> = queues.map { router.nonPreemptionDelay(egress, it) }
+
+    /** [Router.minimumServiceRate] of each queue with its [smallestPacket]; `null` for a queue without streams. */
+    val guaranteed: List<Bandwidth?> =
+        queues.indices.map { i -> smallestPacket[i]?.let { router.minimumServiceRate(egress, queues[i], it) } }
+
+    /** Position of queue [queueId] in [queues]. */
+    fun indexOf(queueId: Int): Int = queues.indexOfFirst { it.id == queueId }
+
+    /** [Router.workConservingServiceRate] of the port's queues. */
+    val service = ServiceRates(router, egress)
+
+    /** [packetSizes] in bytes, by queue position. */
+    val packetSizeBytes = LongArray(queues.size) { packetSizes.getValue(queues[it].id).bytes }
+}
+
+/**
+ * What a hop needs about egress port [port] in one round, per queue: the sum of its streams' profiles as they reach
+ * it (each with its burst and share of the round's delivery, see [QueueAggregate]) and its rate with the
+ * background.
+ */
+private class PortRound(
+    val port: PortStatic,
+    round: Round,
+) {
+    val aggregates: List<QueueAggregate> =
+        port.streams.indices.map { q ->
+            val inQueue = port.streams[q]
+            QueueAggregate().apply {
+                inQueue.indices.forEach { k -> add(inQueue[k].id, round.member(inQueue[k], port.profiles[q][k], port.slots[q][k])) }
+            }
         }
+
+    /** Multicast sent out of the port: [NetworkState.multicastEgress] (the same integer sum, in another order). */
+    val multicast: Bandwidth = Bandwidth(aggregates.sumOf { it.without(null).rate.bitsPerSecond })
+
+    /** Rate of every queue in bps, by position. */
+    val demand = LongArray(port.queues.size) { i -> (aggregates[i].without(null).rate + port.background[i].rate).bitsPerSecond }
 }
 
 /** The part of an [Evaluation] that depends on the [delivery] of one round. */
@@ -621,61 +762,55 @@ private class Round(
 ) {
     val state: NetworkState get() = evaluation.state
     val topology: Topology get() = evaluation.topology
-    private val ingressUtilization = HashMap<InterfaceRef, Double>()
-    private val egressUtilization = HashMap<InterfaceRef, Double>()
-    private val replication = HashMap<RouterId, Pair<PacketRate, Bandwidth>>()
-    private val forwarding = HashMap<RouterId, PacketRate>()
-    private val fabric = HashMap<RouterId, FabricDemand>()
-    private val queueDemand = HashMap<Pair<InterfaceRef, Int>, Bandwidth>()
-    private val queueStreams = HashMap<Pair<InterfaceRef, Int>, QueueAggregate>()
+    private val loads = MulticastLoads(state, topology, delivery)
+    private val fabric = AtomicReferenceArray<FabricDemand?>(topology.routers.size)
+    private val ports = AtomicReferenceArray<PortRound?>(topology.interfaceRefs.size)
+
+    /** [PortRound] of the egress port numbered [port] ([Topology.interfaceNumber]). */
+    fun port(port: Int): PortRound = ports.memo(port) { PortRound(evaluation.port(port), this) }
 
     /**
-     * Profile of the streams in queue [queueId] of [ref] other than [stream], each with its burst and share of the
-     * previous round: the sum ([TrafficProfile.plus]) of all of them, with [stream]'s own part taken out again.
+     * Profile of the streams in the queue at [index] of [port] other than [stream], each with its burst and share
+     * of the previous round: the sum ([TrafficProfile.plus]) of all of them, with [stream]'s own part taken out
+     * again.
      */
     fun othersInQueue(
-        ref: InterfaceRef,
-        queueId: Int,
+        port: PortRound,
+        index: Int,
         stream: MulticastStream,
+        entry: Int,
+        slot: Int,
     ): TrafficProfile {
-        val all =
-            queueStreams.getOrPut(ref to queueId) {
-                QueueAggregate().apply { evaluation.streamsInQueue(ref, queueId).forEach { add(it.id, member(it, ref)) } }
-            }
-        val own = stream.takeIf { it.id in all.members }?.let { member(it, ref) }
+        val all = port.aggregates[index]
+        val own = stream.takeIf { it.id in all.members }?.let { member(it, evaluation.profileAtEntry(it, entry), slot) }
         return all.without(own)
     }
 
-    /** [s] as it reaches the queue of [ref] in this round. */
-    private fun member(
+    /** [s], with [profile] on the router, as it reaches the queue of its egress [slot] in this round. */
+    fun member(
         s: MulticastStream,
-        ref: InterfaceRef,
-    ): TrafficProfile = evaluation.profileAt(s, ref.routerId).copy(burst = delivery.burstAt(s, ref)).thinnedTo(delivery.offeredAt(s, ref))
+        profile: TrafficProfile,
+        slot: Int,
+    ): TrafficProfile = profile.copy(burst = delivery.burstAtSlot(s, slot)).thinnedTo(delivery.offeredAtSlot(s, slot))
 
-    fun ingressUtilization(ref: InterfaceRef): Double =
-        ingressUtilization.getOrPut(ref) { state.ingressUtilization(topology, ref, delivery) }
+    /** [NetworkState.ingressUtilization] of the interface numbered [port]. */
+    fun ingressUtilization(port: Int): Double =
+        (loads.ingress(port) + (evaluation.interfaceLoads[port]?.ingressBackgroundTraffic ?: Bandwidth.ZERO)) /
+            topology.numberedInterfaces[port].speed
 
-    fun egressUtilization(ref: InterfaceRef): Double = egressUtilization.getOrPut(ref) { state.egressUtilization(topology, ref, delivery) }
+    /** [NetworkState.egressUtilization] of the interface numbered [port]. */
+    fun egressUtilization(port: Int): Double =
+        (port(port).multicast + (evaluation.interfaceLoads[port]?.backgroundTraffic ?: Bandwidth.ZERO)) /
+            topology.numberedInterfaces[port].egressRate
 
-    /** [NetworkState.replicationDemand] and [NetworkState.replicationThroughputDemand]. */
-    fun replication(routerId: RouterId): Pair<PacketRate, Bandwidth> =
-        replication.getOrPut(routerId) {
-            state.replicationDemand(routerId, delivery) to state.replicationThroughputDemand(routerId, delivery)
-        }
+    /** [NetworkState.replicationDemand] and [NetworkState.replicationThroughputDemand] of the router numbered [router]. */
+    fun replication(router: Int): Pair<PacketRate, Bandwidth> = loads.replication(router) to loads.replicationThroughput(router)
 
-    fun forwarding(routerId: RouterId): PacketRate = forwarding.getOrPut(routerId) { state.forwardingDemand(routerId, delivery) }
+    /** [NetworkState.forwardingDemand] of the router numbered [router]. */
+    fun forwarding(router: Int): PacketRate = loads.forwarding(router) + evaluation.backgroundPacketRates[router]
 
-    fun fabric(routerId: RouterId): FabricDemand = fabric.getOrPut(routerId) { state.fabricDemand(topology, routerId, delivery) }
-
-    /** Rate of queue [queueId] on [ref]: its streams with the share that reaches it, and its background. */
-    fun queueDemand(
-        ref: InterfaceRef,
-        queueId: Int,
-    ): Bandwidth =
-        queueDemand.getOrPut(ref to queueId) {
-            evaluation.streamsInQueue(ref, queueId).map { it.bandwidth * delivery.offeredAt(it, ref) }.sum() +
-                evaluation.backgroundInQueue(ref, queueId).rate
-        }
+    /** [NetworkState.fabricDemand] of the router numbered [router]. */
+    fun fabric(router: Int): FabricDemand = fabric.memo(router) { state.fabricDemand(topology, topology.routers[router].id, delivery) }
 }
 
 /**
@@ -741,11 +876,6 @@ private class QueueAggregate {
         }
 }
 
-/** A memoised value that may be `null`. */
-private class Optional<T>(
-    val value: T?,
-)
-
 /** Where a finding applies, to find the receivers it affects. */
 private sealed interface Scope {
     data class AtRouter(
@@ -789,20 +919,36 @@ private class StreamDelayAnalysis(
 
     val streamId: String get() = stream.id
 
-    /** Share of the stream that arrives at each router the walk reached; see [StreamDelivery.arrivingAt]. */
-    val arriving = HashMap<RouterId, Double>()
+    private val layout = stream.layout
+    private val plan = context.evaluation.plan(stream)
 
-    /** Share of the stream that reaches each egress queue the walk reached; see [StreamDelivery.offeredAt]. */
-    val offered = HashMap<InterfaceRef, Double>()
+    /** Depth in bytes of the queue of each egress slot the walk reached ([Router.effectiveQueueDepth]). */
+    private val depths = LongArray(layout.slots)
 
-    /** Burst the stream brings into each egress queue the walk reached; see [StreamDelivery.burstAt]. */
-    val bursts = HashMap<InterfaceRef, DataSize>()
+    /** Entries on the path of the walk to the current one (loop detection). */
+    private val onPath = BooleanArray(layout.entries)
+
+    /** Share of the stream that arrives at each entry's router the walk reached; see [StreamDelivery.arrivingAt]. */
+    private val arriving = DoubleArray(layout.entries)
+
+    /** Share of the stream that reaches each egress slot's queue the walk reached; see [StreamDelivery.offeredAt]. */
+    private val offered = DoubleArray(layout.slots)
+
+    /** Burst in bytes the stream brings into each egress slot's queue the walk reached, else -1; see [StreamDelivery.burstAt]. */
+    private val bursts = LongArray(layout.slots) { -1 }
+
+    /** What the [walk] found, as this stream's part of the next round's delivery. */
+    val shares: StreamShares get() = StreamShares(layout, arriving, offered, bursts)
+
+    /** [StreamDelivery.distanceTo] [previous] of what the [walk] found, over this stream's tree. */
+    fun changeFrom(previous: StreamDelivery): Double = StreamDelivery(mapOf(streamId to shares)).distanceTo(previous, listOf(stream))
 
     private val findings = mutableListOf<PendingFinding>()
     private val receivers = mutableListOf<ReceiverPath>()
     private val checkedFabricCores = HashSet<RouterId>()
 
-    fun run(): StreamDelayReport {
+    /** Walks the tree: fills [arriving], [offered] and [bursts], and finds the receivers' paths and the findings. */
+    fun walk(): StreamDelayAnalysis {
         val roots = stream.entryPoints(topology)
         if (roots.isEmpty() && stream.forwarding.isNotEmpty()) {
             error(
@@ -813,7 +959,12 @@ private class StreamDelayAnalysis(
                 "the stream has no entry point: its forwarding entries form a loop",
             )
         }
-        roots.forEach { visit(it, stream.burst, emptyList(), emptySet(), 1.0) }
+        roots.forEach { visit(layout.entryIndex.getValue(it.routerId), stream.burst, emptyList(), 1.0) }
+        return this
+    }
+
+    /** The report of the [walk]: adds the findings about receivers (unreached, over budget) and resolves all. */
+    fun report(): StreamDelayReport {
         val reached = receivers.map { it.receiver }.toSet()
         val unreached =
             stream.intent
@@ -876,31 +1027,32 @@ private class StreamDelayAnalysis(
     }
 
     private fun visit(
-        entry: MulticastForwardingEntry,
+        index: Int,
         burst: DataSize,
         upstream: List<HopDelay>,
-        visited: Set<RouterId>,
         share: Double,
     ) {
-        val router = topology.router(entry.routerId)
-        arriving[router.id] = share
-        val routerLosses = routerLosses(router, entry)
-        val ingress = router.interfaceNamed(entry.incoming)
-        val onPath = visited + router.id
-        val outgoing = entry.outgoing.map(router::interfaceNamed)
-        for (out in entry.outgoing.sorted()) {
-            val hop = hop(router, ingress, router.interfaceNamed(out), outgoing, burst, routerLosses, share)
+        val entry = stream.forwarding[index]
+        val router = plan.routers[index]
+        arriving[index] = share
+        val routerLosses = routerLosses(router, entry, index)
+        val ingress = plan.ingress[index]
+        onPath[index] = true
+        val outgoing = plan.outgoing[index]
+        for (slot in layout.firstSlot[index] until layout.firstSlot[index + 1]) {
+            val hop = hop(router, ingress, plan.egress[slot], index, slot, outgoing, burst, routerLosses, share)
             val path = upstream + hop
             val link = hop.link
             if (link == null) {
                 receivers += ReceiverPath(hop.egressRef, path)
                 continue
             }
-            val next = link.otherEnd(hop.egressRef)
-            val nextEntry = stream.entryAt(next.routerId)
+            val next = plan.nextRefs[slot]!!
+            val nextIndex = plan.nextEntries[slot]
+            val nextEntry = if (nextIndex < 0) null else stream.forwarding[nextIndex]
             val branch = Scope.AtEgress(hop.egressRef)
             when {
-                next.routerId in onPath -> {
+                nextIndex >= 0 && onPath[nextIndex] -> {
                     error(FindingCode.FORWARDING_LOOP, hop.egressRef, 1.0, branch, "forwarding loop: copies return to ${next.routerId}")
                 }
 
@@ -925,10 +1077,11 @@ private class StreamDelayAnalysis(
                 }
 
                 else -> {
-                    visit(nextEntry, burstAfter(hop, burst), path, onPath, share * (1 - hop.lossRate))
+                    visit(nextIndex, burstAfter(hop, slot, burst), path, share * (1 - hop.lossRate))
                 }
             }
         }
+        onPath[index] = false
     }
 
     /**
@@ -937,24 +1090,25 @@ private class StreamDelayAnalysis(
      */
     private fun burstAfter(
         hop: HopDelay,
+        slot: Int,
         burst: DataSize,
     ): DataSize {
-        val carried = stream.bandwidth * offered.getValue(hop.egressRef)
+        val carried = stream.bandwidth * offered[slot]
         val grown = if (hop.queueingDelay.isFinite()) burst + carried.volumeIn(hop.queueingDelay) else burst
-        val router = topology.router(hop.routerId)
-        val depth = router.effectiveQueueDepth(router.interfaceNamed(hop.egress), hop.queue)
-        return maxOf(stream.packetSize, minOf(grown, depth))
+        return maxOf(stream.packetSize, minOf(grown, DataSize(depths[slot])))
     }
 
     /** Losses of the stream on [router] that apply to all its hops: ingress, replication, state tables, forwarding. */
     private fun routerLosses(
         router: Router,
         entry: MulticastForwardingEntry,
+        index: Int,
     ): Map<FindingCode, Double> {
         val losses = linkedMapOf<FindingCode, Double>()
         val scope = Scope.AtRouter(router.id)
         val ingressRef = entry.incomingRef
-        val ingressUtilization = context.ingressUtilization(ingressRef)
+        val routerNumber = plan.ports.routers[index]
+        val ingressUtilization = context.ingressUtilization(plan.ports.ingress[index])
         if (ingressUtilization > 1.0) {
             val loss = 1 - 1 / ingressUtilization
             losses[FindingCode.INGRESS_OVERLOAD] = loss
@@ -969,7 +1123,7 @@ private class StreamDelayAnalysis(
         }
 
         val replication = router.hardware.replication
-        val (rate, throughput) = context.replication(router.id)
+        val (rate, throughput) = context.replication(routerNumber)
         val replicationUtilization = maxOf(rate / replication.rate, throughput / replication.throughput)
         if (replicationUtilization > 1.0) {
             val loss = 1 - 1 / replicationUtilization
@@ -984,7 +1138,7 @@ private class StreamDelayAnalysis(
             )
         }
 
-        if (stream.id !in context.evaluation.installedStreams(router)) {
+        if (stream.id !in context.evaluation.installedStreams(routerNumber, router)) {
             losses[FindingCode.STATE_TABLE_FULL] = 1.0
             error(
                 FindingCode.STATE_TABLE_FULL,
@@ -997,7 +1151,7 @@ private class StreamDelayAnalysis(
             )
         }
 
-        val forwarding = context.forwarding(router.id)
+        val forwarding = context.forwarding(routerNumber)
         val forwardingUtilization = forwarding / router.hardware.forwardingRate
         if (forwardingUtilization > 1.0) {
             val loss = 1 - 1 / forwardingUtilization
@@ -1019,12 +1173,14 @@ private class StreamDelayAnalysis(
         router: Router,
         ingress: NetworkInterface,
         egress: NetworkInterface,
+        entry: Int,
+        slot: Int,
         outgoing: List<NetworkInterface>,
         burst: DataSize,
         routerLosses: Map<FindingCode, Double>,
         arrivingShare: Double,
     ): HopDelay {
-        val ref = router.ref(egress.name)
+        val ref = layout.slotRefs[slot]
         val scope = Scope.AtEgress(ref)
         val policy = router.qosOf(egress)
         val queue = policy.queueFor(stream.dscp)
@@ -1041,24 +1197,39 @@ private class StreamDelayAnalysis(
                 "packets of ${stream.packetSize} exceed the MTU of ${egress.mtu} B and are dropped",
             )
         }
-        if (router.crossesFabric(ingress, egress)) fabricLoss(router, ingress, egress, ref)?.let { losses[FindingCode.FABRIC_LOSS] = it }
+        if (router.crossesFabric(ingress, egress)) {
+            fabricLoss(router, plan.ports.routers[entry], ingress, egress, ref)?.let {
+                losses[FindingCode.FABRIC_LOSS] = it
+            }
+        }
         val queuedShare = arrivingShare * (1 - combinedLoss(losses.values))
-        offered[ref] = queuedShare
-        bursts[ref] = burst
+        offered[slot] = queuedShare
+        bursts[slot] = burst.bytes
 
-        val others = context.othersInQueue(ref, queue.id, stream) + context.evaluation.backgroundInQueue(ref, queue.id)
+        val port = context.port(plan.ports.egress[slot])
+        val index = port.port.indexOf(queue.id)
+        val others = context.othersInQueue(port, index, stream, entry, slot) + port.port.background[index]
         val own =
             context.evaluation
-                .profileAt(stream, router.id)
+                .profileAtEntry(stream, entry)
                 .copy(burst = burst)
                 .thinnedTo(queuedShare)
         val traffic = others + own
-        val smallestPacket = minOf(stream.packetSize, context.evaluation.smallestPacket(ref, queue.id) ?: stream.packetSize)
+        val smallestPacket = minOf(stream.packetSize, port.port.smallestPacket[index] ?: stream.packetSize)
 
-        val demand = policy.queues.associate { q -> q.id to context.queueDemand(ref, q.id) } + (queue.id to traffic.rate)
-        val packetSizes = policy.queues.associate { q -> q.id to queuePacketSize(ref, q.id, egress) } + (queue.id to smallestPacket)
-        val guaranteed = router.minimumServiceRate(egress, queue, smallestPacket)
-        val service = router.workConservingServiceRate(egress, queue, demand, packetSizes)
+        val demand = port.demand.copyOf().also { it[index] = traffic.rate.bitsPerSecond }
+        val packetSizes =
+            if (port.port.packetSizeBytes[index] == smallestPacket.bytes) {
+                port.port.packetSizeBytes
+            } else {
+                port.port.packetSizeBytes
+                    .copyOf()
+                    .also { it[index] = smallestPacket.bytes }
+            }
+        val guaranteed =
+            port.port.guaranteed[index]?.takeIf { smallestPacket == port.port.smallestPacket[index] }
+                ?: router.minimumServiceRate(egress, queue, smallestPacket)
+        val service = Bandwidth(port.port.service.rate(index, demand, packetSizes))
 
         fun bound(rate: Bandwidth) =
             router.queueingDelayBound(
@@ -1072,8 +1243,9 @@ private class StreamDelayAnalysis(
                 rate,
             )
         val queueing = bound(service)
-        val depth = router.effectiveQueueDepth(egress, queue)
-        val otherQueues = demand.filterKeys { it != queue.id }.values.sum()
+        val depth = port.port.depths[index]
+        depths[slot] = depth.bytes
+        val otherQueues = Bandwidth(demand.indices.sumOf { if (it == index) 0L else demand[it] })
 
         if (policy.queues.none { stream.dscp in it.dscp }) {
             warning(
@@ -1104,7 +1276,7 @@ private class StreamDelayAnalysis(
 
             CongestionManagement.TAIL_DROP -> {}
         }
-        val utilization = context.egressUtilization(ref)
+        val utilization = context.egressUtilization(plan.ports.egress[slot])
         if (utilization > 1.0) {
             warning(
                 FindingCode.EGRESS_OVERLOAD,
@@ -1152,9 +1324,9 @@ private class StreamDelayAnalysis(
                 "queue ${queue.name}: bursts of up to ${traffic.burst} exceed its depth $depth; up to ${percent(loss)} is dropped",
             )
         }
-        val wait = expectedWait(router, egress, queue, traffic.rate, service, burst, depth, otherQueues, queueing)
-        val skew = router.replicationSkew(ingress, egress, outgoing, stream.packetSize)
-        val cpuWait = cpuWait(router, outgoing.size)
+        val wait = expectedWait(port.port.nonPreemptionDelays[index], egress, traffic.rate, service, burst, depth, otherQueues, queueing)
+        val skew = plan.replicationSkews[slot]
+        val cpuWait = cpuWait(router, plan.ports.routers[entry], outgoing.size)
         val skewDeviation = skew / sqrt(UNIFORM_VARIANCE_DIVISOR)
         return HopDelay(
             routerId = router.id,
@@ -1162,9 +1334,9 @@ private class StreamDelayAnalysis(
             egress = egress.name,
             queue = queue,
             arrivingBurst = burst,
-            transitDelay = router.multicastTransitDelay(ingress, egress, stream.packetSize),
+            transitDelay = plan.transitDelays[slot],
             queueingDelay = queueing,
-            link = topology.linkAt(ref),
+            link = plan.links[slot],
             guaranteedQueueingDelay = bound(guaranteed),
             expectedQueueingDelay = wait.mean,
             queueingDelayDeviation = wait.deviation,
@@ -1181,25 +1353,16 @@ private class StreamDelayAnalysis(
     /** [HopDelay.replicationWait] of a packet replicated to [fanOut] ports on [router]. */
     private fun cpuWait(
         router: Router,
+        routerNumber: Int,
         fanOut: Int,
     ): Duration {
         val replication = router.hardware.replication
         if (!replication.isSoftware) return Duration.ZERO
-        val (rate, throughput) = context.replication(router.id)
+        val (rate, throughput) = context.replication(routerNumber)
         val rho = minOf(maxOf(rate / replication.rate, throughput / replication.throughput), MAX_CPU_UTILIZATION)
         val service = fanOut.toDouble() / replication.rate.packetsPerSecond
         return (service * rho / (2 * (1 - rho))).seconds
     }
-
-    /** Typical packet of queue [queueId] on [ref], for WRR: its smallest stream packet, else the background's, else the MTU. */
-    private fun queuePacketSize(
-        ref: InterfaceRef,
-        queueId: Int,
-        egress: NetworkInterface,
-    ): DataSize =
-        context.evaluation.smallestPacket(ref, queueId)
-            ?: state.interfaceLoads[ref]?.backgroundPacketSize
-            ?: egress.mtu.bytes
 
     /**
      * Expected wait of the stream's packets in its queue and its spread, see [HopDelay.expectedQueueingDelay] and
@@ -1216,9 +1379,8 @@ private class StreamDelayAnalysis(
      * full queue drained at [service]; at `ρ >= 1` the queue stays full, with that wait and no spread.
      */
     private fun expectedWait(
-        router: Router,
+        frame: Duration,
         egress: NetworkInterface,
-        queue: QueueConfig,
         rate: Bandwidth,
         service: Bandwidth,
         burst: DataSize,
@@ -1228,7 +1390,6 @@ private class StreamDelayAnalysis(
     ): Wait {
         if (service == Bandwidth.ZERO) return Wait(Duration.INFINITE, Duration.INFINITE)
         val busy = (otherQueues / egress.egressRate).coerceIn(0.0, 1.0)
-        val frame = router.nonPreemptionDelay(egress, queue)
         val blocking = frame * (busy / 2)
         val blockingDeviation = frame * sqrt(maxOf(0.0, busy / 3 - busy * busy / 4))
         val full = service.serializationDelay(depth)
@@ -1257,11 +1418,12 @@ private class StreamDelayAnalysis(
     /** Loss rate of multicast between the engines of [ingress] and [egress] on [router], recording findings; `null` if none. */
     private fun fabricLoss(
         router: Router,
+        routerNumber: Int,
         ingress: NetworkInterface,
         egress: NetworkInterface,
         at: InterfaceRef,
     ): Double? {
-        val demand = context.fabric(router.id)
+        val demand = context.fabric(routerNumber)
         val from = demand.engine(router.engineOf(ingress).id)
         val to = demand.engine(router.engineOf(egress).id)
         val toFabric = share(from.multicastLossToFabric, from.multicastToFabric)
@@ -1319,8 +1481,27 @@ private fun TrafficProfile.thinnedTo(share: Double): TrafficProfile = if (share 
 /** Most rounds of [delivery]. */
 private const val MAX_DELIVERY_ROUNDS = 50
 
-/** While the rounds of [delivery] shrink their change at least this fast, they are taken undamped. */
-private const val FAST_CONVERGENCE = 0.5
+/**
+ * [key]'s value in this memo, computed by [compute] on the first call. Reads first without locking:
+ * [ConcurrentHashMap.computeIfAbsent] locks the key's bin even when the key is present, which made concurrent
+ * analyses wait on each other.
+ */
+private inline fun <K : Any, V : Any> ConcurrentHashMap<K, V>.memo(
+    key: K,
+    crossinline compute: (K) -> V,
+): V = get(key) ?: computeIfAbsent(key) { compute(it) }
+
+/** The element at [index], computed by [compute] the first time; racing threads compute equal values, one is kept. */
+private inline fun <V : Any> AtomicReferenceArray<V?>.memo(
+    index: Int,
+    compute: () -> V,
+): V = get(index) ?: compute().let { if (compareAndSet(index, null, it)) it else get(index)!! }
+
+/** Initial capacity of the evaluation's memo maps: sized for a few thousand interfaces, so they rarely resize. */
+private const val MEMO_CAPACITY = 4096
+
+/** While the rounds of [delivery] shrink their change by at least 10 %, they are taken undamped; otherwise averaged. */
+private const val FAST_CONVERGENCE = 0.9
 
 /** [delivery] stops when no share moves by more than this. */
 private const val DELIVERY_TOLERANCE = 1e-6

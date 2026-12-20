@@ -2,6 +2,7 @@ package sk.open.topology.runtime
 
 import sk.open.topology.model.InterfaceRef
 import sk.open.topology.model.RouterId
+import sk.open.topology.model.Topology
 import sk.open.topology.units.DataSize
 import kotlin.math.abs
 
@@ -18,9 +19,7 @@ import kotlin.math.abs
  * [NetworkState.delivery] computes the actual values.
  */
 class StreamDelivery internal constructor(
-    private val arriving: Map<String, Map<RouterId, Double>>,
-    private val offered: Map<String, Map<InterfaceRef, Double>>,
-    private val bursts: Map<String, Map<InterfaceRef, DataSize>> = emptyMap(),
+    private val shares: Map<String, StreamShares>,
 ) {
     /**
      * Share of [stream] that arrives at router [routerId], in `0..1`. 1 for a stream this delivery does not
@@ -29,7 +28,10 @@ class StreamDelivery internal constructor(
     fun arrivingAt(
         stream: MulticastStream,
         routerId: RouterId,
-    ): Double = arriving[stream.id]?.let { it[routerId] ?: 0.0 } ?: 1.0
+    ): Double {
+        val known = shares[stream.id] ?: return 1.0
+        return known.layout.entryIndex[routerId]?.let { known.arriving[it] } ?: 0.0
+    }
 
     /**
      * Share of [stream] that reaches the egress queue of [egress], in `0..1`: what [arrivingAt] the router minus
@@ -39,7 +41,10 @@ class StreamDelivery internal constructor(
     fun offeredAt(
         stream: MulticastStream,
         egress: InterfaceRef,
-    ): Double = offered[stream.id]?.let { it[egress] ?: 0.0 } ?: 1.0
+    ): Double {
+        val known = shares[stream.id] ?: return 1.0
+        return known.layout.slotOf[egress]?.let { known.offered[it] } ?: 0.0
+    }
 
     /**
      * Burst [stream] brings into the egress queue of [egress]: its [MulticastStream.burst] grown by the queueing
@@ -48,7 +53,40 @@ class StreamDelivery internal constructor(
     fun burstAt(
         stream: MulticastStream,
         egress: InterfaceRef,
-    ): DataSize = bursts[stream.id]?.get(egress) ?: stream.burst
+    ): DataSize {
+        val known = shares[stream.id] ?: return stream.burst
+        return known.layout.slotOf[egress]?.let { known.burstAt(it) } ?: stream.burst
+    }
+
+    /** [arrivingAt] the router of [stream]'s entry at position [entry] of its [StreamLayout]. */
+    internal fun arrivingAtEntry(
+        stream: MulticastStream,
+        entry: Int,
+    ): Double {
+        val known = shares[stream.id] ?: return 1.0
+        val layout = stream.layout
+        return if (known.layout === layout) known.arriving[entry] else arrivingAt(stream, layout.routerIds[entry])
+    }
+
+    /** [offeredAt] the egress at position [slot] of [stream]'s [StreamLayout]. */
+    internal fun offeredAtSlot(
+        stream: MulticastStream,
+        slot: Int,
+    ): Double {
+        val known = shares[stream.id] ?: return 1.0
+        val layout = stream.layout
+        return if (known.layout === layout) known.offered[slot] else offeredAt(stream, layout.slotRefs[slot])
+    }
+
+    /** [burstAt] the egress at position [slot] of [stream]'s [StreamLayout]. */
+    internal fun burstAtSlot(
+        stream: MulticastStream,
+        slot: Int,
+    ): DataSize {
+        val known = shares[stream.id] ?: return stream.burst
+        val layout = stream.layout
+        return if (known.layout === layout) known.burstAt(slot) ?: stream.burst else burstAt(stream, layout.slotRefs[slot])
+    }
 
     /**
      * Largest difference between this and [other] over the trees of [streams]: of a share, or of a burst
@@ -57,50 +95,126 @@ class StreamDelivery internal constructor(
     internal fun distanceTo(
         other: StreamDelivery,
         streams: List<MulticastStream>,
-    ): Double =
-        streams.maxOfOrNull { s ->
-            s.forwarding.maxOfOrNull { entry ->
-                maxOf(
-                    abs(arrivingAt(s, entry.routerId) - other.arrivingAt(s, entry.routerId)),
-                    entry.outgoingRefs.maxOfOrNull { maxOf(abs(offeredAt(s, it) - other.offeredAt(s, it)), burstDistance(s, other, it)) }
-                        ?: 0.0,
-                )
-            } ?: 0.0
-        } ?: 0.0
-
-    private fun burstDistance(
-        stream: MulticastStream,
-        other: StreamDelivery,
-        egress: InterfaceRef,
     ): Double {
-        val a = burstAt(stream, egress).bytes
-        val b = other.burstAt(stream, egress).bytes
-        return if (abs(a - b) <= 1) 0.0 else abs(a - b).toDouble() / maxOf(a, b)
+        var distance = 0.0
+        for (s in streams) {
+            val layout = s.layout
+            for (i in 0 until layout.entries) distance = maxOf(distance, abs(arrivingAtEntry(s, i) - other.arrivingAtEntry(s, i)))
+            for (slot in 0 until layout.slots) {
+                distance = maxOf(distance, abs(offeredAtSlot(s, slot) - other.offeredAtSlot(s, slot)))
+                val a = burstAtSlot(s, slot).bytes
+                val b = other.burstAtSlot(s, slot).bytes
+                if (abs(a - b) > 1) distance = maxOf(distance, abs(a - b).toDouble() / maxOf(a, b))
+            }
+        }
+        return distance
     }
 
     /** This delivery without what it knows of the streams [ids]: they count as offered again. */
-    internal fun without(ids: Set<String>): StreamDelivery =
-        if (ids.isEmpty()) this else StreamDelivery(arriving - ids, offered - ids, bursts - ids)
+    internal fun without(ids: Set<String>): StreamDelivery = if (ids.isEmpty()) this else StreamDelivery(shares - ids)
 
     /** The mean of this and [other] at every point of the trees of [streams]. */
     internal fun averagedWith(
         other: StreamDelivery,
         streams: List<MulticastStream>,
-    ): StreamDelivery {
-        val arriving = HashMap<String, Map<RouterId, Double>>()
-        val offered = HashMap<String, Map<InterfaceRef, Double>>()
-        val bursts = HashMap<String, Map<InterfaceRef, DataSize>>()
-        for (s in streams) {
-            val egresses = s.forwarding.flatMap { it.outgoingRefs }
-            arriving[s.id] = s.forwarding.associate { it.routerId to (arrivingAt(s, it.routerId) + other.arrivingAt(s, it.routerId)) / 2 }
-            offered[s.id] = egresses.associateWith { (offeredAt(s, it) + other.offeredAt(s, it)) / 2 }
-            bursts[s.id] = egresses.associateWith { (burstAt(s, it) + other.burstAt(s, it)) * 0.5 }
-        }
-        return StreamDelivery(arriving, offered, bursts)
-    }
+    ): StreamDelivery =
+        StreamDelivery(
+            streams.associate { s ->
+                val layout = s.layout
+                s.id to
+                    StreamShares(
+                        layout,
+                        DoubleArray(layout.entries) { (arrivingAtEntry(s, it) + other.arrivingAtEntry(s, it)) / 2 },
+                        DoubleArray(layout.slots) { (offeredAtSlot(s, it) + other.offeredAtSlot(s, it)) / 2 },
+                        LongArray(layout.slots) { ((burstAtSlot(s, it) + other.burstAtSlot(s, it)) * 0.5).bytes },
+                    )
+            },
+        )
 
     companion object {
         /** Every stream at its full rate and initial burst everywhere. */
-        val OFFERED = StreamDelivery(emptyMap(), emptyMap())
+        val OFFERED = StreamDelivery(emptyMap())
     }
+}
+
+/**
+ * Positions in one stream's tree: its forwarding entries in order, and its egress slots, the outgoing interfaces
+ * of each entry in name order, entry after entry. Per-stream arrays ([StreamShares]) are indexed by them.
+ */
+internal class StreamLayout(
+    forwarding: List<MulticastForwardingEntry>,
+) {
+    /** Number of entries. */
+    val entries: Int = forwarding.size
+
+    /** Router of each entry. */
+    val routerIds: Array<RouterId> = Array(entries) { forwarding[it].routerId }
+
+    /** Position of the entry on each router. */
+    val entryIndex: Map<RouterId, Int> = HashMap<RouterId, Int>(entries * 2).apply { routerIds.forEachIndexed { i, r -> put(r, i) } }
+
+    /** First slot of each entry; the entry's slots end where the next entry's start (one more element at the end). */
+    val firstSlot: IntArray
+
+    /** Outgoing interface name of each slot. */
+    val slotNames: Array<String>
+
+    /** Outgoing interface of each slot. */
+    val slotRefs: Array<InterfaceRef>
+
+    /** Slot of each outgoing interface. */
+    val slotOf: Map<InterfaceRef, Int>
+
+    init {
+        val sorted = forwarding.map { it.outgoing.sorted() }
+        firstSlot = IntArray(entries + 1)
+        for (i in 0 until entries) firstSlot[i + 1] = firstSlot[i] + sorted[i].size
+        slotNames = sorted.flatten().toTypedArray()
+        slotRefs = Array(slotNames.size) { slot -> InterfaceRef(routerIds[entryOf(slot)], slotNames[slot]) }
+        slotOf = HashMap<InterfaceRef, Int>(slotRefs.size * 2).apply { slotRefs.forEachIndexed { slot, ref -> put(ref, slot) } }
+    }
+
+    /** Number of slots. */
+    val slots: Int get() = slotNames.size
+
+    /**
+     * `false` for a slot whose interface another slot also has ([slotOf] gives the other): such a slot is not
+     * counted again in the loads of the interface.
+     */
+    val canonical: BooleanArray = BooleanArray(slots) { slotOf[slotRefs[it]] == it }
+
+    private fun entryOf(slot: Int): Int {
+        var i = 0
+        while (firstSlot[i + 1] <= slot) i++
+        return i
+    }
+}
+
+/**
+ * What a [StreamDelivery] knows of one stream, by the positions of [layout]: the share [arriving] at each entry's
+ * router, the share [offered] to each slot's queue and the burst there in bytes ([bursts]; negative where the walk
+ * did not reach it).
+ */
+internal class StreamShares(
+    val layout: StreamLayout,
+    val arriving: DoubleArray,
+    val offered: DoubleArray,
+    val bursts: LongArray,
+) {
+    fun burstAt(slot: Int): DataSize? = bursts[slot].takeIf { it >= 0 }?.let(::DataSize)
+}
+
+/**
+ * The numbers in [topology] ([Topology.routerNumber], [Topology.interfaceNumber]) of what [stream]'s layout
+ * positions refer to: each entry's router and incoming interface and each slot's interface (-1 if not in
+ * [topology]).
+ */
+internal class StreamPorts(
+    topology: Topology,
+    stream: MulticastStream,
+) {
+    private val layout = stream.layout
+    val routers = IntArray(layout.entries) { topology.routerNumber(layout.routerIds[it]) }
+    val ingress = IntArray(layout.entries) { topology.interfaceNumber(stream.forwarding[it].incomingRef) }
+    val egress = IntArray(layout.slots) { topology.interfaceNumber(layout.slotRefs[it]) }
 }

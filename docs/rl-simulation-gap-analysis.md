@@ -12,17 +12,17 @@ is the roadmap built from it.
 
 The library is now **sufficient to train an agent on**: the static model is detailed where it matters, actions
 change streams the way PIM would, the background reacts to them, the evaluation gives a graded, per-receiver
-result with quantified loss, and one evaluation of a 500-stream network takes one to a few seconds.
+result with quantified loss, and one evaluation of a 500-stream network takes a fraction of a second.
 
 What is missing is mostly **around** the simulation, not in it:
 
 1. There is no **environment layer** (observation encoding, action space and masks, reward, reconfiguration
    cost); section 8 sketches the reward, but nothing implements it. This is the next step (roadmap 1).
-2. **Speed** is adequate for experiments, not for large-scale training: 0.7–2.6 s per full evaluation and about
-   as much per action at 500 streams, depending on how many delivery rounds a network needs (section 7;
-   roadmap 2).
+2. **Speed** is adequate for experiments and small-scale training: ~0.2 s per full evaluation and ~0.12 s
+   per action at 500 streams on a laptop, in parallel (~0.27 s and ~0.18 s on one thread; section 7). What is
+   left is the per-hop queueing arithmetic itself; no further speed work is planned (decision).
 3. **Realism and levers:** no known gaps in what is modelled remain open. The agent can move RPs, switch trees,
-   set static RPF routes and SPT thresholds; protection trees are the remaining lever (roadmap 3).
+   set static RPF routes and SPT thresholds; protection trees are the remaining lever (roadmap 2).
 
 Deliberately out of scope (decision): a **time dimension** (churn, load variation over time, switchover
 transients). Every state is a steady state; failures and repairs are new states.
@@ -235,10 +235,15 @@ Benchmark: `./gradlew benchmark` (`src/test/kotlin/topology/benchmark/Evaluation
 `-Prounds=…`, `-Pjfr=file` for a flight recording): a generated galaxy topology of 4 clusters (117 routers) with
 a generated state; a full evaluation of a fresh state, and an RP move with its evaluation.
 
-| Streams | Forwarding entries | Full evaluation | RP move + evaluation | Before the work below |
-|---|---|---|---|---|
-| 100 | 2 376 | 0.18 s | 0.61 s | 17.5 s / 74 s |
-| 500 | 11 961 | 0.78 s | 1.15 s | did not finish in minutes |
+| Streams | Forwarding entries | Full evaluation | RP move + evaluation | Before speed II | Before the first round of work |
+|---|---|---|---|---|---|
+| 100 | 2 320 | 0.06 s (0.07 s) | 0.05 s (0.06 s) | — | 17.5 s / 74 s |
+| 500 | 11 563 | 0.21–0.24 s (0.27 s) | 0.11–0.14 s (0.18 s) | 2.4 s / 2.4 s | did not finish in minutes |
+
+Medians, analyses in parallel (on one thread in brackets), on a 6-core, 15 W laptop CPU (i3-1215U) with nothing
+else running. Parallel runs vary most, as the CPU lowers its clock under load on all cores. The benchmark runs
+without JaCoCo: its coverage probes, written by every thread, made parallel analyses slower than one thread
+and the sequential code ~25 % slower (earlier measurements here were taken with them).
 
 What made the difference:
 
@@ -246,26 +251,89 @@ What made the difference:
   per engine, engine per slot) and `MulticastStream` (entry by router) build their lookups once. `NetworkState`
   has a lazy index of stream positions per outgoing port, incoming port, router and RP, and of loads per router
   (`streamsOut`, `streamsIn`, `streamsAt`, `streamsWithStateAt`), in stream order, so results are unchanged.
-- **Evaluation context.** One `Evaluation` per state shares the streams per queue, installed state, entry
-  routers and upstream peak rates; one `Round` per delivery round shares utilizations, replication, forwarding,
-  fabric and queue demands, and the aggregate profile of every queue (each stream takes its own part out,
-  exactly, in integer units).
+- **Evaluation context.** One `Evaluation` per state shares, per egress port, the streams, background and packet
+  sizes of every queue, and per stream its traffic profile at every router; one `Round` per delivery round shares
+  utilizations, replication, forwarding and fabric demands, and per egress port the demand and the aggregate
+  profile of every queue (each stream takes its own part out, exactly, in integer units). Hops look up their port
+  once instead of every queue's values one by one.
 - **Incremental update.** `NetworkState.withStream` updates the index for the one changed stream, and the new
   state's fixed point starts from the delivery the old state settled on, with only the changed stream starting
-  over (`withInterfaceLoads` likewise for re-routed background). The control plane uses both. A cold fixed point
-  takes ~9 rounds, a warm one 5–7.
-- **Convergence.** Adaptive damping instead of averaging every round: 26 → 9 rounds for a cold evaluation.
+  over (`withInterfaceLoads` likewise for re-routed background). The control plane uses both.
+- **Convergence.** Adaptive damping instead of averaging every round: a round is taken undamped while the
+  change shrinks by at least 10 % per round, and averaged with the previous delivery otherwise. Requiring it to
+  halve (the first rule) damped rounds that were converging steadily at ~0.5 per round: networks that needed ~20
+  rounds now need 8–9, the others stay at 5–7.
+- **Parallel analyses.** Within a round the streams' analyses only read the previous round, so they run on the
+  common fork-join pool (from 32 streams; the memos are arrays or concurrent maps that read without locking).
+  Each analysis also measures its own change for the convergence test. Results are identical to one thread
+  (`IncrementalEvaluationTest`). Off with the system property `sk.open.topology.parallelEvaluation=false`, e.g.
+  when environments already run one per core (`./gradlew benchmark -Pparallel=false`).
+- **Background re-routing.** `rerouteBackground` alternates routing and delivery. It starts from the delivery the
+  previous state settled on (not from the offered load), and stops once no interface's background moves by more
+  than 1e-6 of its speed (instead of on exact equality, which spent passes on changes of a few hundred bps): an
+  RP move takes one settle and two routings instead of 3–4 of each. `Routing.route` prepares a matrix once per
+  routing (each demand's spread over its paths, its edge shares and fabric crossings, none of which depend on
+  multicast); each pass only sets the capacities multicast leaves and shares them out.
+- **Stored derived values.** A link's delay, a receiver path's delay sums, a policy's weighted queues and a
+  stream's entry points are computed once instead of on every access (they are immutable);
+  `networkSummary` builds each router's route table once.
+- **Positions instead of keys.** Each stream has a layout (`StreamLayout`): its forwarding entries numbered, and
+  every outgoing interface of every entry numbered as a slot. A delivery holds per stream an array of arriving
+  shares by entry and arrays of offered shares and bursts by slot; the walk writes them by position, the
+  convergence test compares them by position, and the per-port context records the slots of its streams, so the
+  hot reads are array reads. Keyed reads (`arrivingAt`, `offeredAt`) remain for the single-interface
+  `NetworkState` demand functions, and positional reads fall back to them for a delivery of another layout.
+  Interfaces and routers are numbered per topology, so the per-state and per-round memos (ports, installed state,
+  fabric demands) are arrays indexed by those numbers. A per-stream plan holds
+  the routers, interfaces, links, next entries, transit delays and replication skews along the tree, and per
+  port the queues' depths, guaranteed rates and non-preemption delays are computed once per state. Loop
+  detection marks entries on the walk's path instead of copying a set per hop. Reports (unreached receivers,
+  budget findings, quality) are built in the final round only.
+- **Array fair sharing.** The prepared background matrix numbers its resources and records per resource its
+  demands and offers; progressive filling then re-sums only the resources of the demands frozen in a step (in
+  the same order, so the sums are bit-identical), and the routed loads are added up in arrays. On the parallel
+  path this took background routing from ~20 % of the main thread to ~1 %. `networkSummary` computes each port's
+  multicast once and builds route tables in parallel.
+- **Demands in one pass.** `MulticastLoads` sums the multicast egress and ingress of every interface and the
+  replication and forwarding demand of every router in one pass over the streams' positions (integer sums, so
+  equal to the per-interface functions). Each round, `networkSummary` and every background routing use it
+  instead of asking per interface and router.
+- **Service rates.** The work-conserving service rate of each port's queues has its demand-independent parts
+  (shaped rates, queues served first, weighted queues) computed once per port (`ServiceRates`); per hop it runs
+  on arrays of queue demands, with the same arithmetic in the same order as
+  `Router.workConservingServiceRate`, which now delegates to it.
 
-**Rounds depend on the network.** With sites, transit ports and neighbor addresses (2026-12-20) the benchmark's
-seed now generates a different network (12 089 forwarding entries), whose cold evaluation needs ~20 delivery
-rounds instead of 6: 2.4 s full evaluation, 2.4 s per RP move. The code per round is as fast as before. The
-previous code shows the same spread on other seeds (seeds 12 and 14: 20–22 rounds, 2.1–2.6 s; seed 13: 7 rounds,
-1.1 s), and the new code takes 6 rounds (0.7 s) on seed 14. The table above is for the earlier networks. Slow
-convergence on some networks is the main speed risk (roadmap 2).
+**Where the time goes.** An RP move is one warm settle of ~5 delivery rounds and two background routings; a full
+evaluation one cold settle of ~9 rounds. On one thread a round costs ~30 ms at 500 streams, nearly all of it the
+per-hop queueing arithmetic (traffic profiles of shared queues, service rates, delay bounds, waits, burst
+growth). Parallel analyses gain ~1.3–1.6x on the 6-core laptop, which lowers its clock under load on all cores;
+the main thread spends ~80 % of its time helping with analyses. Speed work stopped here (decision): what is left
+would need a different model, not faster code.
 
-Caveat: a warm-started evaluation may differ from a cold one within the fixed point's tolerance; a finding
+Every step of speed IV was checked with a fingerprint of the benchmark results (end-to-end reports, summaries
+and interface loads before and after RP moves): it stayed bit-identical. The same holds for speed V.
+
+**Rounds.** The first rounds of a cold evaluation change the delivery wholesale: round 0 meets structural losses
+(full state tables, MTU, RPF), the next two or three the loss cascades through shared queues. After that each
+round cuts the change 10–100 times, so acceleration of the tail (e.g. Anderson mixing) would save at most one
+round in 8–9, and was not done. Seeds of the benchmark network needed 5–22 rounds under the first damping rule;
+now 5–9.
+
+What did not help (measured, so it is not tried again):
+
+- **Dirty tracking per round** (re-analysing only streams whose inputs changed, either by router overlap or by
+  recording the exact values each analysis read). Streams are coupled through shared queues, router-wide
+  replication and fabric loads: during the fixed point nearly every stream's inputs move by more than the
+  tolerance in every round, so ≥ 95 % of the analyses ran anyway, at the cost of the bookkeeping.
+- **A larger heap** for the benchmark (2 GB instead of 512 MB): no change.
+
+**Exact mode.** A warm-started evaluation may differ from a cold one within the fixed point's tolerance; a finding
 exactly at a threshold (e.g. a port at 100 % + 1e-8) can then appear in one and not the other. Tests compare
-both on significant findings and loss rates (`IncrementalEvaluationTest`).
+both on significant findings and loss rates (`IncrementalEvaluationTest`). For reproducible rewards,
+`MulticastControlPlane(routing, exact = true)` returns states without history (`NetworkState.withoutHistory()`,
+evaluated from scratch) and re-routes the background from the offered load until it repeats exactly: the same
+state then evaluates to the same result whatever actions led to it, at about the cost of a cold evaluation per
+action.
 
 ## 8. Suggested reward composition (starting point)
 
@@ -339,19 +407,6 @@ Everything known to be open, by area. IDs are referenced by the roadmap.
 - **E2 — Reconfiguration cost.** No helper that diffs two states' forwarding (routers / entries changed by an
   action) for the ζ term.
 
-**Evaluation speed**
-
-- **P1 — Dirty tracking per round.** Every round re-analyses every stream; only streams whose queues, routers or
-  upstream shares changed by more than the tolerance need to.
-- **P2 — Parallel rounds.** Within a round the streams' analyses are independent (they read the previous round);
-  they run on one thread. The memo maps of `Evaluation` / `Round` would need to be concurrent or per thread.
-- **P3 — Background re-routing.** `Routing.route` and its fair sharing are ~17 % of an action's time and run up to
-  10 times per action; only demands crossing interfaces whose multicast changed need re-filling.
-- **P4 — History dependence.** A warm-started evaluation agrees with a cold one only within tolerance; an exact
-  mode (cold start on demand) or a tighter tolerance for warm starts may be wanted for reproducible rewards.
-- **P5 — Slow fixed points.** Some networks need ~20 delivery rounds instead of 5–7 (section 7), which triples
-  the evaluation time; better damping or acceleration (e.g. Anderson) for those would help most.
-
 **Control plane**
 
 - **C4 — Bidir-PIM, MoFRR** (protection trees).
@@ -362,10 +417,10 @@ Everything known to be open, by area. IDs are referenced by the roadmap.
 | # | Item | Leftovers | Priority | Effort |
 |---|---|---|---|---|
 | 1 | Environment layer: observations, actions and masks, reward (section 8), reconfiguration cost (no step / episode API) | E1, E2 | P0 | M |
-| 2 | Evaluation speed II: faster convergence on slow networks, dirty tracking per round, parallel analyses, incremental background re-routing; exact mode for reproducible rewards | P1–P5 | P0 | M |
-| 3 | Protection and bidirectional trees (MoFRR, Bidir-PIM) | C4 | P2 | L |
+| 2 | Protection and bidirectional trees (MoFRR, Bidir-PIM) | C4 | P2 | L |
 
-Items 1–2 are what training needs next; 3 widens the action space.
+Item 1 is what training needs next; 2 widens the action space. Evaluation speed is not on the roadmap: after
+speed V no gain worth a change is left (section 7).
 
 ### 11.1 Completed (previous roadmap)
 
@@ -378,6 +433,10 @@ Items 1–2 are what training needs next; 3 widens the action space.
 | Work-conserving service rate, quantified loss, structured findings, `ReceiverQuality` | 6 |
 | Traffic-matrix background, routed and re-routed after failures; ECMP splitting; weighted gravity; fabric engines | 5 |
 | Indices, evaluation context, incremental update; benchmark | 7 |
+| Evaluation speed II: convergence rule, warm and tolerant background re-routing, stored derived values, exact mode (P1–P5; dirty tracking measured and dropped) | 7 |
+| Evaluation speed III: parallel analyses by default, per-port evaluation context, prepared background matrix, benchmark without coverage probes (P6 analysed: no acceleration worth doing; P8 in part) | 7 |
+| Evaluation speed IV: array-based deliveries by entry and slot, per-stream walk plans, per-port static values, deferred reports, array fair sharing with incremental re-summing (P7, P9) | 7 |
+| Evaluation speed V: numbered interfaces and routers, array memos, demands in one pass (`MulticastLoads`), precomputed service rates (P10) | 7 |
 | Generator realism: bitrate tiers, DSCP, budgets, frame bursts, Zipf popularity, source sites, geography | 9 |
 | Multicast state limits and RP eligibility | 3.2 |
 | (S,G) / (*,G) state accounting, PIM-exact for shared trees (C1, C5) | 3.2 |

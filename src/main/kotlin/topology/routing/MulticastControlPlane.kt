@@ -11,7 +11,9 @@ import sk.open.topology.runtime.RpfOverride
 import sk.open.topology.runtime.StreamDelivery
 import sk.open.topology.runtime.UnicastTrafficMatrix
 import sk.open.topology.runtime.delivery
+import sk.open.topology.runtime.multicastLoads
 import sk.open.topology.units.Bandwidth
+import kotlin.math.abs
 
 /**
  * Keeps the forwarding trees of a [NetworkState] in line with the streams' [MulticastStream.intent]s, the
@@ -57,9 +59,14 @@ import sk.open.topology.units.Bandwidth
  * ```
  *
  * @property routing unicast routing the trees follow; its topology must be the one of the states.
+ * @property exact `true` to make every resulting state a function of its content alone, for reproducible rewards:
+ * states are returned [NetworkState.withoutHistory], and the background is re-routed from the offered multicast
+ * until it repeats exactly. Slower; by default the evaluation and the re-routing start where the previous state
+ * settled, and agree with the exact result within the fixed point's tolerance (1e-6 of each rate).
  */
 class MulticastControlPlane(
     val routing: Routing,
+    val exact: Boolean = false,
 ) {
     private val treeBuilder = MulticastTreeBuilder(routing)
 
@@ -154,20 +161,60 @@ class MulticastControlPlane(
      *
      * The capacity multicast leaves is computed from the multicast that actually arrives ([NetworkState.delivery]):
      * multicast dropped upstream leaves room behind it. Since the background can change what multicast loses,
-     * routing and delivery are alternated until the background stays the same (at most 10 rounds). Without
-     * multicast losses that takes one extra delivery computation.
+     * routing and delivery are alternated until the background stays the same within 1e-6 of each interface's
+     * speed (at most 10 rounds). The first pass routes around the delivery [state]'s predecessor settled on (the
+     * offered load for a fresh state), so after one action a single extra delivery computation usually suffices.
+     * With [exact], the first pass routes around the offered load and the passes go on until the background
+     * repeats exactly.
      */
     fun rerouteBackground(state: NetworkState): NetworkState {
         checkTopology(state)
-        val matrix = state.backgroundMatrix ?: return state
-        var current = routeBackground(state, matrix, StreamDelivery.OFFERED)
+        val start = if (exact) state.withoutHistory() else state
+        val matrix = start.backgroundMatrix ?: return start
+        var current = routeBackground(start, matrix, start.startingDelivery(routing.topology))
         repeat(MAX_BACKGROUND_ROUNDS) {
-            val next = routeBackground(state, matrix, current.delivery(routing.topology), evaluated = current)
-            if (next.interfaceLoads == current.interfaceLoads) return current
+            val next = routeBackground(start, matrix, current.delivery(routing.topology), evaluated = current)
+            val settled =
+                if (exact) {
+                    next.interfaceLoads == current.interfaceLoads
+                } else {
+                    sameBackground(
+                        next.interfaceLoads,
+                        current.interfaceLoads,
+                    )
+                }
+            if (settled) return finished(current)
             current = next
         }
-        return current
+        return finished(current)
     }
+
+    /** [state] as an action returns it: [NetworkState.withoutHistory] if [exact]. */
+    private fun finished(state: NetworkState) = if (exact) state.withoutHistory() else state
+
+    /**
+     * `true` if every interface's background in [a] and [b] (egress and ingress, and the parts crossing the fabric)
+     * differs by at most [BACKGROUND_TOLERANCE] of the interface's speed: further passes would only move rounding.
+     */
+    private fun sameBackground(
+        a: Map<InterfaceRef, InterfaceLoad>,
+        b: Map<InterfaceRef, InterfaceLoad>,
+    ): Boolean =
+        (a.keys + b.keys).all { ref ->
+            val x = a[ref] ?: InterfaceLoad()
+            val y = b[ref] ?: InterfaceLoad()
+            val limit =
+                routing.topology
+                    .interfaceAt(ref)
+                    .speed.bitsPerSecond * BACKGROUND_TOLERANCE
+
+            fun close(
+                p: Bandwidth?,
+                q: Bandwidth?,
+            ) = abs((p?.bitsPerSecond ?: 0L) - (q?.bitsPerSecond ?: 0L)) <= limit
+            close(x.backgroundTraffic, y.backgroundTraffic) && close(x.ingressBackgroundTraffic, y.ingressBackgroundTraffic) &&
+                close(x.backgroundFromFabric, y.backgroundFromFabric) && close(x.ingressBackgroundToFabric, y.ingressBackgroundToFabric)
+        }
 
     /**
      * [state] with [matrix] routed around the multicast [delivery] lets through. [evaluated], a state with the same
@@ -179,12 +226,13 @@ class MulticastControlPlane(
         delivery: StreamDelivery,
         evaluated: NetworkState = state,
     ): NetworkState {
+        val multicast = state.multicastLoads(routing.topology, delivery)
         val refs = routing.topology.routers.flatMap { router -> router.interfaces.map { router.ref(it.name) } }
         val routed =
             routing.route(
                 matrix,
-                multicastEgress = refs.associateWith { state.multicastEgress(it, delivery) },
-                multicastIngress = refs.associateWith { state.multicastIngress(it, delivery) },
+                multicastEgress = refs.associateWith(multicast::egress),
+                multicastIngress = refs.associateWith(multicast::ingress),
             )
         val loads = LinkedHashMap(state.interfaceLoads)
         routed.egress.forEach { (ref, egress) ->
@@ -316,6 +364,12 @@ class MulticastControlPlane(
             "State of topology '${state.topologyName}' does not belong to '${routing.topology.name}'"
         }
 }
+
+/**
+ * Background moves below this share of an interface's speed end [MulticastControlPlane.rerouteBackground]'s
+ * alternation: 10 kbps on a 10G port, like the delivery's tolerance.
+ */
+private const val BACKGROUND_TOLERANCE = 1e-6
 
 /** Most rounds of [MulticastControlPlane.rerouteBackground] alternating routing and delivery. */
 private const val MAX_BACKGROUND_ROUNDS = 10

@@ -4,6 +4,7 @@ import sk.open.topology.generator.state.NetworkStateGenerator
 import sk.open.topology.generator.topology.GalaxyTopologyGenerator
 import sk.open.topology.model.Topology
 import sk.open.topology.runtime.NetworkState
+import sk.open.topology.runtime.PARALLEL_PROPERTY
 import sk.open.topology.runtime.endToEndDelays
 import sk.open.topology.units.mbps
 import kotlin.random.Random
@@ -102,6 +103,38 @@ class IncrementalEvaluationTest {
                     assertEquals(c.expectedDelay.inWholeNanoseconds.toDouble(), w.expectedDelay.inWholeNanoseconds.toDouble(), tolerance)
                 }
             }
+        }
+    }
+
+    @Test
+    fun `a state without history evaluates exactly like a cold one`() {
+        val moved = moves(3).last()
+        val stripped = moved.withoutHistory()
+        assertEquals(moved, stripped)
+        assertEquals(fresh(moved).endToEndDelays(topology), stripped.endToEndDelays(topology))
+    }
+
+    @Test
+    fun `an exact control plane gives the same state and evaluation whatever the path`() {
+        val exact = MulticastControlPlane(Routing(topology), exact = true)
+        val id = state.streams.first { it.intent != null }.id
+        val (first, second) = exact.rendezvousPointCandidates.filter { it != state.stream(id).intent?.rendezvousPoint }.take(2)
+        val detour = exact.moveRendezvousPoint(exact.moveRendezvousPoint(state, id, first), id, second)
+        val direct = exact.moveRendezvousPoint(state, id, second)
+        assertEquals(direct, detour)
+        assertEquals(direct.endToEndDelays(topology), detour.endToEndDelays(topology))
+        assertEquals(fresh(direct).endToEndDelays(topology), detour.endToEndDelays(topology))
+    }
+
+    @Test
+    fun `parallel analyses give the same results as sequential ones`() {
+        assertTrue(state.streams.size >= 32, "enough streams to run in parallel")
+        val parallel = fresh(state).endToEndDelays(topology)
+        val previous = System.setProperty(PARALLEL_PROPERTY, "false")
+        try {
+            assertEquals(parallel, fresh(state).endToEndDelays(topology))
+        } finally {
+            if (previous == null) System.clearProperty(PARALLEL_PROPERTY) else System.setProperty(PARALLEL_PROPERTY, previous)
         }
     }
 }

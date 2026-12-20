@@ -59,15 +59,25 @@ data class NetworkSummary(
 fun NetworkState.networkSummary(topology: Topology): NetworkSummary {
     val delivery = delivery(topology)
     val linked = topology.links.flatMap { it.endpoints }
-    val utilizations = linked.map { egressUtilization(topology, it, delivery) }.sorted()
+    val loads = MulticastLoads(this, topology, delivery)
+    val multicast = linked.map(loads::egress)
+    // egressUtilization, with each port's multicast computed once.
+    val utilizations =
+        linked.indices
+            .map {
+                (multicast[it] + (interfaceLoads[linked[it]]?.backgroundTraffic ?: Bandwidth.ZERO)) /
+                    topology.interfaceAt(linked[it]).egressRate
+            }.sorted()
     val p95 = if (utilizations.isEmpty()) 0.0 else utilizations[ceil(utilizations.size * PERCENTILE).toInt() - 1]
-    val replicating = topology.routers.filter { r -> streams.any { it.fanOutAt(r.id) > 0 } }
-    val holdingState = topology.routers.filter { multicastRoutes(it.id) > 0 }
+    // Every forwarding entry has at least one outgoing interface: a router with an entry replicates.
+    val replicating = topology.routers.filter { streamsAt(it.id).isNotEmpty() }
+    val routeTables = topology.routers.map { it.id }.let { ids -> ids.zip(ids.parallelMap(::multicastRouteTable)).toMap() }
+    val holdingState = topology.routers.filter { routeTables.getValue(it.id).isNotEmpty() }
     val reports = endToEndDelays(topology)
     return NetworkSummary(
         maxLinkUtilization = utilizations.lastOrNull() ?: 0.0,
         p95LinkUtilization = p95,
-        multicastLinkBandwidth = linked.map { multicastEgress(it, delivery) }.sum(),
+        multicastLinkBandwidth = multicast.sum(),
         activeRendezvousPoints = streams.mapNotNull { it.intent?.rendezvousPoint }.toSet(),
         replicationHeadroom =
             replicating.associate { r ->
@@ -75,8 +85,8 @@ fun NetworkState.networkSummary(topology: Topology): NetworkSummary {
                 r.id to
                     1 -
                     maxOf(
-                        replicationDemand(r.id, delivery) / limits.rate,
-                        replicationThroughputDemand(r.id, delivery) / limits.throughput,
+                        loads.replication(r.id) / limits.rate,
+                        loads.replicationThroughput(r.id) / limits.throughput,
                     )
             },
         stateTableHeadroom =
@@ -85,8 +95,8 @@ fun NetworkState.networkSummary(topology: Topology): NetworkSummary {
                 r.id to
                     1 -
                     maxOf(
-                        multicastRoutes(r.id).toDouble() / limits.maxRoutes,
-                        outgoingInterfaceEntries(r.id).toDouble() / limits.maxOutgoingInterfaces,
+                        routeTables.getValue(r.id).size.toDouble() / limits.maxRoutes,
+                        routeTables.getValue(r.id).sumOf { it.outgoing.size }.toDouble() / limits.maxOutgoingInterfaces,
                     )
             },
         viewers = reports.sumOf { it.viewers.toLong() },

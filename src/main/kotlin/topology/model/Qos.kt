@@ -195,8 +195,8 @@ data class QosPolicy(
     fun servedBefore(queue: QueueConfig): List<QueueConfig> =
         queues.filter { it != queue && isPriority(it) && (!isPriority(queue) || it.id > queue.id) }
 
-    /** Queues that share bandwidth by weight; empty if every queue is a priority queue. */
-    val weightedQueues: List<QueueConfig> get() = queues.filter { !isPriority(it) }
+    /** Queues that share bandwidth by weight; empty if every queue is a priority queue. Computed once. */
+    val weightedQueues: List<QueueConfig> = queues.filter { !isPriority(it) }
 
     companion object {
         /**

@@ -34,8 +34,11 @@ tasks.register('benchmark', Test) {
         includeTags 'benchmark'
     }
     outputs.upToDateWhen { false }
+    // Coverage probes slow the code down and, written by every thread, serialize parallel evaluations.
+    jacoco.enabled = false
     systemProperty 'benchmark.streams', findProperty('streams') ?: '500'
     systemProperty 'benchmark.rounds', findProperty('rounds') ?: '10'
+    if (findProperty('parallel')) systemProperty 'sk.open.topology.parallelEvaluation', findProperty('parallel')
     if (findProperty('jfr')) {
         jvmArgs "-XX:StartFlightRecording=filename=${findProperty('jfr')},settings=profile"
     }

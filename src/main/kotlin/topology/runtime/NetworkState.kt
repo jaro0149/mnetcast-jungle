@@ -55,10 +55,10 @@ data class MulticastForwardingEntry(
     val fanOut: Int get() = outgoing.size
 
     /** [incoming] as a globally unique reference. */
-    val incomingRef: InterfaceRef get() = InterfaceRef(routerId, incoming)
+    val incomingRef: InterfaceRef = InterfaceRef(routerId, incoming)
 
     /** [outgoing] as globally unique references. */
-    val outgoingRefs: List<InterfaceRef> get() = outgoing.map { InterfaceRef(routerId, it) }
+    val outgoingRefs: List<InterfaceRef> = outgoing.map { InterfaceRef(routerId, it) }
 }
 
 /**
@@ -147,6 +147,9 @@ data class MulticastStream(
     /** Packet rate excluding framing overhead: `bandwidth / (packetSize * 8)` (`PPS_s` in the replication demand formula). */
     val packetRate: PacketRate get() = bandwidth.packetRate(packetSize)
 
+    /** Positions of [forwarding]'s entries and outgoing interfaces, for per-stream arrays; built on first use. */
+    internal val layout: StreamLayout by lazy(LazyThreadSafetyMode.PUBLICATION) { StreamLayout(forwarding) }
+
     /** The forwarding entry of this stream on [routerId], or `null` if the stream does not traverse it. */
     fun entryAt(routerId: RouterId): MulticastForwardingEntry? = entryByRouter[routerId]
 
@@ -168,9 +171,24 @@ data class MulticastStream(
      * the copies of another entry over a link of [topology]. Usually one; empty if the entries form a loop.
      */
     fun entryPoints(topology: Topology): List<MulticastForwardingEntry> {
+        entryPointCache?.let { (cachedFor, entries) -> if (cachedFor === topology) return entries }
         val fed = forwarding.flatMap { entry -> entry.outgoingRefs.mapNotNull { out -> topology.linkAt(out)?.otherEnd(out) } }.toSet()
-        return forwarding.filter { it.incomingRef !in fed }
+        return forwarding.filter { it.incomingRef !in fed }.also { entryPointCache = topology to it }
     }
+
+    /** [entryPoints] for the last topology asked about; a stream is immutable. Not part of equality or `copy`. */
+    @Volatile
+    private var entryPointCache: Pair<Topology, List<MulticastForwardingEntry>>? = null
+
+    /** The numbers in [topology] of the routers and interfaces of this stream's layout. */
+    internal fun ports(topology: Topology): StreamPorts {
+        portCache?.let { (cachedFor, ports) -> if (cachedFor === topology) return ports }
+        return StreamPorts(topology, this).also { portCache = topology to it }
+    }
+
+    /** [ports] for the last topology asked about. Not part of equality or `copy`. */
+    @Volatile
+    private var portCache: Pair<Topology, StreamPorts>? = null
 }
 
 /**
@@ -506,6 +524,18 @@ data class NetworkState(
         return next
     }
 
+    /**
+     * This state without the history that speeds up its evaluation: equal to it and keeping its lookup index, but
+     * evaluated from scratch, from every stream's offered load. Equal states without history evaluate to identical
+     * results whatever actions led to them; a warm-started state ([withStream]) only agrees within the fixed
+     * point's tolerance. States from the constructor or [copy] have no history.
+     */
+    fun withoutHistory(): NetworkState {
+        val next = copy()
+        next.indexCache = indexCache
+        return next
+    }
+
     /** Streams replicated out of interface [ref] (`S_j` in the per-link bandwidth formula), in [streams] order. */
     fun streamsOut(ref: InterfaceRef): List<MulticastStream> = index.out[ref].orEmpty().map(streams::get)
 
@@ -688,13 +718,15 @@ data class NetworkState(
         delivery: StreamDelivery = StreamDelivery.OFFERED,
     ): PacketRate {
         val multicast = streamsAt(routerId).map { it.packetRate * delivery.arrivingAt(it, routerId) }.sum()
-        val background =
-            index.loadsAt[routerId]
-                .orEmpty()
-                .mapNotNull { it.backgroundPacketRate }
-                .sum()
-        return multicast + background
+        return multicast + backgroundPacketRateAt(routerId)
     }
+
+    /** The background part of [forwardingDemand]: the known background packet rates of [routerId]'s ports. */
+    internal fun backgroundPacketRateAt(routerId: RouterId): PacketRate =
+        index.loadsAt[routerId]
+            .orEmpty()
+            .mapNotNull { it.backgroundPacketRate }
+            .sum()
 
     /**
      * Fabric load of router [routerId]: per forwarding engine and for the fabric core, including

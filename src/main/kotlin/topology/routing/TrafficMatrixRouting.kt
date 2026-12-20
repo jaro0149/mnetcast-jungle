@@ -76,6 +76,127 @@ fun Routing.route(
     multicastEgress: Map<InterfaceRef, Bandwidth> = emptyMap(),
     multicastIngress: Map<InterfaceRef, Bandwidth> = emptyMap(),
 ): RoutedTraffic {
+    val prepared = prepared(matrix)
+    val usages = prepared.usages
+    val unroutable = prepared.unroutable
+    val capacity =
+        DoubleArray(prepared.resources.size) { r ->
+            val resource = prepared.resources[r]
+            val iface = topology.interfaceAt(resource.ref)
+            val (rate, multicast) =
+                when {
+                    !resource.egress -> {
+                        iface.speed.bitsPerSecond.toDouble() to multicastIngress[resource.ref]
+                    }
+
+                    topology.linkAt(resource.ref) != null -> {
+                        iface.egressRate.bitsPerSecond * matrix.maximumLinkUtilization to multicastEgress[resource.ref]
+                    }
+
+                    else -> {
+                        iface.egressRate.bitsPerSecond.toDouble() to multicastEgress[resource.ref]
+                    }
+                }
+            maxOf(0.0, rate - (multicast?.bitsPerSecond ?: 0L))
+        }
+    val fraction = fairShares(prepared, capacity)
+
+    // Rates per resource and per fabric port, added up in demand order (as the per-interface sums always were).
+    val load = DoubleArray(prepared.resources.size)
+    val fromFabric = DoubleArray(prepared.fabricRefs.size)
+    val toFabric = DoubleArray(prepared.fabricRefs.size)
+    val seenFrom = BooleanArray(prepared.fabricRefs.size)
+    val seenTo = BooleanArray(prepared.fabricRefs.size)
+    val carried =
+        usages.mapIndexed { u, usage ->
+            val demand = usage.demand
+            val rate = demand.rate.bitsPerSecond * fraction[u]
+            val uses = prepared.usesOf[u]
+            for (k in uses.indices) load[uses[k]] += rate * prepared.shares[u][k]
+            if (rate > 0.0) {
+                val from = prepared.fromFabricOf[u]
+                for (k in from.indices) {
+                    fromFabric[from[k]] += rate * usage.fromFabric[k].second
+                    seenFrom[from[k]] = true
+                }
+                val to = prepared.toFabricOf[u]
+                for (k in to.indices) {
+                    toFabric[to[k]] += rate * usage.toFabric[k].second
+                    seenTo[to[k]] = true
+                }
+            }
+            demand.copy(rate = Bandwidth(floor(rate).toLong()))
+        }
+
+    fun at(
+        ref: InterfaceRef,
+        egress: Boolean,
+    ) = prepared.number[Resource(ref, egress)]?.let { load[it] } ?: 0.0
+
+    val refs = topology.routers.flatMap { router -> router.interfaces.map { router.ref(it.name) } }
+    val egressRates = refs.associateWith { Bandwidth(at(it, egress = true).roundToLong()) }
+    val ingressRates =
+        refs.associateWith { ref ->
+            val peer = topology.linkAt(ref)?.otherEnd(ref)
+            if (peer != null) egressRates.getValue(peer) else Bandwidth(at(ref, egress = false).roundToLong())
+        }
+
+    fun rates(
+        of: DoubleArray,
+        seen: BooleanArray,
+    ) = prepared.fabricRefs.indices
+        .filter { seen[it] && of[it] > 0.0 }
+        .associate { prepared.fabricRefs[it] to Bandwidth(of[it].roundToLong()) }
+    return RoutedTraffic(egressRates, ingressRates, carried, unroutable, rates(fromFabric, seenFrom), rates(toFabric, seenTo))
+}
+
+/**
+ * What [route] prepares of matrix, whatever the multicast load: every routable demand with the resources it uses
+ * and its fabric crossings, the unroutable demands, and all resources used. Kept on the routing for the last
+ * matrix (by identity), since the control plane routes the same matrix again and again.
+ */
+private class PreparedMatrix(
+    val usages: List<DemandUsage>,
+    val unroutable: List<TrafficDemand>,
+) {
+    /** Every resource used, numbered in order of first use. */
+    val resources: List<Resource> = usages.flatMap { usage -> usage.uses.map { it.first } }.distinct()
+
+    /** Number of each resource in [resources]. */
+    val number: Map<Resource, Int> = resources.withIndex().associate { (i, r) -> r to i }
+
+    /** Per demand, the number of each resource it uses and the share of its rate there (as [DemandUsage.uses]). */
+    val usesOf: Array<IntArray> = Array(usages.size) { u -> IntArray(usages[u].uses.size) { number.getValue(usages[u].uses[it].first) } }
+    val shares: Array<DoubleArray> = Array(usages.size) { u -> DoubleArray(usages[u].uses.size) { usages[u].uses[it].second } }
+
+    /** Per resource, the demands using it (with repetition, one per use) and their offered rate there, in demand order. */
+    val users: Array<IntArray>
+    val offers: Array<DoubleArray>
+
+    /** Every interface a demand crosses a fabric towards or from, numbered; and per demand the numbers it does. */
+    val fabricRefs: List<InterfaceRef> = usages.flatMap { u -> u.fromFabric.map { it.first } + u.toFabric.map { it.first } }.distinct()
+    private val fabricNumber = fabricRefs.withIndex().associate { (i, r) -> r to i }
+    val fromFabricOf: Array<IntArray> =
+        Array(usages.size) { u -> IntArray(usages[u].fromFabric.size) { fabricNumber.getValue(usages[u].fromFabric[it].first) } }
+    val toFabricOf: Array<IntArray> =
+        Array(usages.size) { u -> IntArray(usages[u].toFabric.size) { fabricNumber.getValue(usages[u].toFabric[it].first) } }
+
+    init {
+        val userLists = Array(resources.size) { ArrayList<Int>() }
+        val offerLists = Array(resources.size) { ArrayList<Double>() }
+        usages.forEachIndexed { u, usage ->
+            for (k in usesOf[u].indices) {
+                userLists[usesOf[u][k]] += u
+                offerLists[usesOf[u][k]] += usage.demand.rate.bitsPerSecond * shares[u][k]
+            }
+        }
+        users = Array(resources.size) { userLists[it].toIntArray() }
+        offers = Array(resources.size) { offerLists[it].toDoubleArray() }
+    }
+}
+
+private fun Routing.prepared(matrix: UnicastTrafficMatrix): PreparedMatrix {
+    preparedMatrix?.let { (cachedFor, prepared) -> if (cachedFor === matrix) return prepared as PreparedMatrix }
     val sharesIn = matrix.ingressShares.entries.groupBy({ it.key.routerId }, { it.key to it.value })
     val sharesOut = matrix.egressShares.entries.groupBy({ it.key.routerId }, { it.key to it.value })
     val unroutable = mutableListOf<TrafficDemand>()
@@ -93,78 +214,32 @@ fun Routing.route(
             spread.egress.map { (ref, share) -> Resource(ref, egress = true) to share } +
                 edgeOut.map { (ref, share) -> Resource(ref, egress = true) to share } +
                 edgeIn.map { (ref, share) -> Resource(ref, egress = false) to share }
-        usages += DemandUsage(demand, uses, spread.ingress + edgeIn, spread.egress + edgeOut)
+        val fromFabric = ArrayList<Pair<InterfaceRef, Double>>()
+        val toFabric = ArrayList<Pair<InterfaceRef, Double>>()
+        fabricCrossings(spread.ingress + edgeIn, spread.egress + edgeOut, fromFabric, toFabric)
+        usages += DemandUsage(demand, uses, fromFabric, toFabric)
     }
-
-    val capacity =
-        usages
-            .flatMap { usage -> usage.uses.map { it.first } }
-            .distinct()
-            .associateWith { resource ->
-                val iface = topology.interfaceAt(resource.ref)
-                val (rate, multicast) =
-                    when {
-                        !resource.egress -> {
-                            iface.speed.bitsPerSecond.toDouble() to multicastIngress[resource.ref]
-                        }
-
-                        topology.linkAt(resource.ref) != null -> {
-                            iface.egressRate.bitsPerSecond * matrix.maximumLinkUtilization to multicastEgress[resource.ref]
-                        }
-
-                        else -> {
-                            iface.egressRate.bitsPerSecond.toDouble() to multicastEgress[resource.ref]
-                        }
-                    }
-                maxOf(0.0, rate - (multicast?.bitsPerSecond ?: 0L))
-            }
-    val fraction = fairShares(usages, capacity)
-
-    val egress = HashMap<InterfaceRef, Double>()
-    val edgeIngress = HashMap<InterfaceRef, Double>()
-    val fromFabric = HashMap<InterfaceRef, Double>()
-    val toFabric = HashMap<InterfaceRef, Double>()
-    val carried =
-        usages.map { usage ->
-            val demand = usage.demand
-            val rate = demand.rate.bitsPerSecond * fraction.getValue(demand)
-            usage.uses.forEach { (resource, share) ->
-                (if (resource.egress) egress else edgeIngress).merge(resource.ref, rate * share, Double::plus)
-            }
-            if (rate > 0.0) addFabricCrossings(usage, rate, fromFabric, toFabric)
-            demand.copy(rate = Bandwidth(floor(rate).toLong()))
-        }
-
-    val refs = topology.routers.flatMap { router -> router.interfaces.map { router.ref(it.name) } }
-    val egressRates = refs.associateWith { Bandwidth((egress[it] ?: 0.0).roundToLong()) }
-    val ingressRates =
-        refs.associateWith { ref ->
-            val peer = topology.linkAt(ref)?.otherEnd(ref)
-            if (peer != null) egressRates.getValue(peer) else Bandwidth((edgeIngress[ref] ?: 0.0).roundToLong())
-        }
-
-    fun rates(of: Map<InterfaceRef, Double>) = of.filterValues { it > 0.0 }.mapValues { Bandwidth(it.value.roundToLong()) }
-    return RoutedTraffic(egressRates, ingressRates, carried, unroutable, rates(fromFabric), rates(toFabric))
+    return PreparedMatrix(usages, unroutable).also { preparedMatrix = matrix to it }
 }
 
 /**
- * Adds to [fromFabric] and [toFabric] the parts of [usage]'s [rate] that cross the switch fabric of each router
- * it passes, from its in and out fractions per interface (see [route]).
+ * Adds to [fromFabric] and [toFabric] the parts of a demand's rate that cross the switch fabric of each router it
+ * passes, from its fractions [arrivingAt] and [leavingAt] each interface (see [route]).
  */
-private fun Routing.addFabricCrossings(
-    usage: DemandUsage,
-    rate: Double,
-    fromFabric: MutableMap<InterfaceRef, Double>,
-    toFabric: MutableMap<InterfaceRef, Double>,
+private fun Routing.fabricCrossings(
+    arrivingAt: Map<InterfaceRef, Double>,
+    leavingAt: Map<InterfaceRef, Double>,
+    fromFabric: MutableList<Pair<InterfaceRef, Double>>,
+    toFabric: MutableList<Pair<InterfaceRef, Double>>,
 ) {
-    val routers = (usage.arriving.keys + usage.leaving.keys).map { it.routerId }.toSet()
+    val routers = (arrivingAt.keys + leavingAt.keys).map { it.routerId }.toSet()
     for (routerId in routers) {
         val router = topology.router(routerId)
         if (router.hardware.forwardingEngines.size < 2) continue
 
         fun engineOf(ref: InterfaceRef) = router.engineOf(router.interfaceNamed(ref.interfaceName)).id
-        val arriving = usage.arriving.filterKeys { it.routerId == routerId }
-        val leaving = usage.leaving.filterKeys { it.routerId == routerId }
+        val arriving = arrivingAt.filterKeys { it.routerId == routerId }
+        val leaving = leavingAt.filterKeys { it.routerId == routerId }
         // Traffic entering or leaving on no port (a transit gateway, or the demand's own router without shares).
         val total = maxOf(arriving.values.sum(), leaving.values.sum())
         if (total <= 0.0) continue
@@ -172,11 +247,11 @@ private fun Routing.addFabricCrossings(
         val leavingOn = leaving.entries.groupBy({ engineOf(it.key) }, { it.value }).mapValues { it.value.sum() }
         leaving.forEach { (ref, out) ->
             val fromOtherEngines = total - (arrivingOn[engineOf(ref)] ?: 0.0)
-            fromFabric.merge(ref, rate * out * fromOtherEngines / total, Double::plus)
+            fromFabric += ref to out * fromOtherEngines / total
         }
         arriving.forEach { (ref, inShare) ->
             val toOtherEngines = total - (leavingOn[engineOf(ref)] ?: 0.0)
-            toFabric.merge(ref, rate * inShare * toOtherEngines / total, Double::plus)
+            toFabric += ref to inShare * toOtherEngines / total
         }
     }
 }
@@ -188,46 +263,88 @@ private data class Resource(
 )
 
 /**
- * The resources a demand uses, each with the fraction of the demand's rate that passes there, and the fraction
- * [arriving] on and [leaving] each interface (links and edge ports), for the fabric crossings.
+ * The resources a demand uses, each with the fraction of the demand's rate that passes there, and the fractions of
+ * its rate that cross a fabric towards ([fromFabric]) or from ([toFabric]) each interface.
  */
 private data class DemandUsage(
     val demand: TrafficDemand,
     val uses: List<Pair<Resource, Double>>,
-    val arriving: Map<InterfaceRef, Double> = emptyMap(),
-    val leaving: Map<InterfaceRef, Double> = emptyMap(),
+    val fromFabric: List<Pair<InterfaceRef, Double>> = emptyList(),
+    val toFabric: List<Pair<InterfaceRef, Double>> = emptyList(),
 )
 
 /**
- * Weighted max-min fair fraction of its offered rate that each demand gets (progressive filling). Every step
- * raises the common fraction `t` of the unfrozen demands to the first point where a resource reaches its
- * [capacity] (`(capacity - frozen load) / unfrozen offered load`) or `t` reaches 1, and freezes the demands
- * using those resources.
+ * Weighted max-min fair fraction of its offered rate that each demand gets (progressive filling), by position in
+ * usages. Every step raises the common fraction `t` of the unfrozen demands to the first point where a resource
+ * reaches its [capacity] (`(capacity - frozen load) / unfrozen offered load`) or `t` reaches 1, and freezes the
+ * demands using those resources.
+ *
+ * Resources are numbered, each with its demands' contributions in usages order; after a step only the resources
+ * of the demands just frozen are summed again (in that order, so the sums are the same as summing from scratch).
  */
 private fun fairShares(
-    usages: List<DemandUsage>,
-    capacity: Map<Resource, Double>,
-): Map<TrafficDemand, Double> {
-    val fraction = HashMap<TrafficDemand, Double>()
-    val frozenLoad = HashMap<Resource, Double>()
-    var active = usages
-    while (active.isNotEmpty()) {
-        val activeLoad = HashMap<Resource, Double>()
-        active.forEach { (demand, uses, _, _) ->
-            uses.forEach { (resource, share) -> activeLoad.merge(resource, demand.rate.bitsPerSecond * share, Double::plus) }
+    prepared: PreparedMatrix,
+    capacity: DoubleArray,
+): DoubleArray {
+    val usages = prepared.usages
+    val resourceCount = prepared.resources.size
+    val active = BooleanArray(usages.size) { true }
+    val activeUsers = IntArray(resourceCount) { prepared.users[it].size }
+    val activeLoad = DoubleArray(resourceCount)
+    val frozenLoad = DoubleArray(resourceCount)
+
+    fun sumActive(r: Int) {
+        var sum = 0.0
+        var first = true
+        val users = prepared.users[r]
+        val offers = prepared.offers[r]
+        for (k in users.indices) {
+            if (!active[users[k]]) continue
+            sum = if (first) offers[k] else sum + offers[k]
+            first = false
         }
-        val saturation =
-            activeLoad
-                .filterValues { it > 0.0 }
-                .mapValues { (resource, load) -> maxOf(0.0, capacity.getValue(resource) - (frozenLoad[resource] ?: 0.0)) / load }
-        val step = minOf(1.0, saturation.values.minOrNull() ?: 1.0)
-        val full = saturation.filterValues { it <= step * (1 + SATURATION_TOLERANCE) }.keys
-        val (frozen, rest) = active.partition { (_, uses, _, _) -> step >= 1.0 || uses.any { it.first in full } }
-        frozen.forEach { (demand, uses, _, _) ->
-            fraction[demand] = step
-            uses.forEach { (resource, share) -> frozenLoad.merge(resource, demand.rate.bitsPerSecond * step * share, Double::plus) }
+        activeLoad[r] = sum
+    }
+    for (r in 0 until resourceCount) sumActive(r)
+
+    val fraction = DoubleArray(usages.size)
+    var remaining = usages.size
+    val saturation = DoubleArray(resourceCount)
+    while (remaining > 0) {
+        var step = 1.0
+        for (r in 0 until resourceCount) {
+            if (activeUsers[r] == 0 || activeLoad[r] <= 0.0) continue
+            saturation[r] = maxOf(0.0, capacity[r] - frozenLoad[r]) / activeLoad[r]
+            step = minOf(step, saturation[r])
         }
-        active = rest
+        val frozen =
+            if (step >= 1.0) {
+                usages.indices.filter { active[it] }
+            } else {
+                val limit = step * (1 + SATURATION_TOLERANCE)
+                val marked = BooleanArray(usages.size)
+                for (r in 0 until resourceCount) {
+                    if (activeUsers[r] == 0 || activeLoad[r] <= 0.0 || saturation[r] > limit) continue
+                    for (u in prepared.users[r]) if (active[u]) marked[u] = true
+                }
+                usages.indices.filter { marked[it] }
+            }
+        val touched = BooleanArray(resourceCount)
+        for (u in frozen) {
+            fraction[u] = step
+            val rate = usages[u].demand.rate.bitsPerSecond
+            val uses = prepared.usesOf[u]
+            for (k in uses.indices) {
+                frozenLoad[uses[k]] += rate * step * prepared.shares[u][k]
+                touched[uses[k]] = true
+            }
+        }
+        for (u in frozen) {
+            active[u] = false
+            for (r in prepared.usesOf[u]) activeUsers[r]--
+        }
+        remaining -= frozen.size
+        for (r in 0 until resourceCount) if (touched[r]) sumActive(r)
     }
     return fraction
 }

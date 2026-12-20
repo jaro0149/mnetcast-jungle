@@ -60,6 +60,9 @@ value class Bandwidth(
     /** Scales the rate, e.g. `streamBandwidth * fanOut`. The result is rounded to whole bit/s. */
     operator fun times(factor: Number) = Bandwidth((bitsPerSecond * factor.toDouble()).roundToLong())
 
+    /** [times] without boxing [factor]. */
+    operator fun times(factor: Double) = Bandwidth((bitsPerSecond * factor).roundToLong())
+
     /** Dimensionless ratio of two rates, e.g. `demand / portSpeed` gives utilization (1.0 = 100 %). */
     operator fun div(other: Bandwidth): Double = bitsPerSecond.toDouble() / other.bitsPerSecond
 
@@ -110,7 +113,11 @@ value class Bandwidth(
      */
     fun volumeIn(interval: Duration): DataSize {
         require(interval.isFinite()) { "Interval must be finite" }
-        return DataSize((bitsPerSecond * interval.toDouble(DurationUnit.SECONDS) / 8).roundToLong())
+        // Equal to interval.toDouble(SECONDS) while the duration is held in nanoseconds (under ~146 years), without
+        // its unit conversion.
+        val nanos = interval.inWholeNanoseconds
+        val seconds = if (abs(nanos) < NANOS_HELD) nanos / NANOS_PER_SECOND else interval.toDouble(DurationUnit.SECONDS)
+        return DataSize((bitsPerSecond * seconds / 8).roundToLong())
     }
 
     /** Human-readable form with the largest fitting unit, e.g. `"1.28 Tbps"`, `"500 Mbps"`. */
@@ -142,6 +149,9 @@ value class PacketRate(
 
     /** Scales the rate, e.g. `streamPps * fanOut` = logical copies/s. Rounded to whole packets/s. */
     operator fun times(factor: Number) = PacketRate((packetsPerSecond * factor.toDouble()).roundToLong())
+
+    /** [times] without boxing [factor]. */
+    operator fun times(factor: Double) = PacketRate((packetsPerSecond * factor).roundToLong())
 
     /** Dimensionless ratio of two rates, e.g. `demand / forwardingRate`. */
     operator fun div(other: PacketRate): Double = packetsPerSecond.toDouble() / other.packetsPerSecond
@@ -175,6 +185,9 @@ value class DataSize(
 
     /** Scales the size, e.g. `perPortGuaranteed * ports`. Rounded to whole bytes. */
     operator fun times(factor: Number) = DataSize((bytes * factor.toDouble()).roundToLong())
+
+    /** [times] without boxing [factor]. */
+    operator fun times(factor: Double) = DataSize((bytes * factor).roundToLong())
 
     /** Dimensionless ratio of two sizes, e.g. queue fill level. */
     operator fun div(other: DataSize): Double = bytes.toDouble() / other.bytes
@@ -324,3 +337,8 @@ private fun humanize(
     val scaled = String.format(Locale.ROOT, "%.3f", value / factor).trimEnd('0').trimEnd('.')
     return "$scaled $unit"
 }
+
+private const val NANOS_PER_SECOND = 1e9
+
+/** Durations below this many nanoseconds (in magnitude) are held in nanoseconds by [Duration]. */
+private const val NANOS_HELD = 4_611_686_018_427_000_000L

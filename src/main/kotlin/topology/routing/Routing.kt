@@ -5,6 +5,7 @@ import sk.open.topology.model.Link
 import sk.open.topology.model.RouterId
 import sk.open.topology.model.Topology
 import sk.open.topology.runtime.MulticastStream
+import sk.open.topology.runtime.UnicastTrafficMatrix
 import sk.open.topology.units.sum
 import java.util.IdentityHashMap
 import java.util.PriorityQueue
@@ -179,6 +180,10 @@ class Routing(
     private val incoming: Map<RouterId, List<Adjacency>> = adjacencies.values.flatten().groupBy { it.to }
 
     private val distancesTo = HashMap<RouterId, Map<RouterId, Long>>()
+
+    /** The last matrix [route] prepared, with what it prepared: identical for every multicast load. */
+    @Volatile
+    internal var preparedMatrix: Pair<UnicastTrafficMatrix, Any>? = null
 
     /**
      * Cost of the shortest path from [from] to [to]: 0 for the same router, `null` if [to] cannot be reached.
