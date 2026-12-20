@@ -25,7 +25,12 @@ import kotlin.time.Duration.Companion.milliseconds
  * @property streamClasses the service classes streams are drawn from, by their [StreamClass.share]; not empty.
  * @property popularityExponent `s` of the Zipf law of stream popularity: streams are ranked at random, and the
  * subscriber target of rank `r` is proportional to `1 / r^s`, scaled so that the targets average to the mean
- * subscriber count. 0 = every stream equally popular.
+ * subscriber count. 0 = every stream equally popular. The class's [StreamClass.audience] scales it further.
+ * @property siteAffinity how strongly receivers concentrate on the same sites, `a` >= 0. The edge ports of each
+ * component are ranked at random once, and a stream picks its receivers with weights `1 / rank^a`. Receiver sets
+ * then nest like channel line-ups: popular streams reach nearly every site, niche streams mostly the
+ * high-ranked (large) sites, which therefore carry most channels. 0 = every stream picks its sites independently
+ * and uniformly.
  * @property sourceSites number of source sites (headends) per connected component: the routers with edge ports
  * that are closest to all others (by routing distance). Streams are sent from their edge ports. 0 = from any
  * edge port.
@@ -72,6 +77,7 @@ data class NetworkStateSettings(
     val streamClasses: List<StreamClass> = StreamClass.DEFAULT_MIX,
     val popularityExponent: Double = 0.8,
     val sourceSites: Int = 2,
+    val siteAffinity: Double = 1.0,
     val maximumStreamBurst: DataSize = 256.kilobytes,
     val bandwidthDeviation: Double = 0.20,
     val countDeviation: Double = 0.25,
@@ -118,6 +124,7 @@ data class NetworkStateSettings(
         require(shapedQueueBackgroundShare in 0.0..1.0) { "Shaped queue background share must be in 0..1" }
         require(popularityExponent.isFinite() && popularityExponent >= 0.0) { "Popularity exponent must be >= 0" }
         require(sourceSites >= 0) { "Source site count must not be negative" }
+        require(siteAffinity.isFinite() && siteAffinity >= 0.0) { "Site affinity must be >= 0" }
         require(maximumStreamBurst >= packetSize) { "Maximum stream burst must hold at least one packet" }
         require(burstPackets >= 1.0 && maximumBurstPackets >= burstPackets) { "Burst must be in 1..maximumBurstPackets packets" }
         require(peakRateFactor >= 1.0) { "Peak rate factor must be at least 1" }

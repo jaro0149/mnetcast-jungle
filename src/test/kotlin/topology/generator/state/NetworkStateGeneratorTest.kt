@@ -8,6 +8,9 @@ import sk.open.topology.routing.EcmpTieBreak
 import sk.open.topology.routing.FlowKey
 import sk.open.topology.routing.MulticastControlPlane
 import sk.open.topology.routing.Routing
+import sk.open.topology.routing.TestLink
+import sk.open.topology.routing.edge
+import sk.open.topology.routing.network
 import sk.open.topology.runtime.MulticastStream
 import sk.open.topology.runtime.NetworkState
 import sk.open.topology.units.Bandwidth
@@ -723,6 +726,77 @@ class NetworkStateGeneratorTest {
         assertFailsWith<IllegalArgumentException> { BackgroundClass(" ", 0, 1.0) }
     }
 
+    @Test
+    fun `shared-tree receivers are chosen for the branches of the shared tree`() {
+        // Shortest paths run s -> x -> {a, b}; a and b join the RP directly, x joins it through s.
+        // Receivers {a, b, rp} branch twice on the source tree (x, s) but once on the shared tree (rp, fan-out 3);
+        // counted on the shared tree, the third receiver after {a, b} is x (branches at rp and s).
+        val topology =
+            network(
+                TestLink("s", "x", metric = 1),
+                TestLink("x", "a", metric = 1),
+                TestLink("x", "b", metric = 1),
+                TestLink("s", "rp", metric = 2),
+                TestLink("rp", "a", metric = 3),
+                TestLink("rp", "b", metric = 3),
+                edgePorts = 1,
+                rendezvousPoints = setOf("rp"),
+            )
+        val fromS =
+            (1L..80L)
+                .map { seed ->
+                    seed to
+                        MulticastTreePlanner(topology, Random(seed), sharedTreeProbability = 1.0)
+                            .plan(subscriberTarget = 1, replicationTarget = 2, flow = FLOW)
+                }.filter { (_, plan) -> plan.source == edge("s") }
+        assertTrue(fromS.size >= 5, "${fromS.size} plans start at s")
+        fromS.forEach { (seed, plan) ->
+            assertEquals("rp", plan.rendezvousPoint)
+            assertEquals(2, plan.forwarding.count { it.fanOut > 1 }, "seed $seed: receivers ${plan.receivers}")
+        }
+    }
+
+    @Test
+    fun `audiences differ by class and receivers concentrate on line-up sites`() {
+        val topology = GalaxyTopologyGenerator(clusterCount = 2, meanGalaxySize = 10.0, meanClusterSize = 2.0, seed = 91L).generate()
+
+        fun generate(siteAffinity: Double) =
+            NetworkStateGenerator(
+                topology,
+                0.3,
+                200,
+                20.mbps,
+                12.0,
+                1.0,
+                seed = 92L,
+                settings = NetworkStateSettings(siteAffinity = siteAffinity),
+            ).generate()
+
+        val lineUps = generate(1.0)
+        // Classes are told apart by their delay budgets: TV 100-150 ms, contribution 10 ms, market data 1 ms.
+        val receivers =
+            lineUps.streams.groupBy { (it.maxDelay!!.inWholeMilliseconds >= 50) }.mapValues { (_, s) ->
+                s.map { it.intent!!.receivers.size }.average()
+            }
+        assertTrue(receivers.getValue(false) < 0.5 * receivers.getValue(true), "niche vs TV receivers: $receivers")
+
+        fun topShare(state: NetworkState) =
+            state.streams
+                .flatMap { it.intent!!.receivers }
+                .groupingBy { it }
+                .eachCount()
+                .values
+                .max()
+                .toDouble() / state.streams.size
+        val independent = generate(0.0)
+        assertTrue(
+            topShare(lineUps) > 0.4 && topShare(lineUps) > 1.5 * topShare(independent),
+            "busiest site carries ${topShare(lineUps)} of the streams with line-ups, ${topShare(independent)} without",
+        )
+        assertFailsWith<IllegalArgumentException> { NetworkStateSettings(siteAffinity = -1.0) }
+        assertFailsWith<IllegalArgumentException> { StreamClass.HD.copy(audience = 0.0) }
+    }
+
     private fun oneRouterTopology(
         name: String,
         portCount: Int,
@@ -826,12 +900,13 @@ class NetworkStateGeneratorTest {
     private companion object {
         val FLOW = FlowKey("2001:db8::1", "ff3e::1")
 
-        /** One stream class, equal popularity and sources anywhere: streams vary only around the given means. */
+        /** One stream class, equal popularity, sources and receivers anywhere: streams vary only around the given means. */
         val UNIFORM =
             NetworkStateSettings(
                 streamClasses = listOf(StreamClass("uniform", 1.0, 1.mbps, dscp = 34, maxDelay = 5.milliseconds)),
                 popularityExponent = 0.0,
                 sourceSites = 0,
+                siteAffinity = 0.0,
             )
     }
 }

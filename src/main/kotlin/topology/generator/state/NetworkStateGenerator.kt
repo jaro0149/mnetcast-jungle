@@ -1,7 +1,6 @@
 package sk.open.topology.generator.state
 
 import sk.open.topology.builder.NetworkStateBuilder
-import sk.open.topology.model.Defaults
 import sk.open.topology.model.InterfaceRef
 import sk.open.topology.model.QosPolicy
 import sk.open.topology.model.Topology
@@ -14,7 +13,6 @@ import sk.open.topology.runtime.MulticastForwardingEntry
 import sk.open.topology.runtime.NetworkState
 import sk.open.topology.units.Bandwidth
 import sk.open.topology.units.DataSize
-import sk.open.topology.units.bytes
 import java.util.Random
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -110,7 +108,8 @@ class NetworkStateGenerator(
     fun generate(): NetworkState {
         val random = seed?.let(::Random) ?: Random()
         val routing = Routing(topology, tieBreak = ecmpTieBreak)
-        val planner = MulticastTreePlanner(topology, random, routing, settings.sharedTreeProbability, settings.sourceSites)
+        val planner =
+            MulticastTreePlanner(topology, random, routing, settings.sharedTreeProbability, settings.sourceSites, settings.siteAffinity)
         val streams = planStreams(planner, random)
         val builder = NetworkStateBuilder(topology)
         addStreamProfiles(builder, streams, random)
@@ -156,6 +155,8 @@ class NetworkStateGenerator(
         // Tiers keep their ratios but are scaled so that the mix averages to the mean stream bandwidth.
         val tierScale = meanStreamBandwidth.bitsPerSecond / (classes.sumOf { it.share * it.bandwidth.bitsPerSecond } / shareTotal)
         val popularity = popularityWeights(random)
+        // Class audiences scale the subscriber targets, normalised so that the mean subscriber count is kept.
+        val meanAudience = classes.sumOf { it.share * it.audience } / shareTotal
         return List(streamCount) { index ->
             val streamClass = sampleClass(classes, shareTotal, random)
             val bandwidth =
@@ -164,7 +165,7 @@ class NetworkStateGenerator(
                     settings.bandwidthDeviation,
                     random,
                 )
-            val subscriberTarget = sampleCount(meanSubscribersPerStream * popularity[index], random)
+            val subscriberTarget = sampleCount(meanSubscribersPerStream * popularity[index] * streamClass.audience / meanAudience, random)
             val replicationTarget =
                 sampleCount(meanReplicationPointsPerStream, random)
                     .coerceAtLeast(1)
@@ -435,11 +436,6 @@ class NetworkStateGenerator(
             }
         }
     }
-
-    private fun scale(
-        bandwidth: Bandwidth,
-        fraction: Double,
-    ) = Bandwidth((bandwidth.bitsPerSecond * fraction).roundToLong())
 
     private fun sampleGaussian(
         mean: Double,

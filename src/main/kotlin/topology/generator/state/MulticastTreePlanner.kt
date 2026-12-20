@@ -17,9 +17,12 @@ import java.util.Random
  *
  * Sources are edge ports of the component's [sourceSites] most central routers with edge ports (the smallest sum
  * of routing distances to the component's other routers, ties by id), like headends near the core; with 0, any
- * edge port. Receivers are chosen inside the source's connected component, preferring receivers that add replication
- * points (routers where the source tree's paths split) until the replication-point target is met. A shared
- * tree branches elsewhere, so it may have a different number of replication points.
+ * edge port. The tree type (and the rendezvous point) is drawn first. Receivers are then chosen inside the source's
+ * connected component, preferring receivers that add replication points to that very tree (routers where its paths
+ * split; for a shared tree counted on the tree [MulticastTreeBuilder.sharedTree] builds, source branch included)
+ * until the replication-point target is met. Among equally good receivers, and once the target is met, edge ports are picked by site weight: each
+ * component's edge ports are ranked at random once, with weight `1 / rank^siteAffinity`, so streams share their
+ * high-ranked sites like channel line-ups.
  *
  * @param topology topology whose routers and physical links bound all generated paths.
  * @param random seeded random source shared with stream-profile sampling.
@@ -27,6 +30,7 @@ import java.util.Random
  * @param sharedTreeProbability chance that a stream whose component has a rendezvous point candidate uses a
  * shared tree. No random draw is made for components without candidates.
  * @param sourceSites routers per component whose edge ports send streams; 0 = every router with edge ports.
+ * @param siteAffinity exponent of the site weights; 0 = uniform choice (no random draw is made for the ranking).
  */
 internal class MulticastTreePlanner(
     private val topology: Topology,
@@ -34,6 +38,7 @@ internal class MulticastTreePlanner(
     private val routing: Routing = Routing(topology),
     private val sharedTreeProbability: Double = 0.0,
     private val sourceSites: Int = 0,
+    private val siteAffinity: Double = 0.0,
 ) {
     private val treeBuilder = MulticastTreeBuilder(routing)
     private val componentByRouter: Map<String, Int> = componentsOf(routing)
@@ -72,8 +77,15 @@ internal class MulticastTreePlanner(
         val upstream = RpfParents(root, flow)
         val availableReceivers = availableReceivers(source, rootComponent)
         val receiverCount = receiverCount(subscriberTarget, replicationTarget, availableReceivers.size)
-        val receivers = selectReceivers(availableReceivers, receiverCount, replicationTarget, upstream)
         val rendezvousPoint = sampleRendezvousPoint(rootComponent)
+        // A shared tree branches where it really would, source branch included: count on the tree itself.
+        val branches: (List<InterfaceRef>) -> Int =
+            if (rendezvousPoint == null) {
+                { replicationPointCount(it, upstream) }
+            } else {
+                { treeBuilder.sharedTree(source, rendezvousPoint, it, flow).replicationPoints.size }
+            }
+        val receivers = selectReceivers(availableReceivers, receiverCount, replicationTarget, branches)
         val tree =
             rendezvousPoint?.let { treeBuilder.sharedTree(source, it, receivers, flow) }
                 ?: treeBuilder.sourceTree(source, receivers, flow)
@@ -144,24 +156,48 @@ internal class MulticastTreePlanner(
         available: List<InterfaceRef>,
         receiverCount: Int,
         replicationTarget: Int,
-        upstream: RpfParents,
+        branches: (List<InterfaceRef>) -> Int,
     ): List<InterfaceRef> {
         val candidates = shuffled(available).toMutableList()
         val selected = mutableListOf<InterfaceRef>()
         while (selected.size < receiverCount) {
-            if (replicationPointCount(selected, upstream) >= replicationTarget) {
-                selected += candidates.removeAt(random.nextInt(candidates.size))
+            if (branches(selected) >= replicationTarget) {
+                selected += candidates.removeAt(pick(candidates.indices.toList(), candidates))
             } else {
                 val scores =
                     candidates.mapIndexed { index, candidate ->
-                        index to replicationPointCount(selected + candidate, upstream)
+                        index to branches(selected + candidate)
                     }
                 val bestScore = scores.maxOf { it.second }
                 val bestIndices = scores.filter { it.second == bestScore }.map { it.first }
-                selected += candidates.removeAt(bestIndices[random.nextInt(bestIndices.size)])
+                selected += candidates.removeAt(pick(bestIndices, candidates))
             }
         }
         return selected
+    }
+
+    /** One of [indices] into [candidates]: uniformly, or by [siteWeight] with a [siteAffinity]. */
+    private fun pick(
+        indices: List<Int>,
+        candidates: List<InterfaceRef>,
+    ): Int {
+        if (siteAffinity == 0.0) return indices[random.nextInt(indices.size)]
+        val total = indices.sumOf { siteWeight.getValue(candidates[it]) }
+        var draw = random.nextDouble() * total
+        for (index in indices) {
+            draw -= siteWeight.getValue(candidates[index])
+            if (draw < 0.0) return index
+        }
+        return indices.last()
+    }
+
+    /** Weight `1 / rank^siteAffinity` of every edge port, ranked at random within its component. */
+    private val siteWeight: Map<InterfaceRef, Double> by lazy {
+        endpointPorts
+            .groupBy { componentByRouter.getValue(it.routerId) }
+            .values
+            .flatMap { ports -> shuffled(ports).mapIndexed { rank, port -> port to 1.0 / Math.pow(rank + 1.0, siteAffinity) } }
+            .toMap()
     }
 
     /** Routers where the source tree to [receivers] would branch: those with at least two outgoing interfaces. */
