@@ -38,7 +38,7 @@ tasks.register('benchmark', Test) {
     jacoco.enabled = false
     systemProperty 'benchmark.streams', findProperty('streams') ?: '500'
     systemProperty 'benchmark.rounds', findProperty('rounds') ?: '10'
-    if (findProperty('parallel')) systemProperty 'sk.open.topology.parallelEvaluation', findProperty('parallel')
+    if (findProperty('parallel')) systemProperty 'sk.open.mnetcast.jungle.simulator.parallelEvaluation', findProperty('parallel')
     if (findProperty('jfr')) {
         jvmArgs "-XX:StartFlightRecording=filename=${findProperty('jfr')},settings=profile"
     }
@@ -55,12 +55,12 @@ jacocoTestReport {
     }
     classDirectories.setFrom(files(classDirectories.files.collect { directory ->
         fileTree(dir: directory, includes: [
-            'sk/open/topology/builder/**',
-            'sk/open/topology/env/**',
-            'sk/open/topology/generator/**',
-            'sk/open/topology/model/**',
-            'sk/open/topology/routing/**',
-            'sk/open/topology/runtime/**',
+            'sk/open/mnetcast/jungle/simulator/builder/**',
+            'sk/open/mnetcast/jungle/simulator/env/**',
+            'sk/open/mnetcast/jungle/simulator/generator/**',
+            'sk/open/mnetcast/jungle/simulator/model/**',
+            'sk/open/mnetcast/jungle/simulator/routing/**',
+            'sk/open/mnetcast/jungle/simulator/runtime/**',
         ])
     }))
 }
@@ -79,7 +79,7 @@ jacocoTestCoverageVerification {
     }
     classDirectories.setFrom(files(classDirectories.files.collect { directory ->
         fileTree(dir: directory, includes: [
-            'sk/open/topology/**',
+            'sk/open/mnetcast/jungle/simulator/**',
         ])
     }))
 }

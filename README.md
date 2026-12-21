@@ -64,7 +64,7 @@ episode starts and ends.
 
 ### Key services
 
-All source lives under `simulator/src/main/kotlin/topology/` (package `sk.open.topology.*`).
+All source lives under `simulator/src/main/kotlin/` (package `sk.open.mnetcast.jungle.simulator.*`).
 
 | Package | Role |
 |---|---|
