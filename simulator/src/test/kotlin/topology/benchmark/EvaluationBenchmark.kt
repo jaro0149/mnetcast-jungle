@@ -1,6 +1,9 @@
 package sk.open.topology.benchmark
 
 import org.junit.jupiter.api.Tag
+import sk.open.topology.env.ActionMasker
+import sk.open.topology.env.EnvironmentAction.MoveRendezvousPoint
+import sk.open.topology.env.MulticastEnvironment
 import sk.open.topology.generator.state.NetworkStateGenerator
 import sk.open.topology.generator.topology.GalaxyTopologyGenerator
 import sk.open.topology.model.Topology
@@ -16,7 +19,8 @@ import kotlin.test.assertTrue
 
 /**
  * Times the evaluation an RL agent runs per step on a generated network: a full evaluation of a fresh state, and a
- * control-plane action (moving one stream's rendezvous point) followed by its evaluation.
+ * control-plane action (moving one stream's rendezvous point) followed by its evaluation, and one step of the
+ * environment layer ([MulticastEnvironment]) and the cost of the masks' lookahead per kind of action.
  *
  * Not part of `test`; run with `./gradlew benchmark` (`-Pstreams=…` and `-Prounds=…` change the size). Results are
  * printed, nothing is asserted about speed.
@@ -54,6 +58,33 @@ class EvaluationBenchmark {
         time("RP move + evaluation", ROUNDS) {
             current = control.moveRendezvousPoint(current, withIntent.random(random), candidates.random(random))
             evaluate(topology, current)
+        }
+
+        // One environment step as a training loop runs it: observe, mask, then a random allowed RP move and its reward.
+        val env = MulticastEnvironment(topology, state, control)
+        val moves =
+            env.actionSpace.actions.indices
+                .filter { env.actionSpace[it] is MoveRendezvousPoint }
+        println("action space: ${env.actionSpace.size} actions, ${moves.size} RP moves")
+        current = state
+        time("environment step (observe + mask + RP move + reward)", ROUNDS) {
+            env.observe(current)
+            val mask = env.mask(current)
+            current = env.apply(current, moves.filter { mask[it] }.random(random)).after
+        }
+        // Lookahead per kind of action, over the actions the plain mask allows.
+        val lookahead = ActionMasker(control, lookahead = true)
+        val allowed =
+            env
+                .mask(current)
+                .withIndex()
+                .filter { it.value }
+                .map { env.actionSpace[it.index] }
+        allowed.groupBy { it::class.simpleName }.forEach { (kind, actions) ->
+            val start = System.nanoTime()
+            val masked = actions.count { lookahead.reason(current, it) != null }
+            val perAction = (System.nanoTime() - start) / 1e3 / actions.size
+            println("lookahead $kind: ${actions.size} actions, $masked masked, %.0f µs per action".format(perAction))
         }
     }
 

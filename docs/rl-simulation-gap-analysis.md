@@ -12,12 +12,14 @@ is the roadmap built from it.
 
 The library is now **sufficient to train an agent on**: the static model is detailed where it matters, actions
 change streams the way PIM would, the background reacts to them, the evaluation gives a graded, per-receiver
-result with quantified loss, and one evaluation of a 500-stream network takes a fraction of a second.
+result with quantified loss, and one evaluation of a 500-stream network takes a fraction of a second. The
+**environment layer** (`env/`, section 8) turns it into what a training loop consumes: observations, a numbered
+action space with masks, the reward and the reconfiguration cost of an action.
 
-What is missing is mostly **around** the simulation, not in it:
+Where things stand:
 
-1. There is no **environment layer** (observation encoding, action space and masks, reward, reconfiguration
-   cost); section 8 sketches the reward, but nothing implements it. This is the next step (roadmap 1).
+1. The **environment layer** exists (section 8): one state maps to one observation and mask, one action to the
+   next state, its reconfiguration and its reward. There is deliberately no step / episode API (no time, see below).
 2. **Speed** is adequate for experiments and small-scale training: ~0.15 s per full evaluation and ~0.1 s
    per action at 500 streams on a laptop, in parallel (~0.19 s and ~0.13 s on one thread; section 7). What is
    left is mostly the per-hop queueing arithmetic itself.
@@ -39,6 +41,7 @@ transients). Every state is a steady state; failures and repairs are new states.
 | Evaluation | `runtime/StreamDelay.kt`, `NetworkSummary.kt`, `MulticastLoads.kt`, `FabricDemand.kt`, `Protection.kt` | Per-stream, per-receiver delay, jitter and loss; network summary; demand functions; single-failure protection |
 | Builders | `builder/` | DSL: `topology { … }`, `networkState(topology) { … }` |
 | Generators | `generator/topology/`, `generator/state/` | Seeded galaxy topologies and network states, all distributions in public settings |
+| Environment | `env/` | Observations, action space and masks, reward, reconfiguration cost (section 8) |
 
 Strengths worth keeping:
 
@@ -419,22 +422,81 @@ evaluated from scratch) and re-routes the background from the offered load until
 state then evaluates to the same result whatever actions led to it, at about the cost of a cold evaluation per
 action.
 
-## 8. Suggested reward composition (starting point)
+## 8. Environment layer (`env/`)
 
-Per step, over all streams `s` and receivers `r` weighted by their viewers `w_r` (`ReceiverQuality.viewers`):
+The layer between the simulation and a learner. It holds no state between calls: a state maps to an observation
+and a mask, a state and an action to the next state and its reward. Where an episode starts and ends, and which
+state an action is taken in (e.g. resetting to a generated state, or to `rebuildAll` after a failure), is the
+caller's choice; there is no step / episode API, as there is no time (section 1).
 
-```
-reward = − Σ w_r · [ α·lossRate(r) + β·max(0, expectedDelay(r) − budget_s)/budget_s + γ·jitter(r)/budget_s ]
-         − δ · Σ_links multicast bandwidth (efficiency, NetworkSummary.multicastLinkBandwidth)
-         − ε · max link/engine/replication utilization above a threshold (headroom)
-         − ζ · reconfiguration cost of the action (routers whose entries changed)
-         − η · viewers a single failure would cut off (NetworkSummary.unprotectedViewers)
-```
+- **`MulticastEnvironment(topology, initial, control, actionSpace, reward, masker, encoder)`**: `observe(state)`,
+  `mask(state)`, `apply(state, action or index)` → `Transition(before, action, after, reconfiguration, reward,
+  metrics)`, `rewardOf(state)`. Observing, masking and rewarding one state evaluate it once (`StateMetrics`, kept
+  for the last state asked about), so observing `transition.after` costs nothing extra.
+- **`StateMetrics(state, routing)`**: the evaluation the observation and the reward share, lazily: reports,
+  `networkSummary`, delivery, protection, multicast loads, fabric demand per router, and per router replication,
+  forwarding, fabric and state-table utilization; `maxUtilization` over links, fabrics and replication.
+- **Actions** (`EnvironmentAction`): `NoOp`; per stream `MoveRendezvousPoint`, `UseSourceTree`, `SetBidirectional`;
+  per router `SetMofrr`, `SetSptThreshold`, `SetRpfOverride`, `RemoveRpfOverride`. Each is carried out by the
+  control plane (`applyTo(state, control)`). Joins and leaves are not actions: they are what users do.
+- **Action space** (`ActionSpace.of(topology, state, ActionSpaceSettings)`): the actions numbered in a fixed order,
+  the same index meaning the same action in every state with the same streams: no-op; per stream source tree, an RP
+  move per candidate, bidirectional on and off; per router MoFRR on and off; per last-hop router (one with endpoint
+  ports) one SPT threshold per configured level (default: never, always); per router and upstream (the streams'
+  source routers and the RP candidates) a removal and a static RPF route per adjacent neighbor. Each group can be
+  turned off. On the benchmark network (117 routers, 15 RP candidates, 500 streams) this is 20 241 actions, 7 500
+  of them RP moves.
+- **Masks** (`ActionMasker(control, lookahead)`, `mask(state, space)`, `reason(state, action)` → `MaskReason`).
+  Always masked: unknown streams or routers, streams without an intent, actions that change nothing, RPs that are
+  not live candidates or cannot reach the source, bidirectional trees without an RP, failed routers, static RPF
+  routes over a link that does not work. With `lookahead` each remaining action's trees are built (nothing is
+  evaluated) and the action is masked if it loses receivers (`RECEIVERS_LOST`: RPF loops), overflows a state table
+  that fitted (`STATE_TABLE_OVERFLOW`; the table is rebuilt only where the new routes could reach the limit), or is
+  a router action that changes no tree (`NO_EFFECT`). Hard violations are thus kept out of the policy's choice
+  rather than penalised in the reward. Lookahead cost per action on the benchmark network: 20–30 µs
+  for RP moves and source trees, ~130 µs for bidirectional switches, ~0.2 ms for a static RPF route, ~2 ms for an
+  SPT threshold and ~6 ms for MoFRR (which rebuilds every stream on the router); the whole space ~2.5 s. It masks
+  about three quarters of the static RPF routes the plain mask allows. So mask the whole space without lookahead
+  every step, and check the chosen action (or the space once per episode) with it.
+- **Observation** (`ObservationEncoder.encode(metrics)` → `Observation`): feature tables (`FeatureTable`, row-major
+  floats with names) per router (16 features: RP candidate, failed, RP of how many streams, MoFRR, SPT threshold,
+  streams and replicating streams there, replication / forwarding / fabric / route-table / outgoing-table
+  utilization, software replication, viewers and lost viewers behind it), per link direction (7: down, utilization,
+  multicast utilization, capacity, delay, metric, streams), per stream (15: bandwidth, budget, viewers, receivers,
+  intent, tree type, unreached / lost / over-budget shares of its viewers, worst delay and jitter over its budget,
+  replication points, tree size, unprotected share) and network-wide (12), plus the graph: link ends, each stream's
+  source and RP router, and the stream × router incidence of the trees with fan-outs, for graph policies. Rows
+  follow `Topology.routers`, `Topology.links` (two rows each) and `NetworkState.streams`. Scales are of order 1:
+  shares and utilizations as they are, bandwidth `log10(bps)/12`, delays per budget or per 100 ms, counts as shares.
+- **Reconfiguration cost** (`Reconfiguration.between(before, after)`): per action the streams whose forwarding or
+  control state changed, the routers with any change, forwarding entries added, removed or modified, control-state
+  changes, and the routers whose configuration (static RPF routes, SPT threshold, MoFRR) changed. Streams that are
+  the same object in both states are skipped, so a single action's diff is cheap. Background re-routing is not
+  counted.
+- **Reward** (`RewardFunction(RewardWeights, scenarios).of(metrics, reconfiguration)` → `RewardBreakdown`, one
+  weighted penalty per term, `total` = minus their sum):
 
-Loss should dominate (α ≫ β, γ). Hard violations (RPF failure, loop, state-table exhaustion) are better
-expressed as action masks than as penalties. The η term only counts reach; to weigh quality during a failure, the
-first sum can also be taken over `switchoverWindow` states of likely failures, weighted by their probability and
-the time re-convergence takes. None of this is implemented yet (roadmap 1).
+  ```
+  reward = − Σ w_r · [ α·lossRate(r) + β·min(cap, max(0, expectedDelay(r) − budget_s)/budget_s) + γ·jitter(r)/budget_s ]
+           − δ · multicast bandwidth on links in Gbps (NetworkSummary.multicastLinkBandwidth)
+           − ε · max(0, max link / fabric / replication utilization − threshold)
+           − ζ · routers the action reconfigured (Reconfiguration.routers)
+           − η · viewers a single failure would cut off (NetworkSummary.unprotectedViewers)
+           − θ · Σ_scenarios weight · (the first line, in the scenario's switchover window)
+  ```
+
+  `w_r` are the receivers' viewers (`ReceiverQuality.viewers`). With `perViewer` (default) the viewer sums are
+  divided by all viewers, so the loss term is α × the viewer-weighted loss rate and the reward does not grow with
+  the audience. Unreached receivers count with loss 1 and no delay or jitter term; streams without a budget have
+  neither term. Defaults: α 1, β 0.1, γ 0.05, δ 0 (its scale depends on the network: set it per topology), ε 0.5
+  above 0.8, ζ 0.001, η 0.05, θ 1, cap 10 budgets. `FailureScenario(failedLinks, failedRouters, weight)` weighs
+  the switchover window (`switchoverWindow`) of likely failures, e.g. by probability × re-convergence time; each
+  costs a background re-routing and an evaluation per reward, so keep the list short.
+
+Cost of a step on the benchmark network (observe, mask without lookahead, a random allowed RP move, its
+reconfiguration and reward; `./gradlew benchmark`): 57–73 ms median, against 32 ms for the RP move and its
+evaluation alone, both measured on the same machine (a faster one than section 7's laptop). The difference is the
+network summary, the fabric demands and route tables of the observation, and the mask over 20 241 actions.
 
 ## 9. Generators
 
@@ -486,23 +548,16 @@ and optional software replication. All distributions are public settings.
 
 Everything known to be open, by area. IDs are referenced by the roadmap.
 
-**Environment (not started)**
+Nothing known is open. Possible next steps, none planned:
 
-- **E1 — Environment layer.** No observation encoding (per-router / per-link / per-stream features), action space
-  (stream × RP candidate, tree type, router levers such as MoFRR), action masks or reward function exists; section 8 is a sketch. A step /
-  episode API over time is excluded with the time dimension (section 1); the layer maps one state to one
-  observation and one action to the next state.
-- **E2 — Reconfiguration cost.** No helper that diffs two states' forwarding (routers / entries changed by an
-  action) for the ζ term.
+- Tuning the reward weights (and δ per topology) against training runs; section 8 gives starting values only.
+- A cheaper lookahead for MoFRR and SPT thresholds (they rebuild every stream on the router), if masking the whole
+  space with lookahead every step turns out to matter.
 
 
 ## 11. Roadmap
 
-| # | Item | Leftovers | Priority | Effort |
-|---|---|---|---|---|
-| 1 | Environment layer: observations, actions and masks, reward (section 8), reconfiguration cost (no step / episode API) | E1, E2 | P0 | M |
-
-Item 1 is what training needs next.
+No open items: the environment layer (previous item 1, E1 and E2) is done; training can start on it.
 
 ### 11.1 Completed (previous roadmap)
 
@@ -535,6 +590,7 @@ Item 1 is what training needs next.
 | Switchover window: the state after a failure before re-convergence, MoFRR routers on their standby (C6) | 3.2 |
 | RPF validation, router failures with RP failover | 3.2, 4 |
 | Clean-ups (section 12) | 12 |
+| Environment layer: observations, actions and masks, reward, reconfiguration cost, no step / episode API (E1, E2) | 8 |
 
 ## 12. Removed or simplified (not needed for the RL use case)
 

@@ -1,0 +1,319 @@
+# mnetcast-jungle
+
+A collection of components for simulating and experimenting with multicast delivery networks.
+
+## Components
+
+| Component | What it is |
+|---|---|
+| [Simulator](#simulator) | A deterministic, steady-state simulator of a multicast delivery network, written in Kotlin |
+
+## Simulator
+
+A deterministic, steady-state simulator of a multicast delivery network, written in Kotlin.
+Its purpose is to serve as a near-realistic environment for reinforcement learning: an agent
+moves multicast replication points — rendezvous point placement, tree types, router
+configuration — and is rewarded by the stream quality the simulator measures per receiver.
+
+The simulation deliberately has **no time dimension**. Every state is a steady state: a
+converged network, or the state right after a failure before re-convergence. Failures and
+repairs are not events in time, they are other states.
+
+### Layout
+
+| Path | What it is |
+|---|---|
+| `simulator/` | The simulator: a Kotlin/Gradle library with tests and a benchmark |
+| `docs/rl-simulation-gap-analysis.md` | Detailed architecture, model decisions, performance analysis and roadmap |
+
+### Key concepts
+
+**Static topology vs. runtime state.** The model has two layers. The static `Topology` is the
+infrastructure — routers with their hardware, buffers, QoS policies and state limits, and the
+links between them. The runtime `NetworkState` is an immutable snapshot on top of it: multicast
+streams with their forwarding entries, background unicast traffic, and the routers' multicast
+configuration. States reference the topology by id, so one topology can carry many snapshots,
+and every control-plane action returns a new state instead of mutating one.
+
+**Native multicast trees.** Replication is modelled the way PIM does it, not as an overlay:
+every router on a tree holds forwarding state, at most one copy of a stream crosses a link, and
+copies are made where the tree branches. Replication points are not placed freely — they emerge
+where receivers' paths split. The agent steers them with the levers a real network has: the RP
+per group, the tree type (source, shared or bidirectional), static RPF routes, SPT switchover
+thresholds and MoFRR fast reroute.
+
+**Quality is measured per receiver.** Evaluation walks each stream's tree hop by hop and reports
+expected delay, jitter and loss for every receiver, weighted by the viewers behind it, plus
+structured findings (overloads, state-table overflow, MTU, RPF problems). A network summary
+aggregates utilization, tree cost and protection headroom. Background unicast traffic is routed
+through the same network and yields to multicast, so moving a tree squeezes or frees background
+where it really would.
+
+**Everything is seeded and cached.** Generators are deterministic, evaluations are cached per
+state, and control-plane actions update evaluation state incrementally. A full evaluation of a
+few-hundred-stream network takes a fraction of a second, which is what makes the simulator
+usable as an RL environment.
+
+**An environment layer, without episodes.** The `env/` package is what a training loop
+consumes: feature tables of routers, links and streams (plus the graph that connects them), a
+fixed numbered action space with action masks, the reward (viewer-weighted loss, delay and
+jitter against budgets, tree cost, headroom, reconfiguration cost, protection), and the
+reconfiguration cost of an action. It maps a state to an observation and an action to the next
+state; since there is no time, there is no step / episode API — the caller decides where an
+episode starts and ends.
+
+### Key services
+
+All source lives under `simulator/src/main/kotlin/topology/` (package `sk.open.topology.*`).
+
+| Package | Role |
+|---|---|
+| `model/` | The static model: `Topology`, `Router`, `Link`, hardware, buffers, QoS, multicast replication limits |
+| `runtime/` | The immutable `NetworkState` and the evaluation: `endToEndDelay`, `networkSummary`, delivery fixed point, protection analysis |
+| `routing/` | Unicast `Routing` (SPF, ECMP, RPF, link and router failures), `MulticastTreeBuilder` (source / shared / bidirectional trees, MoFRR), and `MulticastControlPlane` — the action interface that keeps trees in line with streams' intents |
+| `env/` | The RL environment layer: `MulticastEnvironment` (observe, mask, apply), `ActionSpace` and `ActionMasker`, `ObservationEncoder`, `RewardFunction`, `Reconfiguration` |
+| `builder/` | Kotlin DSLs: `topology { … }` and `networkState(topology) { … }` for hand-built networks |
+| `generator/` | Seeded generators: `GalaxyTopologyGenerator` (multi-tier topologies with geography) and `NetworkStateGenerator` (streams, audiences, background traffic); all distributions are public settings |
+| `units/` | Type-safe bandwidth, data size, length and rate units |
+
+### Reward
+
+`RewardFunction` (`env/Reward.kt`) scores one state, usually the state an action led to. The
+reward is minus the sum of eight weighted penalties, so it is never positive. 0 means no loss, no
+delay or jitter problem, no headroom problem, no change and full protection. `RewardBreakdown`
+returns each penalty separately, and `total` is the reward:
+
+```
+reward = −(L + D + J + E + H + R + P + S)
+
+L = α · Σ_r w_r · loss_r                                              / W   loss
+D = β · Σ_r w_r · min(cap, max(0, (delay_r − budget_s) / budget_s))   / W   delay over budget
+J = γ · Σ_r w_r · jitter_r / budget_s                                 / W   jitter
+E = δ · multicast bandwidth on links, in Gbps                               tree cost
+H = ε · max(0, U_max − threshold)                                           headroom
+R = ζ · routers the action reconfigured                                     reconfiguration
+P = η · unprotected viewers                                           / W   protection
+S = θ · Σ_k weight_k · (L_k + D_k + J_k without / W)                  / W   switchover windows
+```
+
+- **Receivers and viewers.** `r` runs over every receiver port of every stream `s`, and `w_r` is
+  the number of viewers behind it (`ReceiverQuality.viewers`). `W` is the total number of viewers
+  when `perViewer` is on (the default), and 1 otherwise. Dividing by `W` makes `L` equal to α ×
+  the viewer-weighted loss rate, so the reward does not grow with the audience.
+- **Loss, delay and jitter.** These come from the per-receiver evaluation:
+  - `loss_r` is the share of packets lost on the receiver's path.
+  - `delay_r` is the expected delay and `jitter_r` the jitter.
+  - `budget_s` is the stream's delay budget (`MulticastStream.maxDelay`).
+  - A receiver the tree does not reach counts with loss 1 and no delay or jitter term.
+  - A stream without a budget has no delay or jitter term.
+  - The delay excess is capped at `cap` budgets per receiver.
+- **Tree cost.** `E` is bandwidth × hops of all trees (`NetworkSummary.multicastLinkBandwidth`):
+  shorter, better-shared trees cost less. Its scale depends on the network, so δ is 0 by default.
+  Set it per topology.
+- **Headroom.** `U_max` is the highest of three utilizations:
+  - any link's egress utilization,
+  - any router's fabric utilization (its core, or one forwarding engine's fabric links in either
+    direction),
+  - any router's replication utilization (the larger of its packet rate and throughput use).
+
+  Only the part above `threshold` counts.
+- **Reconfiguration.** `R` counts `Reconfiguration.routers`: routers whose forwarding entries or
+  PIM control state changed (they had to process joins or prunes), plus routers whose
+  configuration changed (static RPF routes, SPT threshold, MoFRR). Re-routed background traffic
+  is not counted.
+- **Protection.** `P` counts viewers behind receivers that a single link or transit-router failure
+  would cut off until PIM re-converges (`NetworkSummary.unprotectedViewers`). MoFRR lowers it.
+- **Switchover windows.** `S` is optional. For each `FailureScenario(failedLinks, failedRouters,
+  weight)`, `L_k`, `D_k` and `J_k` are the loss, delay and jitter terms of the state right after
+  that failure, before re-convergence (`MulticastControlPlane.switchoverWindow`). Choose the
+  weight as, for example, the failure's probability × the re-convergence time. Each scenario
+  costs one extra evaluation per reward, so keep the list short.
+
+Hard violations (RPF loops, state-table overflow, actions that change nothing) are not
+penalised. They are kept out of the policy's choice by `ActionMasker` instead.
+
+Default weights (`RewardWeights`). Loss should dominate.
+
+| Weight | Property | Default |
+|---|---|---|
+| α | `loss` | 1.0 |
+| β | `delay` | 0.1 |
+| γ | `jitter` | 0.05 |
+| δ | `efficiency` | 0.0 (per Gbps) |
+| ε | `headroom` | 0.5 |
+| threshold | `headroomThreshold` | 0.8 |
+| ζ | `reconfiguration` | 0.001 (per router) |
+| η | `protection` | 0.05 |
+| θ | `switchover` | 1.0 (no scenarios by default) |
+| cap | `maxDelayExcess` | 10 budgets |
+| | `perViewer` | `true` |
+
+```kotlin
+val reward = RewardFunction(
+    RewardWeights(loss = 1.0, efficiency = 0.001),
+    scenarios = listOf(FailureScenario(failedLinks = setOf("core1-core2"), weight = 0.01)),
+)
+val env = MulticastEnvironment(topology, state, reward = reward)
+env.apply(state, index).reward     // RewardBreakdown(loss = …, delay = …, …); .total is the reward
+```
+
+### Example workflow
+
+```kotlin
+// 1. Generate a seeded topology and a network state on it.
+val topology = GalaxyTopologyGenerator(clusterCount = 4, meanGalaxySize = 12.0, meanClusterSize = 2.0, seed = 11)
+    .generate()
+val state = NetworkStateGenerator(
+    topology,
+    meanInterfaceLoad = 0.4,
+    streamCount = 500,
+    meanStreamBandwidth = 20.mbps,
+    meanSubscribersPerStream = 6.0,
+    meanReplicationPointsPerStream = 2.0,
+    seed = 12,
+).generate()
+
+// 2. Act: move a stream's rendezvous point, the way PIM would.
+val control = MulticastControlPlane(Routing(topology))
+val stream = state.streams.first { it.intent != null }
+val newRp = topology.rendezvousPointCandidates.first { it != stream.intent!!.rendezvousPoint }
+val moved = control.moveRendezvousPoint(state, stream.id, newRp)
+
+// 3. Evaluate the result.
+val report = moved.endToEndDelay(topology, stream.id)
+
+// 4. Or let the environment layer do steps 2 and 3 for an agent.
+val env = MulticastEnvironment(topology, state)
+val observation = env.observe(state)          // feature tables and graph
+val mask = env.mask(state)                    // which of env.actionSpace's actions are allowed
+val index = mask.indices.first { mask[it] && env.actionSpace[it] is EnvironmentAction.MoveRendezvousPoint }
+val transition = env.apply(state, index)      // next state, reconfiguration, reward
+transition.reward.total                       // minus all penalties; transition.reward lists every term
+```
+
+### Using the environment layer
+
+`MulticastEnvironment` keeps no state of its own. Every call takes a `NetworkState`, and states are
+immutable, so you can try any number of actions from the same state. Step 4 of the example
+workflow does the following.
+
+**`MulticastEnvironment(topology, state)`** creates the environment. Everything you don't pass in
+gets a default:
+
+| Parameter     | Default                                     | What it does                                       |
+|---------------|---------------------------------------------|----------------------------------------------------|
+| `control`     | `MulticastControlPlane(Routing(topology))`  | Carries out the actions; its routing's failures apply |
+| `actionSpace` | `ActionSpace.of(topology, state)`           | The numbered list of all actions                   |
+| `reward`      | `RewardFunction()`                          | The [reward](#reward) with default weights         |
+| `masker`      | `ActionMasker(control)`                     | Action masks, without lookahead                    |
+| `encoder`     | `ObservationEncoder()`                      | Encodes states as feature tables                   |
+
+The action space is fixed when the environment is created, so index `i` always means the same
+action. A policy network's output layer depends on this. The actions come in this order:
+
+1. `NoOp`.
+2. Per stream: `UseSourceTree`, `MoveRendezvousPoint` to each candidate, and Bidir on and off.
+3. Per router: MoFRR on and off, then the SPT threshold levels.
+4. Per router and upstream: remove the static RPF route, then set one through each neighbor.
+
+On the benchmark network (500 streams, 117 routers) this comes to about 20,000 actions.
+
+**`env.observe(state)`** evaluates the state with `StateMetrics` (delays, loads, delivery and
+protection) and encodes the result as an `Observation`. The observation contains:
+
+- `routers`: 16 features per router, such as fabric, replication and state-table utilization.
+- `links`: 7 features per link direction (two rows per link).
+- `streams`: 15 features per stream.
+- `global`: 12 network-wide features.
+- Graph indices for a graph neural network: link ends, stream sources, rendezvous points, and the
+  tree entries with their fan-out.
+
+The environment caches the evaluation of the last state it was asked about. Calling `observe`,
+`mask` and `rewardOf` on the same state object therefore evaluates it only once.
+
+**`env.mask(state)`** returns a `BooleanArray` the size of the action space, where `true` means the
+action is allowed in this state. The mask rules out actions that make no sense or that break a
+hard constraint:
+
+- the stream or router is unknown, or the router has failed;
+- the action changes nothing;
+- the rendezvous point is not a candidate or cannot reach the source;
+- Bidir is asked for without a rendezvous point;
+- a static RPF route uses a link that does not work.
+
+`ActionMasker(control, lookahead = true)` also builds the trees each action would produce, without
+evaluating them. It then masks actions that lose receivers (for example an RPF loop), overflow a
+router's state tables, or (for router actions) change no tree. This is more expensive: about
+2.5 s for the full action space on the benchmark network. `masker.reason(state, action)` returns
+the `MaskReason` for one action.
+
+**Choosing `index`.** In the example, `mask.indices.first { … }` only stands in for a policy: it
+picks the first allowed rendezvous-point move, and throws an exception if there is none. In
+training, the agent chooses the index from the observation and the mask.
+
+**`env.apply(state, index)`** looks up `actionSpace[index]` and then:
+
+1. carries the action out with `action.applyTo(state, control)`, which returns a new
+   `NetworkState` with rebuilt trees;
+2. compares the two states with `Reconfiguration.between(before, after)`, which gives the changed
+   streams and routers and the added, removed and modified entries;
+3. evaluates the new state;
+4. scores it with `reward.of(metrics, reconfiguration)`.
+
+It returns everything as a `Transition(before, action, after, reconfiguration, reward, metrics)`.
+`apply` does not check the mask: a masked action still runs if the control plane accepts it.
+Filtering actions is the caller's job.
+
+**`transition.reward`** is a `RewardBreakdown`. It has one field per penalty: `loss`, `delay`,
+`jitter`, `efficiency`, `headroom`, `reconfiguration`, `protection` and `switchover`. `total` is
+minus their sum, so 0 is the best score and lower is worse. The separate fields show why a reward
+is low, for example whether delay budgets were exceeded or too many routers were changed.
+`env.rewardOf(state)` gives the reward of a state as it stands, without a reconfiguration term.
+Use it, for example, for the first state of an episode.
+
+**No `step()` or `reset()`.** States are steady states with no time dimension, so the environment
+has no episodes. Your code decides where an episode starts and ends, and passes each result on
+to the next call:
+
+```kotlin
+var state = initial
+repeat(100) {
+    val observation = env.observe(state)
+    val mask = env.mask(state)
+    val index = policy.choose(observation, mask)
+    val transition = env.apply(state, index)
+    learn(observation, index, transition.reward.total)
+    state = transition.after                  // continue from the new state
+}
+```
+
+Because states never change, you can also branch: apply several candidate actions to the same
+`state` and compare their `reward.total`. This is useful for search and planning, or to get many
+training samples from one starting point.
+
+### Building and testing
+
+The simulator is a Gradle project (Kotlin, JDK toolchain auto-provisioned). Run all commands
+from the `simulator/` directory:
+
+```sh
+cd simulator
+./gradlew build              # compile main and test sources
+./gradlew test               # run the test suite (benchmark-tagged tests are excluded)
+./gradlew check              # tests + ktlint lint + coverage verification (80 % line coverage)
+./gradlew ktlintFormat       # auto-format the code to the project's lint rules
+./gradlew benchmark          # time the evaluation and the environment step; see below
+```
+
+The benchmark runs a generated network and measures evaluation speed, the cost of an environment
+step and of the masks' lookahead per kind of action. Useful properties:
+
+```sh
+./gradlew benchmark -Pstreams=500 -Prounds=10   # streams and evaluation rounds
+./gradlew benchmark -Pparallel=false            # single-threaded analyses
+./gradlew benchmark -Pjfr=profile.jfr           # record a flight recording for profiling
+```
+
+## License
+
+MIT + NO CLAUDE License (MITNC-1.0) — see [LICENSE](LICENSE).
