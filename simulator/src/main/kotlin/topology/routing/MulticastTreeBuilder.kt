@@ -91,6 +91,8 @@ class MulticastTreeBuilder(
      * forward the standby copy. Of the router's other working neighbors, the one whose standby path
      * - never returns to the router and does not meet the tree at or below it (the copy would depend on the
      *   primary path it protects),
+     * - does not start on an interface the router already forwards the stream on, nor send the copy to a router on
+     *   that router's own standby interface (two routers with MoFRR do not protect each other over one link),
      * - meets the tree highest above the router (the protected part of its primary path is longest), then
      * - is shortest, then has the smallest router id,
      * is taken. A router without such a neighbor has no standby. Routers are protected in topology order, so
@@ -337,6 +339,23 @@ class MulticastTreeBuilder(
             sharedTree(intent.sourcePort, rp, intent.receivers, flow, spt)
         } ?: sourceTree(intent.sourcePort, intent.receivers, flow)
 
+    /**
+     * [primary], the tree of [intent] built without MoFRR, with the standby paths of [policy]'s MoFRR routers: the
+     * same tree as [tree] of [intent] under [policy]. MoFRR does not change the primary tree, so a caller trying
+     * several MoFRR settings can build it once.
+     */
+    internal fun withStandby(
+        primary: MulticastTree,
+        intent: MulticastIntent,
+        flow: FlowKey,
+    ): MulticastTree {
+        if (intent.bidirectional) return primary
+        val source = intent.sourcePort.routerId
+        val rp = intent.rendezvousPoint
+        return primary
+            .copy(entries = withMofrr(primary.entries, flow) { if (rp != null && it.kind == MulticastRouteKind.SHARED) rp else source })
+    }
+
     private fun validatePorts(
         source: InterfaceRef,
         receivers: Collection<InterfaceRef>,
@@ -411,22 +430,27 @@ class MulticastTreeBuilder(
             val upstream = upstreamOf(entry)
             val primary = parent[router] ?: continue
             if (router == upstream) continue
-            val below = HashSet<RouterId>().apply { add(router) }
-            var grown = true
-            while (grown) grown = parent.filter { (child, up) -> up in below && child !in below }.keys.let { below.addAll(it) }
+            val children = HashMap<RouterId, MutableList<RouterId>>()
+            parent.forEach { (child, up) -> children.getOrPut(up, ::ArrayList) += child }
+            val below = HashSet<RouterId>()
+            val pending = ArrayDeque(listOf(router))
+            while (pending.isNotEmpty()) pending.removeFirst().let { if (below.add(it)) children[it]?.let(pending::addAll) }
             val chain = ancestors(router)
 
             var best: Standby? = null
             for (adjacency in routing.adjacencies[router].orEmpty()) {
                 if (adjacency.to == primary) continue
                 val first = routing.hopTo(router, adjacency.to, flow) ?: continue
+                // An interface cannot both carry the stream out and bring a standby copy in: two routers do not
+                // protect each other over one link.
+                if (first.local.interfaceName in oil.getValue(router) || standby[first.neighbor] == first.remote.interfaceName) continue
                 val hops = mutableListOf<NextHop>()
                 val passed = hashSetOf(router)
                 var current = first.neighbor
                 var valid = true
                 while (current !in incoming) {
                     val hop = if (passed.add(current)) rpf(current, upstream, flow) else null
-                    if (hop == null) {
+                    if (hop == null || standby[hop.neighbor] == hop.remote.interfaceName) {
                         valid = false
                         break
                     }
@@ -450,6 +474,7 @@ class MulticastTreeBuilder(
             oil.getOrPut(chosen.first.neighbor, ::LinkedHashSet) += chosen.first.remote.interfaceName
             standby[router] = chosen.first.local.interfaceName
         }
+        if (standby.isEmpty()) return entries
         return topology.routers.mapNotNull { router ->
             val id = router.id
             val from = incoming[id] ?: return@mapNotNull null

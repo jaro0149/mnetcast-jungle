@@ -96,6 +96,21 @@ class MulticastControlPlane(
     }
 
     /**
+     * [stream] with [primary], its tree under [policy] without MoFRR ([treeOf]), protected by [policy]'s MoFRR
+     * routers: the same as [rebuild] under [policy] while the stream's rendezvous point is up, without building the
+     * primary tree again.
+     */
+    internal fun protect(
+        stream: MulticastStream,
+        primary: MulticastTree,
+        policy: MulticastPolicy,
+    ): MulticastStream {
+        val intent = requireNotNull(stream.intent) { "Stream ${stream.id} has no intent; its tree cannot be rebuilt" }
+        val tree = builderFor(policy).withStandby(primary, intent, FlowKey.of(stream))
+        return stream.copy(forwarding = tree.entries, controlState = tree.controlState)
+    }
+
+    /**
      * Routers a stream's rendezvous point can be moved to: the topology's
      * [sk.open.topology.model.Topology.rendezvousPointCandidates] that have not failed.
      */

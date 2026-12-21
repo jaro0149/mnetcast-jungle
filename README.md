@@ -71,7 +71,7 @@ All source lives under `simulator/src/main/kotlin/topology/` (package `sk.open.t
 | `model/` | The static model: `Topology`, `Router`, `Link`, hardware, buffers, QoS, multicast replication limits |
 | `runtime/` | The immutable `NetworkState` and the evaluation: `endToEndDelay`, `networkSummary`, delivery fixed point, protection analysis |
 | `routing/` | Unicast `Routing` (SPF, ECMP, RPF, link and router failures), `MulticastTreeBuilder` (source / shared / bidirectional trees, MoFRR), and `MulticastControlPlane` — the action interface that keeps trees in line with streams' intents |
-| `env/` | The RL environment layer: `MulticastEnvironment` (observe, mask, apply), `ActionSpace` and `ActionMasker`, `ObservationEncoder`, `RewardFunction`, `Reconfiguration` |
+| `env/` | The RL environment layer: `MulticastEnvironment` (observe, mask, apply), `ActionSpace` and `ActionMasker`, `ObservationEncoder`, `RewardFunction` and `RewardCalibration`, `Reconfiguration` |
 | `builder/` | Kotlin DSLs: `topology { … }` and `networkState(topology) { … }` for hand-built networks |
 | `generator/` | Seeded generators: `GalaxyTopologyGenerator` (multi-tier topologies with geography) and `NetworkStateGenerator` (streams, audiences, background traffic); all distributions are public settings |
 | `units/` | Type-safe bandwidth, data size, length and rate units |
@@ -109,7 +109,7 @@ S = θ · Σ_k weight_k · (L_k + D_k + J_k without / W)                  / W   
   - The delay excess is capped at `cap` budgets per receiver.
 - **Tree cost.** `E` is bandwidth × hops of all trees (`NetworkSummary.multicastLinkBandwidth`):
   shorter, better-shared trees cost less. Its scale depends on the network, so δ is 0 by default.
-  Set it per topology.
+  [Calibrate](#calibrating-the-weights) it for your topology.
 - **Headroom.** `U_max` is the highest of three utilizations:
   - any link's egress utilization,
   - any router's fabric utilization (its core, or one forwarding engine's fabric links in either
@@ -156,6 +156,51 @@ val reward = RewardFunction(
 val env = MulticastEnvironment(topology, state, reward = reward)
 env.apply(state, index).reward     // RewardBreakdown(loss = …, delay = …, …); .total is the reward
 ```
+
+#### Calibrating the weights
+
+The default weights are only starting values. The terms use different units (loss rates, delay
+budgets, Gbps, routers), and how much one action changes each term depends on the network and
+its traffic. `RewardCalibration` sets the weights for a given topology and state from sampled
+actions:
+
+1. It takes `walks` random walks of `walkLength` states from the start state. In each state it
+   carries out `actionsPerState` random allowed actions (never the no-op), then continues from
+   one of the results.
+2. For each term, it measures the root mean square of the change those actions make at weight 1.
+   For the reconfiguration term, this is the number of routers changed.
+3. It sets each weight to `share × target / rms`, so that a typical action changes each term by
+   its share of `target`.
+
+The default `target` is 1, and the default shares (`RewardShares`) are:
+
+| Term | Default share |
+|---|---|
+| loss | 0.4 (largest, so loss still dominates) |
+| delay | 0.15 |
+| efficiency | 0.1 |
+| headroom | 0.1 |
+| protection | 0.1 |
+| jitter | 0.05 |
+| reconfiguration | 0.05 |
+| switchover | 0.05 |
+
+Setting a share to 0 turns that term off. θ (switchover) is measured with the calibrated α, β
+and γ.
+
+Some terms might not change in any sampled action, for example headroom in a lightly loaded
+network. Such a term keeps its weight and is listed in `uncalibrated`.
+
+```kotlin
+val env = MulticastEnvironment(topology, state, reward = RewardFunction(scenarios = scenarios))
+val calibration = RewardCalibration(seed = 7).calibrate(env, state)
+calibration.weights            // α … θ for this network; δ included
+calibration.uncalibrated       // terms no sampled action changed
+val calibrated = MulticastEnvironment(topology, state, reward = calibration.reward)
+```
+
+On the benchmark network the default sampling takes 60 actions, about 3 s. Calibrate on states
+like the ones training will see. To tune the shares against training results, use your trainer.
 
 ### Example workflow
 
@@ -243,9 +288,16 @@ hard constraint:
 
 `ActionMasker(control, lookahead = true)` also builds the trees each action would produce, without
 evaluating them. It then masks actions that lose receivers (for example an RPF loop), overflow a
-router's state tables, or (for router actions) change no tree. This is more expensive: about
-2.5 s for the full action space on the benchmark network. `masker.reason(state, action)` returns
-the `MaskReason` for one action.
+router's state tables, or (for router actions) change no tree. For a router action, it builds
+only the trees that the setting can change:
+
+- MoFRR: only the standby paths. They are built on primary trees that are built once per state,
+  because MoFRR does not change the primary tree.
+- SPT threshold: only the shared trees whose switchover decision it flips.
+- Static RPF route: only the streams whose source or rendezvous point is its upstream router.
+
+On the benchmark network, masking the full action space with lookahead takes about 1.7 s.
+`masker.reason(state, action)` returns the `MaskReason` for one action.
 
 **Choosing `index`.** In the example, `mask.indices.first { … }` only stands in for a policy: it
 picks the first allowed rendezvous-point move, and throws an exception if there is none. In
@@ -306,7 +358,8 @@ cd simulator
 ```
 
 The benchmark runs a generated network and measures evaluation speed, the cost of an environment
-step and of the masks' lookahead per kind of action. Useful properties:
+step, the masks' lookahead per kind of action and over the whole action space, and a reward
+calibration. Useful properties:
 
 ```sh
 ./gradlew benchmark -Pstreams=500 -Prounds=10   # streams and evaluation rounds

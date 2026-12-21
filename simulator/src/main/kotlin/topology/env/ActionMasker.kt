@@ -12,6 +12,7 @@ import sk.open.topology.env.EnvironmentAction.StreamAction
 import sk.open.topology.env.EnvironmentAction.UseSourceTree
 import sk.open.topology.model.RouterId
 import sk.open.topology.routing.MulticastControlPlane
+import sk.open.topology.routing.MulticastTree
 import sk.open.topology.runtime.MulticastIntent
 import sk.open.topology.runtime.MulticastPolicy
 import sk.open.topology.runtime.MulticastStream
@@ -69,8 +70,14 @@ enum class MaskReason {
  * With [lookahead], each remaining action's trees are also built (without evaluating anything) and the action is
  * masked if it leaves receivers unreached that were reached (an RPF loop), overflows a router's state tables that
  * fitted, or, for a router action, changes no tree. Building the trees costs about one tree per affected stream: a
- * stream action builds one, a router action the trees of the streams with state on that router (towards the
- * override's upstream, for static RPF routes).
+ * stream action builds one, a router action only the trees of the streams with state on that router that the
+ * setting reaches:
+ * - static RPF routes: the streams whose source router or rendezvous point is the route's upstream;
+ * - MoFRR on: the unidirectional trees the router forwards with an upstream router (none if it has a single
+ *   neighbor); MoFRR off: the trees the router has a standby path on. MoFRR leaves the primary trees as they are,
+ *   so only the standby paths are built, on primary trees built once per state;
+ * - SPT thresholds: the unidirectional shared trees with receivers on the router whose switchover decision
+ *   ([MulticastPolicy.switchesToSpt]) the new threshold flips for the stream's bandwidth.
  *
  * @property control the control plane the actions are carried out with; its routing's failures count.
  * @property lookahead build the trees of every action to mask the harmful ones.
@@ -175,14 +182,70 @@ class ActionMasker(
                 }
             }
         if (!lookahead) return null
-        // Only routers holding state for a stream make RPF lookups for it, so only those streams can change.
+        // Only routers holding state for a stream make RPF lookups, switch to the SPT or protect it, so only those
+        // streams can change; of them, only the ones the setting reaches are rebuilt.
+        if (action is SetMofrr && action.enabled && routing.adjacencies[action.router]
+                .orEmpty()
+                .map { it.to }
+                .distinct()
+                .size < 2
+        ) {
+            return MaskReason.NO_EFFECT
+        }
         val affected =
             state.streamsWithStateAt(action.router).filter { stream ->
                 val intent = stream.intent ?: return@filter false
-                upstream == null || intent.sourcePort.routerId == upstream || intent.rendezvousPoint == upstream
+                when (action) {
+                    is SetMofrr -> {
+                        mofrrReaches(stream, intent, action)
+                    }
+
+                    is SetSptThreshold -> {
+                        sptReaches(intent, action.router) &&
+                            policy.switchesToSpt(action.router, stream.bandwidth) != changed.switchesToSpt(action.router, stream.bandwidth)
+                    }
+
+                    is SetRpfOverride, is RemoveRpfOverride -> {
+                        intent.sourcePort.routerId == upstream || intent.rendezvousPoint == upstream
+                    }
+                }
             }
-        return outcome(state, affected, affected.map { control.rebuild(it, changed) }, true)
+        val rebuilt =
+            if (action is SetMofrr) {
+                // MoFRR leaves the primary trees as they are: only their standby paths are built again.
+                affected.map { stream ->
+                    if (stream.intent?.rendezvousPoint?.let(routing::isFailed) == true) {
+                        control.rebuild(stream, changed)
+                    } else {
+                        control.protect(stream, primary(state, stream), changed)
+                    }
+                }
+            } else {
+                affected.map { control.rebuild(it, changed) }
+            }
+        return outcome(state, affected, rebuilt, true)
     }
+
+    /**
+     * Whether MoFRR on [action]'s router can change [stream]'s tree: only unidirectional trees are protected, and
+     * only on routers with an upstream router on the tree. Turning it off changes only trees the router has a
+     * standby path on; a router without one leaves the other routers' standby paths as they are.
+     */
+    private fun mofrrReaches(
+        stream: MulticastStream,
+        intent: MulticastIntent,
+        action: SetMofrr,
+    ): Boolean {
+        if (intent.bidirectional) return false
+        val entry = stream.entryAt(action.router) ?: return false
+        return if (action.enabled) topology.linkAt(entry.incomingRef) != null else entry.standby != null
+    }
+
+    /** Whether an SPT threshold on [router] can apply to a stream of [intent]: a unidirectional shared tree with receivers there. */
+    private fun sptReaches(
+        intent: MulticastIntent,
+        router: RouterId,
+    ): Boolean = intent.rendezvousPoint != null && !intent.bidirectional && intent.receivers.any { it.routerId == router }
 
     /** The lookahead verdict on replacing [before] with [after] in [state]. */
     private fun outcome(
@@ -198,29 +261,39 @@ class ActionMasker(
                     before[it].intent != after[it].intent
             }
         if (changed.isEmpty()) return if (maskIfUnchanged) MaskReason.NO_EFFECT else null
-        val lost = changed.sumOf { after[it].unreachedReceivers(topology).size - before[it].unreachedReceivers(topology).size }
-        if (lost > 0) return MaskReason.RECEIVERS_LOST
-        // Routers whose tables can grow: on the new trees, and the rendezvous points (which keep state without a copy).
-        val touched = LinkedHashSet<RouterId>()
-        changed.forEach { i ->
-            after[i].forwarding.mapTo(touched) { it.routerId }
-            after[i].controlState.mapTo(touched) { it.routerId }
-            after[i].intent?.rendezvousPoint?.let(touched::add)
-        }
-        val sizes = tableSizes(state)
-        // The new streams can add at most their own routes to a router's table: only near the limit is it rebuilt.
-        val atRisk =
-            touched.filter { router ->
-                val old = sizes.getOrPut(router) { tableSize(state, router) }
-                val limits = topology.router(router).hardware.replication
-                val added = changed.map { after[it].routesAt(router) }
-                old.routes <= limits.maxRoutes &&
-                    old.outgoing <= limits.maxOutgoingInterfaces &&
-                    (
-                        old.routes + added.sumOf { it.size } > limits.maxRoutes ||
-                            old.outgoing + added.sumOf { routes -> routes.sumOf { it.second.size } } > limits.maxOutgoingInterfaces
-                    )
+        val memo = memo(state)
+        val lost =
+            changed.sumOf {
+                after[it].unreachedReceivers(topology).size -
+                    memo.unreached.getOrPut(before[it].id) { before[it].unreachedReceivers(topology).size }
             }
+        if (lost > 0) return MaskReason.RECEIVERS_LOST
+        // Routes the new trees hold per router: on the routers of their entries and control state, and on the
+        // rendezvous points (which keep state without a copy). The new streams can add at most these to a router's
+        // table; only near the limit is the table rebuilt.
+        val added = LinkedHashMap<RouterId, IntArray>()
+        changed.forEach { i ->
+            val stream = after[i]
+            val routers = LinkedHashSet<RouterId>()
+            stream.forwarding.mapTo(routers) { it.routerId }
+            stream.controlState.mapTo(routers) { it.routerId }
+            stream.intent?.rendezvousPoint?.let(routers::add)
+            routers.forEach { router ->
+                val routes = stream.routesAt(router)
+                val sum = added.getOrPut(router) { IntArray(2) }
+                sum[0] += routes.size
+                sum[1] += routes.sumOf { it.second.size }
+            }
+        }
+        val atRisk =
+            added
+                .filter { (router, sum) ->
+                    val old = memo.tables.getOrPut(router) { tableSize(state, router) }
+                    val limits = topology.router(router).hardware.replication
+                    old.routes <= limits.maxRoutes &&
+                        old.outgoing <= limits.maxOutgoingInterfaces &&
+                        (old.routes + sum[0] > limits.maxRoutes || old.outgoing + sum[1] > limits.maxOutgoingInterfaces)
+                }.keys
         if (atRisk.isEmpty()) return null
         var next = state
         changed.forEach { next = next.withStream(after[it]) }
@@ -233,12 +306,29 @@ class ActionMasker(
         }
     }
 
-    /** Route-table sizes of a state's routers, computed as the lookahead needs them. */
+    /** What the lookahead computed about the state last asked about: route-table sizes, unreached receivers and primary trees. */
     @Volatile
-    private var tables: Pair<NetworkState, ConcurrentHashMap<RouterId, TableSize>>? = null
+    private var memo: Memo? = null
 
-    private fun tableSizes(state: NetworkState): ConcurrentHashMap<RouterId, TableSize> =
-        tables?.takeIf { it.first === state }?.second ?: ConcurrentHashMap<RouterId, TableSize>().also { tables = state to it }
+    private fun memo(state: NetworkState): Memo = memo?.takeIf { it.state === state } ?: Memo(state).also { memo = it }
+
+    /** [stream]'s tree in [state] without MoFRR, built once per state for all MoFRR actions. */
+    private fun primary(
+        state: NetworkState,
+        stream: MulticastStream,
+    ): MulticastTree {
+        val memo = memo(state)
+        return memo.primaries.getOrPut(stream.id) { control.treeOf(stream, memo.withoutMofrr) }
+    }
+
+    private class Memo(
+        val state: NetworkState,
+    ) {
+        val tables = ConcurrentHashMap<RouterId, TableSize>()
+        val unreached = ConcurrentHashMap<String, Int>()
+        val primaries = ConcurrentHashMap<String, MulticastTree>()
+        val withoutMofrr: MulticastPolicy = state.multicastPolicy.copy(mofrr = emptySet())
+    }
 
     private fun tableSize(
         state: NetworkState,

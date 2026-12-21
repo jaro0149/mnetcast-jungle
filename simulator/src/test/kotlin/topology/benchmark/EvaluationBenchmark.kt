@@ -4,6 +4,9 @@ import org.junit.jupiter.api.Tag
 import sk.open.topology.env.ActionMasker
 import sk.open.topology.env.EnvironmentAction.MoveRendezvousPoint
 import sk.open.topology.env.MulticastEnvironment
+import sk.open.topology.env.RewardCalibration
+import sk.open.topology.env.RewardTerm
+import sk.open.topology.env.get
 import sk.open.topology.generator.state.NetworkStateGenerator
 import sk.open.topology.generator.topology.GalaxyTopologyGenerator
 import sk.open.topology.model.Topology
@@ -20,7 +23,8 @@ import kotlin.test.assertTrue
 /**
  * Times the evaluation an RL agent runs per step on a generated network: a full evaluation of a fresh state, and a
  * control-plane action (moving one stream's rendezvous point) followed by its evaluation, and one step of the
- * environment layer ([MulticastEnvironment]) and the cost of the masks' lookahead per kind of action.
+ * environment layer ([MulticastEnvironment]), the cost of the masks' lookahead per kind of action and over the
+ * whole action space, and a reward calibration ([RewardCalibration]).
  *
  * Not part of `test`; run with `./gradlew benchmark` (`-Pstreams=…` and `-Prounds=…` change the size). Results are
  * printed, nothing is asserted about speed.
@@ -86,6 +90,20 @@ class EvaluationBenchmark {
             val perAction = (System.nanoTime() - start) / 1e3 / actions.size
             println("lookahead $kind: ${actions.size} actions, $masked masked, %.0f µs per action".format(perAction))
         }
+        val maskStart = System.nanoTime()
+        val masked = ActionMasker(control, lookahead = true).mask(current, env.actionSpace).count { !it }
+        println("lookahead mask of the whole space: $masked masked in %.0f ms".format((System.nanoTime() - maskStart) / 1e6))
+
+        // Reward calibration with its default sampling.
+        val calibrationStart = System.nanoTime()
+        val calibration = RewardCalibration().calibrate(env, state)
+        println(
+            "reward calibration: ${calibration.transitions} actions in %.1f s, weights %s, uncalibrated %s".format(
+                (System.nanoTime() - calibrationStart) / 1e9,
+                RewardTerm.entries.joinToString { "${it.name.lowercase()} %.3g".format(calibration.weights[it]) },
+                calibration.uncalibrated,
+            ),
+        )
     }
 
     private fun evaluate(

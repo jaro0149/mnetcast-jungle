@@ -2,11 +2,14 @@ package sk.open.topology.env
 
 import sk.open.topology.env.EnvironmentAction.MoveRendezvousPoint
 import sk.open.topology.env.EnvironmentAction.SetMofrr
+import sk.open.topology.env.EnvironmentAction.SetSptThreshold
 import sk.open.topology.env.EnvironmentAction.StreamAction
 import sk.open.topology.generator.state.NetworkStateGenerator
 import sk.open.topology.generator.topology.GalaxyTopologyGenerator
 import sk.open.topology.routing.MulticastControlPlane
 import sk.open.topology.routing.Routing
+import sk.open.topology.runtime.MulticastPolicy
+import sk.open.topology.units.Bandwidth
 import sk.open.topology.units.mbps
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -128,6 +131,55 @@ class MulticastEnvironmentTest {
         // MoFRR on a router without multicast state changes nothing, and is masked.
         topology.routers.firstOrNull { initial.streamsWithStateAt(it.id).isEmpty() }?.let { idle ->
             assertEquals(MaskReason.NO_EFFECT, env.masker.reason(initial, SetMofrr(idle.id, true)))
+        }
+    }
+
+    @Test
+    fun `the MoFRR and SPT lookahead rebuilds every stream the setting changes`() {
+        val control = MulticastControlPlane(Routing(topology))
+        val routers = topology.routers.map { it.id }
+        // Some routers already protect and switch, so that turning both off is checked too.
+        val policy =
+            MulticastPolicy(
+                mofrr = routers.filterIndexed { i, _ -> i % 3 == 0 }.toSet(),
+                sptThresholds = routers.filterIndexed { i, _ -> i % 4 == 0 }.associateWith { Bandwidth.ZERO },
+            )
+        val state = control.applyPolicy(control.rebuildAll(initial), policy)
+        assertTrue(Reconfiguration.between(state, control.applyPolicy(state, policy)).isEmpty, "the state is converged")
+        val masker = ActionMasker(control, lookahead = true)
+        val actions =
+            ActionSpace(
+                routers.flatMap { r ->
+                    listOf(
+                        SetMofrr(r, true),
+                        SetMofrr(r, false),
+                        SetSptThreshold(r, Bandwidth.ZERO),
+                        SetSptThreshold(r, 15.mbps),
+                        SetSptThreshold(r, null),
+                    )
+                },
+            )
+        var effective = 0
+        actions.actions.forEach { action ->
+            val reason = masker.reason(state, action)
+            if (reason == MaskReason.NO_CHANGE) return@forEach
+            val changed = Reconfiguration.between(state, action.applyTo(state, control)).changedStreams
+            if (changed.isEmpty()) {
+                assertEquals(MaskReason.NO_EFFECT, reason, "$action changes no tree")
+            } else {
+                effective++
+                assertTrue(reason != MaskReason.NO_EFFECT, "$action changes $changed")
+            }
+        }
+        assertTrue(effective > 0)
+
+        // MoFRR's lookahead builds the standby paths on the primary tree: the same tree as a full rebuild.
+        val primaryPolicy = policy.copy(mofrr = emptySet())
+        state.streams.filter { it.intent != null }.forEach { stream ->
+            val primary = control.treeOf(stream, primaryPolicy)
+            listOf(policy, policy.withMofrr(routers[1], true), policy.withMofrr(routers[0], false)).forEach { p ->
+                assertEquals(control.rebuild(stream, p), control.protect(stream, primary, p), stream.id)
+            }
         }
     }
 }

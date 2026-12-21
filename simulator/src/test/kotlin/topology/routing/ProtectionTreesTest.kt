@@ -243,6 +243,20 @@ class ProtectionTreesTest {
     }
 
     @Test
+    fun `two neighbors with MoFRR do not protect each other over the link between them`() {
+        // a and b both hang off s and are linked: the first to be protected takes its standby from the other, which
+        // then sends on that link and cannot also receive its own standby on it.
+        val net = network(TestLink("s", "a"), TestLink("s", "b"), TestLink("a", "b"))
+        val tree =
+            MulticastTreeBuilder(Routing(net), MulticastPolicy(mofrr = setOf("a", "b")))
+                .sourceTree(edge("s"), listOf(edge("a"), edge("b")), flow)
+        val (protected, feeding) = listOf("a", "b").map { tree.entryAt(it)!! }.sortedBy { it.standby == null }
+        assertEquals("to-${feeding.routerId}", protected.standby)
+        assertNull(feeding.standby)
+        assertTrue("to-${protected.routerId}" in feeding.outgoing)
+    }
+
+    @Test
     fun `MoFRR is configured per router and protects shared-tree routers towards the RP`() {
         val net =
             network(

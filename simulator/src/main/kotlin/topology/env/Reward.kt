@@ -132,15 +132,31 @@ class RewardFunction(
             headroom = weights.headroom * maxOf(0.0, metrics.maxUtilization - weights.headroomThreshold),
             reconfiguration = weights.reconfiguration * reconfiguration.routers.size,
             protection = weights.protection * summary.unprotectedViewers * scale,
-            switchover = if (scenarios.isEmpty() || weights.switchover == 0.0) 0.0 else weights.switchover * switchover(metrics) * scale,
+            switchover =
+                if (scenarios.isEmpty() || weights.switchover == 0.0) {
+                    0.0
+                } else {
+                    switchoverQuality(metrics).let { q ->
+                        weights.switchover * (weights.loss * q[0] + weights.delay * q[1] + weights.jitter * q[2]) * scale
+                    }
+                },
         )
     }
 
     /**
-     * The weighted quality penalty (α, β and γ terms, not divided by viewers) of the switchover window of every
-     * scenario.
+     * The quality sums of the switchover windows: loss, delay above budget and jitter as in the α, β and γ terms,
+     * unweighted by them, summed over the scenarios times their weights, and divided by all viewers if
+     * [RewardWeights.perViewer] is set. The θ term is `θ · (α, β, γ) · these`.
      */
-    private fun switchover(metrics: StateMetrics): Double {
+    internal fun switchoverWindows(metrics: StateMetrics): DoubleArray {
+        if (scenarios.isEmpty()) return DoubleArray(3)
+        val viewers = metrics.summary.viewers
+        val scale = if (weights.perViewer && viewers > 0) 1.0 / viewers else 1.0
+        return switchoverQuality(metrics).also { q -> q.indices.forEach { q[it] *= scale } }
+    }
+
+    /** The quality sums (loss, delay, jitter; not divided by viewers) of the scenarios' switchover windows, weighted by scenario. */
+    private fun switchoverQuality(metrics: StateMetrics): DoubleArray {
         val planes =
             windows?.takeIf { it.first === metrics.routing }?.second
                 ?: scenarios
@@ -150,11 +166,15 @@ class RewardFunction(
                             Routing(base.topology, base.failedLinks + s.failedLinks, base.tieBreak, base.failedRouters + s.failedRouters),
                         )
                     }.also { windows = metrics.routing to it }
-        return scenarios.indices.sumOf { i ->
+        val sums = DoubleArray(3)
+        scenarios.indices.forEach { i ->
             val window: NetworkState = planes[i].switchoverWindow(metrics.state)
             val q = quality(window.endToEndDelays(metrics.topology))
-            scenarios[i].weight * (weights.loss * q.loss + weights.delay * q.delay + weights.jitter * q.jitter)
+            sums[0] += scenarios[i].weight * q.loss
+            sums[1] += scenarios[i].weight * q.delay
+            sums[2] += scenarios[i].weight * q.jitter
         }
+        return sums
     }
 
     /** Viewer-weighted sums of loss, delay above budget and jitter, unweighted by α, β, γ. */
