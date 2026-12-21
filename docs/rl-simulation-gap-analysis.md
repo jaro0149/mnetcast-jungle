@@ -5,7 +5,7 @@ Goal: use `TopologyBuilder` / `NetworkStateBuilder` (fed by `GalaxyTopologyGener
 points** (in a native multicast network: rendezvous points and tree types) and is rewarded by the stream quality
 the evaluation (`endToEndDelay`, `ReceiverQuality`) measures.
 
-Paths below are relative to `src/main/kotlin/topology/`. Section 10 collects everything still open; section 11
+The Kotlin project lives in `simulator/` (run Gradle there, e.g. `cd simulator && ./gradlew check`). Paths below are relative to `simulator/src/main/kotlin/topology/`. Section 10 collects everything still open; section 11
 is the roadmap built from it.
 
 ## 1. Verdict
@@ -295,7 +295,7 @@ plus structured `QosFinding`s.
 
 ## 7. Evaluation speed
 
-Benchmark: `./gradlew benchmark` (`src/test/kotlin/topology/benchmark/EvaluationBenchmark.kt`, `-Pstreams=…`,
+Benchmark: `./gradlew benchmark` (`simulator/src/test/kotlin/topology/benchmark/EvaluationBenchmark.kt`, `-Pstreams=…`,
 `-Prounds=…`, `-Pjfr=file` for a flight recording): a generated galaxy topology of 4 clusters (117 routers) with
 a generated state; a full evaluation of a fresh state, and an RP move with its evaluation.
 
