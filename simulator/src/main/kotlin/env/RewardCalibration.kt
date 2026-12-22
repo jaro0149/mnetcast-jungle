@@ -1,6 +1,8 @@
 package sk.open.mnetcast.jungle.simulator.env
 
 import sk.open.mnetcast.jungle.simulator.runtime.NetworkState
+import sk.open.mnetcast.jungle.simulator.settings.RewardShares
+import sk.open.mnetcast.jungle.simulator.settings.RewardWeights
 import kotlin.math.sqrt
 import kotlin.random.Random
 
@@ -57,39 +59,6 @@ fun RewardWeights.withWeight(
         RewardTerm.PROTECTION -> copy(protection = weight)
         RewardTerm.SWITCHOVER -> copy(switchover = weight)
     }
-
-/**
- * How much of the reward's change each term should make up after [RewardCalibration]: a term's weight is set so
- * that the typical change an action makes to it is its share of the calibration's target. Loss gets the largest
- * share, so that it dominates as section 8 of the gap analysis asks; a share of 0 turns a term off.
- */
-data class RewardShares(
-    val loss: Double = 0.4,
-    val delay: Double = 0.15,
-    val jitter: Double = 0.05,
-    val efficiency: Double = 0.1,
-    val headroom: Double = 0.1,
-    val reconfiguration: Double = 0.05,
-    val protection: Double = 0.1,
-    val switchover: Double = 0.05,
-) {
-    init {
-        RewardTerm.entries.forEach { require(this[it] >= 0 && this[it].isFinite()) { "Reward shares must be finite and not negative" } }
-    }
-
-    /** The share of [term]. */
-    operator fun get(term: RewardTerm): Double =
-        when (term) {
-            RewardTerm.LOSS -> loss
-            RewardTerm.DELAY -> delay
-            RewardTerm.JITTER -> jitter
-            RewardTerm.EFFICIENCY -> efficiency
-            RewardTerm.HEADROOM -> headroom
-            RewardTerm.RECONFIGURATION -> reconfiguration
-            RewardTerm.PROTECTION -> protection
-            RewardTerm.SWITCHOVER -> switchover
-        }
-}
 
 /**
  * What [RewardCalibration.calibrate] found.
@@ -181,7 +150,9 @@ class RewardCalibration(
         var samples = 0
         repeat(walks) {
             var state = start
-            for (step in 0 until walkLength) {
+            var remainingSteps = walkLength
+            while (remainingSteps > 0) {
+                remainingSteps--
                 val metrics = environment.metrics(state)
                 val before = raw.of(metrics)
                 val beforeWindows = if (measureWindows) windows.switchoverWindows(metrics) else null

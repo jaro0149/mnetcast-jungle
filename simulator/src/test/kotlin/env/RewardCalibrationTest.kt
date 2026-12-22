@@ -2,6 +2,8 @@ package sk.open.mnetcast.jungle.simulator.env
 
 import sk.open.mnetcast.jungle.simulator.generator.state.NetworkStateGenerator
 import sk.open.mnetcast.jungle.simulator.generator.topology.GalaxyTopologyGenerator
+import sk.open.mnetcast.jungle.simulator.settings.FailureScenario
+import sk.open.mnetcast.jungle.simulator.settings.RewardShares
 import sk.open.mnetcast.jungle.simulator.units.mbps
 import kotlin.test.Test
 import kotlin.test.assertEquals

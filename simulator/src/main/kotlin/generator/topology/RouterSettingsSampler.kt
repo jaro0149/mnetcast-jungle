@@ -12,6 +12,7 @@ import sk.open.mnetcast.jungle.simulator.model.ReplicationArchitecture
 import sk.open.mnetcast.jungle.simulator.model.SchedulerAlgorithm
 import sk.open.mnetcast.jungle.simulator.model.SharedBuffer
 import sk.open.mnetcast.jungle.simulator.model.VoqBuffer
+import sk.open.mnetcast.jungle.simulator.settings.GalaxyRouterSettings
 import sk.open.mnetcast.jungle.simulator.units.Bandwidth
 import sk.open.mnetcast.jungle.simulator.units.DataSize
 import sk.open.mnetcast.jungle.simulator.units.PacketRate
@@ -36,7 +37,7 @@ internal class RouterSettingsSampler(
     ): RouterSettings {
         val enginePortSpeeds =
             if (portSpeeds.isEmpty()) {
-                listOf(emptyList<Bandwidth>())
+                listOf(emptyList())
             } else {
                 portSpeeds.chunked(MAXIMUM_PORTS_PER_SLOT)
             }

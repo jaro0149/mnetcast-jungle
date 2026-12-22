@@ -186,12 +186,15 @@ data class FabricDemand(
         }
 
     /** Multicast lost on all engines' fabric links and in the core. */
+    @Suppress("unused")
     val multicastLoss: Bandwidth get() = engines.map { it.multicastLoss }.sum() + coreMulticastLoss
 
     /** Unicast held back in ingress VOQs on all engines, in both directions. */
+    @Suppress("unused")
     val unicastThrottled: Bandwidth get() = engines.map { it.unicastThrottled + it.unicastThrottledToFabric }.sum()
 
     /** `true` if the core or any engine's fabric links are overloaded. */
+    @Suppress("unused")
     val isCongested: Boolean get() = coreUtilization > 1.0 || engines.any { it.isCongested }
 
     /**

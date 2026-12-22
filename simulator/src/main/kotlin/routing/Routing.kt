@@ -6,6 +6,7 @@ import sk.open.mnetcast.jungle.simulator.model.RouterId
 import sk.open.mnetcast.jungle.simulator.model.Topology
 import sk.open.mnetcast.jungle.simulator.runtime.MulticastStream
 import sk.open.mnetcast.jungle.simulator.runtime.UnicastTrafficMatrix
+import sk.open.mnetcast.jungle.simulator.settings.EcmpTieBreak
 import sk.open.mnetcast.jungle.simulator.units.sum
 import java.util.IdentityHashMap
 import java.util.PriorityQueue
@@ -41,25 +42,6 @@ data class FlowKey(
         /** The flow of [stream]: its [MulticastStream.source] and [MulticastStream.group]. */
         fun of(stream: MulticastStream) = FlowKey(stream.source, stream.group)
     }
-}
-
-/**
- * How a router picks one of several equal-cost next hops.
- *
- * Unicast traffic is spread over all of them; a multicast stream, however, must arrive on exactly one
- * interface (RPF), so one is chosen per stream.
- */
-enum class EcmpTieBreak {
-    /**
-     * The neighbor with the highest address, for every flow, as classic PIM does: the highest
-     * [sk.open.mnetcast.jungle.simulator.model.NetworkInterface.address] at the neighbor's end of the adjacency (of any working member
-     * of a bundle). Neighbors without addresses rank below those with one, and among themselves by router id. All
-     * streams towards one source share the same path.
-     */
-    HIGHEST_NEIGHBOR,
-
-    /** A neighbor chosen by the [FlowKey.hash] (PIM ECMP multipath): streams spread over the equal-cost paths. */
-    FLOW_HASH,
 }
 
 /**
@@ -310,7 +292,7 @@ class Routing(
         val atRouter = hashMapOf(from to 1.0)
         val egress = LinkedHashMap<InterfaceRef, Double>()
         val ingress = LinkedHashMap<InterfaceRef, Double>()
-        val pending = PriorityQueue<RouterId>(compareByDescending<RouterId> { distances.getValue(it) }.thenBy { it })
+        val pending = PriorityQueue(compareByDescending<RouterId> { distances.getValue(it) }.thenBy { it })
         pending += from
         while (pending.isNotEmpty()) {
             val router = pending.poll()
@@ -344,11 +326,11 @@ class Routing(
             while (queue.isNotEmpty()) {
                 val (distance, router) = queue.poll()
                 if (distance > distances.getValue(router)) continue
-                for (adj in incoming[router].orEmpty()) {
-                    val candidate = distance + adj.cost
-                    if (candidate < (distances[adj.from] ?: Long.MAX_VALUE)) {
-                        distances[adj.from] = candidate
-                        queue += candidate to adj.from
+                for ((from, _, _, cost, _) in incoming[router].orEmpty()) {
+                    val candidate = distance + cost
+                    if (candidate < (distances[from] ?: Long.MAX_VALUE)) {
+                        distances[from] = candidate
+                        queue += candidate to from
                     }
                 }
             }

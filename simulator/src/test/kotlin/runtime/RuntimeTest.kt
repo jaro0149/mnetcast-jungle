@@ -4,7 +4,6 @@ import sk.open.mnetcast.jungle.simulator.builder.networkState
 import sk.open.mnetcast.jungle.simulator.builder.topology
 import sk.open.mnetcast.jungle.simulator.model.InterfaceRef
 import sk.open.mnetcast.jungle.simulator.model.MulticastFabricPriority
-import sk.open.mnetcast.jungle.simulator.model.MulticastReplication
 import sk.open.mnetcast.jungle.simulator.model.ReplicationArchitecture
 import sk.open.mnetcast.jungle.simulator.model.SharedBuffer
 import sk.open.mnetcast.jungle.simulator.model.SwitchingMode
@@ -157,7 +156,7 @@ class RuntimeTest {
     @Test
     fun `fabric demand accounts for remote engines and replication architecture`() {
         val demands =
-            ReplicationArchitecture.values().associateWith { architecture ->
+            ReplicationArchitecture.entries.associateWith { architecture ->
                 val topo = chassis(architecture)
                 val state =
                     networkState(topo) {

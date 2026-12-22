@@ -12,6 +12,7 @@ import sk.open.mnetcast.jungle.simulator.routing.edge
 import sk.open.mnetcast.jungle.simulator.routing.network
 import sk.open.mnetcast.jungle.simulator.routing.route
 import sk.open.mnetcast.jungle.simulator.runtime.delivery
+import sk.open.mnetcast.jungle.simulator.settings.NetworkStateSettings
 import sk.open.mnetcast.jungle.simulator.units.Bandwidth
 import sk.open.mnetcast.jungle.simulator.units.gbps
 import sk.open.mnetcast.jungle.simulator.units.kbps

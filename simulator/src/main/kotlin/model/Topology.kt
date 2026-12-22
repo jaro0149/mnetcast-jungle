@@ -100,7 +100,7 @@ data class InterfaceRef(
  * channel. 0 = none or unknown (e.g. ports with a link, or a source). Not negative.
  * @property address IPv4 address of the interface in dotted form (e.g. `10.0.0.1`); `null` = unnumbered or unknown.
  * PIM picks among equal-cost upstream neighbors the one with the highest address
- * ([sk.open.mnetcast.jungle.simulator.routing.EcmpTieBreak.HIGHEST_NEIGHBOR]).
+ * ([sk.open.mnetcast.jungle.simulator.settings.EcmpTieBreak.HIGHEST_NEIGHBOR]).
  * @property transitProvider name of the network outside the topology (an Internet transit or peering provider)
  * this port connects to; `null` for an ordinary port. A transit port has no link and no [subscribers]: it is where
  * unicast background traffic of that provider enters and leaves, not a site with endpoints.
@@ -255,9 +255,9 @@ data class Router(
         requireUnique(slots.map { it.number }) { "Router $id: duplicate slot numbers $it" }
         requireUnique(interfaces.map { it.name }) { "Router $id: duplicate interface names $it" }
         val engineIds = hardware.forwardingEngines.map { it.id }.toSet()
-        for (slot in slots) {
-            for (iface in slot.interfaces) {
-                val engine = iface.forwardingEngine ?: slot.forwardingEngine
+        for ((_, _, slotInterfaces, slotForwardingEngine) in slots) {
+            for (iface in slotInterfaces) {
+                val engine = iface.forwardingEngine ?: slotForwardingEngine
                 require(engine in engineIds) { "Router $id: interface ${iface.name} refers to unknown forwarding engine $engine" }
             }
         }
@@ -602,22 +602,21 @@ data class Router(
     ): Duration {
         require(peakRate == null || peakRate >= rate) { "Peak rate $peakRate below rate $rate" }
         require(maxPacket <= burst) { "Max packet $maxPacket above burst $burst" }
-        val service = serviceRate
-        if (service == Bandwidth.ZERO || rate > service) return Duration.INFINITE
+        if (serviceRate == Bandwidth.ZERO || rate > serviceRate) return Duration.INFINITE
         val latency = nonPreemptionDelay(iface, queue)
         return when {
             peakRate == null -> {
-                latency + service.serializationDelay(burst)
+                latency + serviceRate.serializationDelay(burst)
             }
 
-            peakRate <= service -> {
-                latency + service.serializationDelay(maxPacket)
+            peakRate <= serviceRate -> {
+                latency + serviceRate.serializationDelay(maxPacket)
             }
 
             else -> {
-                val share = (peakRate - service) / (peakRate - rate)
-                latency + service.serializationDelay(DataSize(burst.bytes - maxPacket.bytes)) * share +
-                    service.serializationDelay(maxPacket)
+                val share = (peakRate - serviceRate) / (peakRate - rate)
+                latency + serviceRate.serializationDelay(DataSize(burst.bytes - maxPacket.bytes)) * share +
+                    serviceRate.serializationDelay(maxPacket)
             }
         }
     }

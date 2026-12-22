@@ -7,6 +7,8 @@ import sk.open.mnetcast.jungle.simulator.routing.TestLink
 import sk.open.mnetcast.jungle.simulator.routing.edge
 import sk.open.mnetcast.jungle.simulator.routing.network
 import sk.open.mnetcast.jungle.simulator.runtime.NetworkState
+import sk.open.mnetcast.jungle.simulator.settings.FailureScenario
+import sk.open.mnetcast.jungle.simulator.settings.RewardWeights
 import sk.open.mnetcast.jungle.simulator.units.gbps
 import sk.open.mnetcast.jungle.simulator.units.mbps
 import kotlin.test.Test

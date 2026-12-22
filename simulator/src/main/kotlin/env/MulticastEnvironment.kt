@@ -4,6 +4,8 @@ import sk.open.mnetcast.jungle.simulator.model.Topology
 import sk.open.mnetcast.jungle.simulator.routing.MulticastControlPlane
 import sk.open.mnetcast.jungle.simulator.routing.Routing
 import sk.open.mnetcast.jungle.simulator.runtime.NetworkState
+import sk.open.mnetcast.jungle.simulator.settings.ApplicationSettings
+import sk.open.mnetcast.jungle.simulator.settings.FailureScenario
 
 /**
  * One action carried out: the state before and after, what changed in the routers and the reward of the new state.
@@ -23,6 +25,31 @@ class Transition(
     val reward: RewardBreakdown,
     val metrics: StateMetrics,
 )
+
+private data class ConfiguredEnvironment(
+    val control: MulticastControlPlane,
+    val actionSpace: ActionSpace,
+    val reward: RewardFunction,
+    val masker: ActionMasker,
+    val encoder: ObservationEncoder,
+)
+
+private fun configuredEnvironment(
+    topology: Topology,
+    initial: NetworkState,
+    settings: ApplicationSettings,
+    scenarios: List<FailureScenario>,
+): ConfiguredEnvironment {
+    val options = settings.environment
+    val control = MulticastControlPlane(Routing(topology, tieBreak = options.routingTieBreak), exact = options.exactControlPlane)
+    return ConfiguredEnvironment(
+        control = control,
+        actionSpace = ActionSpace.of(topology, initial, options.actionSpace),
+        reward = settings.newRewardFunction(scenarios),
+        masker = ActionMasker(control, options.actionMaskLookahead),
+        encoder = ObservationEncoder(options.observationDelayScale),
+    )
+}
 
 /**
  * The environment layer over the simulation: maps a state to an observation and an action mask, and a state and
@@ -60,6 +87,21 @@ class MulticastEnvironment(
     val masker: ActionMasker = ActionMasker(control),
     val encoder: ObservationEncoder = ObservationEncoder(),
 ) {
+    /** Builds all environment components from one reusable application settings snapshot. */
+    constructor(
+        topology: Topology,
+        initial: NetworkState,
+        settings: ApplicationSettings,
+        scenarios: List<FailureScenario> = emptyList(),
+    ) : this(topology, initial, configuredEnvironment(topology, initial, settings, scenarios))
+
+    @Suppress("unused")
+    private constructor(
+        topology: Topology,
+        initial: NetworkState,
+        components: ConfiguredEnvironment,
+    ) : this(topology, initial, components.control, components.actionSpace, components.reward, components.masker, components.encoder)
+
     init {
         require(control.routing.topology === topology) { "The control plane must route over the environment's topology" }
         require(masker.control === control) { "The masker must use the environment's control plane" }

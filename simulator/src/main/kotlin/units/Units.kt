@@ -297,6 +297,7 @@ val Number.megabytes get() = DataSize((toDouble() * 1e6).roundToLong())
 val Number.gigabytes get() = DataSize((toDouble() * 1e9).roundToLong())
 
 /** This number as millimetres. */
+@Suppress("unused")
 val Number.millimeters get() = Length(toDouble().roundToLong())
 
 /** This number as metres, e.g. `2.5.meters`. */

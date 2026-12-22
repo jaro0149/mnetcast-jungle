@@ -896,9 +896,9 @@ data class NetworkState(
                         e.standbyRef?.let { check(it, "stream ${s.id} standby") }
                         e.outgoingRefs.forEach { check(it, "stream ${s.id}") }
                     }
-                    for (c in s.controlState) {
-                        if (topology.routerOrNull(c.routerId) == null) add("stream ${s.id} control state: unknown router '${c.routerId}'")
-                        c.outgoing.forEach { check(InterfaceRef(c.routerId, it), "stream ${s.id} control state") }
+                    for ((routerId, _, outgoing) in s.controlState) {
+                        if (topology.routerOrNull(routerId) == null) add("stream ${s.id} control state: unknown router '$routerId'")
+                        outgoing.forEach { check(InterfaceRef(routerId, it), "stream ${s.id} control state") }
                     }
                     val intent = s.intent ?: continue
                     val ports = intent.receivers + intent.sourcePort

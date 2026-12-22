@@ -4,13 +4,16 @@ import sk.open.mnetcast.jungle.simulator.builder.NetworkStateBuilder
 import sk.open.mnetcast.jungle.simulator.model.InterfaceRef
 import sk.open.mnetcast.jungle.simulator.model.QosPolicy
 import sk.open.mnetcast.jungle.simulator.model.Topology
-import sk.open.mnetcast.jungle.simulator.routing.EcmpTieBreak
 import sk.open.mnetcast.jungle.simulator.routing.FlowKey
 import sk.open.mnetcast.jungle.simulator.routing.MulticastControlPlane
 import sk.open.mnetcast.jungle.simulator.routing.Routing
 import sk.open.mnetcast.jungle.simulator.routing.route
 import sk.open.mnetcast.jungle.simulator.runtime.MulticastForwardingEntry
 import sk.open.mnetcast.jungle.simulator.runtime.NetworkState
+import sk.open.mnetcast.jungle.simulator.settings.EcmpTieBreak
+import sk.open.mnetcast.jungle.simulator.settings.MINIMUM_PACKET_SIZE
+import sk.open.mnetcast.jungle.simulator.settings.NetworkStateSettings
+import sk.open.mnetcast.jungle.simulator.settings.StreamClass
 import sk.open.mnetcast.jungle.simulator.units.Bandwidth
 import sk.open.mnetcast.jungle.simulator.units.DataSize
 import java.util.Random
@@ -210,7 +213,7 @@ class NetworkStateGenerator(
             val j = random.nextInt(i + 1)
             ranks[i] = ranks[j].also { ranks[j] = ranks[i] }
         }
-        val weights = ranks.map { 1.0 / Math.pow(it.toDouble(), settings.popularityExponent) }
+        val weights = ranks.map { 1.0 / it.toDouble().pow(settings.popularityExponent) }
         val mean = weights.average()
         return weights.map { it / mean }
     }

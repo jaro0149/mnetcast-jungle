@@ -14,7 +14,6 @@ import sk.open.mnetcast.jungle.simulator.units.Bandwidth
 import sk.open.mnetcast.jungle.simulator.units.DataSize
 import sk.open.mnetcast.jungle.simulator.units.PacketRate
 import sk.open.mnetcast.jungle.simulator.units.bytes
-import sk.open.mnetcast.jungle.simulator.units.sum
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReferenceArray
 import kotlin.math.sqrt
@@ -199,6 +198,7 @@ data class HopDelay(
     val fixedDelay: Duration get() = transitDelay + linkDelay
 
     /** Upper bound of the hop's delay: [fixedDelay] + [replicationSkew] + [queueingDelay]. */
+    @Suppress("unused")
     val delayBound: Duration get() = fixedDelay + replicationSkew + queueingDelay
 
     /** Loss rate of the stream at this hop over all causes: `1 − Π(1 − loss)`. */
@@ -1001,8 +1001,7 @@ private class StreamDelayAnalysis(
                 stream.forwarding.first().incomingRef,
                 1.0,
                 Scope.Nowhere,
-                { "the stream has no entry point: its forwarding entries form a loop" },
-            )
+            ) { "the stream has no entry point: its forwarding entries form a loop" }
         }
         roots.forEach { visit(layout.entryIndex.getValue(it.routerId), stream.burst, emptyList(), 1.0) }
         return this
@@ -1023,8 +1022,7 @@ private class StreamDelayAnalysis(
                 it,
                 1.0,
                 Scope.AtReceiver(it),
-                { "receiver is not reached by the stream's tree (no route, or missing forwarding state)" },
-            )
+            ) { "receiver is not reached by the stream's tree (no route, or missing forwarding state)" }
         }
         stream.maxDelay?.let { budget ->
             receivers
@@ -1035,8 +1033,7 @@ private class StreamDelayAnalysis(
                         it.receiver,
                         it.delayBound / budget - 1,
                         Scope.AtReceiver(it.receiver),
-                        { "delay bound ${it.delayBound} exceeds the budget $budget" },
-                    )
+                    ) { "delay bound ${it.delayBound} exceeds the budget $budget" }
                 }
         }
 
@@ -1051,10 +1048,10 @@ private class StreamDelayAnalysis(
     private val receiversBehind: Pair<Map<RouterId, Set<InterfaceRef>>, Map<InterfaceRef, Set<InterfaceRef>>> by lazy {
         val byRouter = HashMap<RouterId, MutableSet<InterfaceRef>>()
         val byEgress = HashMap<InterfaceRef, MutableSet<InterfaceRef>>()
-        for (path in receivers) {
-            for (hop in path.hops) {
-                byRouter.getOrPut(hop.routerId, ::LinkedHashSet) += path.receiver
-                byEgress.getOrPut(hop.egressRef, ::LinkedHashSet) += path.receiver
+        for ((receiver, hops) in receivers) {
+            for (hop in hops) {
+                byRouter.getOrPut(hop.routerId, ::LinkedHashSet) += receiver
+                byEgress.getOrPut(hop.egressRef, ::LinkedHashSet) += receiver
             }
         }
         byRouter to byEgress
@@ -1112,8 +1109,7 @@ private class StreamDelayAnalysis(
                         hop.egressRef,
                         1.0,
                         branch,
-                        { "copies go to ${next.routerId}, which has no forwarding state for the stream and drops them" },
-                    )
+                    ) { "copies go to ${next.routerId}, which has no forwarding state for the stream and drops them" }
                 }
 
                 nextEntry.incoming != next.interfaceName -> {
@@ -1122,8 +1118,7 @@ private class StreamDelayAnalysis(
                         hop.egressRef,
                         1.0,
                         branch,
-                        { "copies arrive at $next, but ${next.routerId} expects the stream on ${nextEntry.incoming} (RPF) and drops them" },
-                    )
+                    ) { "copies arrive at $next, but ${next.routerId} expects the stream on ${nextEntry.incoming} (RPF) and drops them" }
                 }
 
                 else -> {
@@ -1167,11 +1162,10 @@ private class StreamDelayAnalysis(
                 ingressRef,
                 loss,
                 scope,
-                {
-                    "ingress overloaded: demand ${state.ingressDemand(ingressRef, delivery)} exceeds receive capacity " +
-                        "${topology.interfaceAt(ingressRef).speed}; ${percent(loss)} of the stream is dropped"
-                },
-            )
+            ) {
+                "ingress overloaded: demand ${state.ingressDemand(ingressRef, delivery)} exceeds receive capacity " +
+                    "${topology.interfaceAt(ingressRef).speed}; ${percent(loss)} of the stream is dropped"
+            }
         }
 
         val replication = router.hardware.replication
@@ -1185,11 +1179,10 @@ private class StreamDelayAnalysis(
                 ingressRef,
                 loss,
                 scope,
-                {
-                    "replication on ${router.id} is overloaded ($rate of ${replication.rate}, $throughput of ${replication.throughput}); " +
-                        "${percent(loss)} of the copies are dropped"
-                },
-            )
+            ) {
+                "replication on ${router.id} is overloaded ($rate of ${replication.rate}, $throughput of ${replication.throughput}); " +
+                    "${percent(loss)} of the copies are dropped"
+            }
         }
 
         if (!installed[index]) {
@@ -1199,13 +1192,12 @@ private class StreamDelayAnalysis(
                 ingressRef,
                 1.0,
                 scope,
-                {
-                    "multicast state on ${router.id} is full (${state.multicastRoutes(router.id)} of ${replication.maxRoutes} routes, " +
-                        "${state.outgoingInterfaceEntries(router.id)} of ${replication.maxOutgoingInterfaces} " +
-                        "outgoing-interface entries); " +
-                        "the stream is not installed and not forwarded"
-                },
-            )
+            ) {
+                "multicast state on ${router.id} is full (${state.multicastRoutes(router.id)} of ${replication.maxRoutes} routes, " +
+                    "${state.outgoingInterfaceEntries(router.id)} of ${replication.maxOutgoingInterfaces} " +
+                    "outgoing-interface entries); " +
+                    "the stream is not installed and not forwarded"
+            }
         }
 
         val forwarding = context.forwarding(routerNumber)
@@ -1218,12 +1210,11 @@ private class StreamDelayAnalysis(
                 ingressRef,
                 loss,
                 scope,
-                {
-                    "forwarding on ${router.id} is overloaded: $forwarding exceeds " +
-                        "its forwarding rate ${router.hardware.forwardingRate}; " +
-                        "${percent(loss)} of the packets are dropped"
-                },
-            )
+            ) {
+                "forwarding on ${router.id} is overloaded: $forwarding exceeds " +
+                    "its forwarding rate ${router.hardware.forwardingRate}; " +
+                    "${percent(loss)} of the packets are dropped"
+            }
         }
         return losses
     }
@@ -1254,8 +1245,7 @@ private class StreamDelayAnalysis(
                 ref,
                 1.0,
                 scope,
-                { "packets of ${stream.packetSize} exceed the MTU of ${egress.mtu} B and are dropped" },
-            )
+            ) { "packets of ${stream.packetSize} exceed the MTU of ${egress.mtu} B and are dropped" }
         }
         if (router.crossesFabric(ingress, egress)) {
             fabricLoss(router, plan.ports.routers[entry], ingress, egress, ref)?.let {
@@ -1357,8 +1347,7 @@ private class StreamDelayAnalysis(
                 ref,
                 loss,
                 scope,
-                { "queue ${queue.name} is overloaded: traffic ${traffic.rate} exceeds the $service it gets; ${percent(loss)} is dropped" },
-            )
+            ) { "queue ${queue.name} is overloaded: traffic ${traffic.rate} exceeds the $service it gets; ${percent(loss)} is dropped" }
         } else if (guaranteed == Bandwidth.ZERO) {
             warning(
                 FindingCode.GUARANTEE_EXCEEDED,
@@ -1390,8 +1379,7 @@ private class StreamDelayAnalysis(
                 ref,
                 loss,
                 scope,
-                { "queue ${queue.name}: bursts of up to ${traffic.burst} exceed its depth $depth; up to ${percent(loss)} is dropped" },
-            )
+            ) { "queue ${queue.name}: bursts of up to ${traffic.burst} exceed its depth $depth; up to ${percent(loss)} is dropped" }
         }
         val wait = expectedWait(port.port.nonPreemptionDelays[index], egress, traffic.rate, service, burst, depth, otherQueues, queueing)
         val skew = plan.replicationSkews[slot]
@@ -1506,11 +1494,10 @@ private class StreamDelayAnalysis(
                 at,
                 linkLoss,
                 scope,
-                {
-                    "the fabric of ${router.id} drops ${from.multicastLossToFabric + to.multicastLossFromFabric} of multicast between " +
-                        "engines ${from.engineId} and ${to.engineId}; ${percent(linkLoss)} of the stream"
-                },
-            )
+            ) {
+                "the fabric of ${router.id} drops ${from.multicastLossToFabric + to.multicastLossFromFabric} of multicast between " +
+                    "engines ${from.engineId} and ${to.engineId}; ${percent(linkLoss)} of the stream"
+            }
         }
         if (core > 0.0 && checkedFabricCores.add(router.id)) {
             error(
@@ -1518,11 +1505,10 @@ private class StreamDelayAnalysis(
                 at,
                 core,
                 Scope.AtRouter(router.id),
-                {
-                    "the fabric core of ${router.id} is overloaded (${demand.coreDemand} of ${demand.coreCapacity}) " +
-                        "and drops ${demand.coreMulticastLoss} of multicast; ${percent(core)} of the stream"
-                },
-            )
+            ) {
+                "the fabric core of ${router.id} is overloaded (${demand.coreDemand} of ${demand.coreCapacity}) " +
+                    "and drops ${demand.coreMulticastLoss} of multicast; ${percent(core)} of the stream"
+            }
         }
         return combinedLoss(listOf(toFabric, fromFabric, core)).takeIf { it > 0.0 }
     }

@@ -9,6 +9,11 @@ import sk.open.mnetcast.jungle.simulator.model.RadioRelay
 import sk.open.mnetcast.jungle.simulator.model.TwistedPair
 import sk.open.mnetcast.jungle.simulator.model.VoqBuffer
 import sk.open.mnetcast.jungle.simulator.model.WirelessMedium
+import sk.open.mnetcast.jungle.simulator.settings.GalaxyLinkSettings
+import sk.open.mnetcast.jungle.simulator.settings.GalaxyRouterSettings
+import sk.open.mnetcast.jungle.simulator.settings.GalaxySettings
+import sk.open.mnetcast.jungle.simulator.settings.GalaxyStructureSettings
+import sk.open.mnetcast.jungle.simulator.settings.GaussianCount
 import sk.open.mnetcast.jungle.simulator.units.Bandwidth
 import sk.open.mnetcast.jungle.simulator.units.gbps
 import sk.open.mnetcast.jungle.simulator.units.kilometers
@@ -131,7 +136,7 @@ class GalaxyTopologyGeneratorTest {
                 },
             )
         }
-        assertTrue(galaxyIsConnected(topology, "g001"))
+        assertTrue(galaxyIsConnected(topology))
 
         val internalLinks =
             logicalLinks(topology).filter { link ->
@@ -320,7 +325,7 @@ class GalaxyTopologyGeneratorTest {
             val coreCount = galaxyRouters.count { it.id.startsWith("g001-core-") }
             assertEquals(galaxyRouters.size, galaxyRouters.distinctBy { it.id }.size)
             assertEquals(galaxyRouters.size >= 4, coreCount >= 2)
-            assertTrue(galaxyIsConnected(topology, "g001"))
+            assertTrue(galaxyIsConnected(topology))
             assertValidEndpoints(topology)
         }
     }
@@ -351,7 +356,7 @@ class GalaxyTopologyGeneratorTest {
             assertTrue(internalLinks.any { it.connects(coreId, firstTransportIds) })
             assertTrue(internalLinks.any { it.connects(coreId, secondTransportIds) })
         }
-        assertTrue(galaxyIsConnected(topology, "g001"))
+        assertTrue(galaxyIsConnected(topology))
         assertValidEndpoints(topology)
     }
 
@@ -422,7 +427,7 @@ class GalaxyTopologyGeneratorTest {
         val seed = 126L
         val topology =
             GalaxyTopologyGenerator(clusterCount, 1.0, meanClusterSize, seed).generate()
-        val clusters = sampledClusters(clusterCount, meanClusterSize, seed)
+        val clusters = sampledClusters(clusterCount, seed)
         val connections = galaxyConnections(topology)
         val clusterByGalaxy = clusters.flatMapIndexed { index, galaxies -> galaxies.map { it to index } }.toMap()
         val shortcuts = connections.filter { abs(it.first - it.second) > 1 }
@@ -466,7 +471,7 @@ class GalaxyTopologyGeneratorTest {
             val endpointGalaxies =
                 attachments.map { (_, coreId) -> coreId.substringAfter('g').substringBefore('-').toInt() - 1 }
             assertEquals(2, endpointGalaxies.distinct().size)
-            val clusters = sampledClusters(clusterCount, meanClusterSize, seed)
+            val clusters = sampledClusters(clusterCount, seed)
             val endpointClusters = endpointGalaxies.map { galaxy -> clusters.indexOfFirst { galaxy in it } }
             assertTrue(endpointClusters.all { it >= 0 })
             observedWithinClusterPlacement = observedWithinClusterPlacement || endpointClusters[0] == endpointClusters[1]
@@ -565,14 +570,11 @@ class GalaxyTopologyGeneratorTest {
             .values
             .map { it.first() }
 
-    private fun galaxyIsConnected(
-        topology: sk.open.mnetcast.jungle.simulator.model.Topology,
-        galaxyId: String,
-    ): Boolean {
+    private fun galaxyIsConnected(topology: sk.open.mnetcast.jungle.simulator.model.Topology): Boolean {
         val routerIds =
             topology.routers
                 .map { it.id }
-                .filter { this.galaxyId(it) == galaxyId }
+                .filter { this.galaxyId(it) == "g001" }
                 .toSet()
         val adjacency = routerIds.associateWith { mutableSetOf<String>() }
         logicalLinks(topology).forEach { link ->
@@ -591,7 +593,7 @@ class GalaxyTopologyGeneratorTest {
         return reached == routerIds
     }
 
-    private fun sk.open.mnetcast.jungle.simulator.model.Link.connects(
+    private fun Link.connects(
         routerId: String,
         otherRouterIds: Set<String>,
     ): Boolean =
@@ -673,12 +675,12 @@ class GalaxyTopologyGeneratorTest {
 
     private fun sampledClusters(
         clusterCount: Int,
-        meanClusterSize: Double,
         seed: Long,
     ): List<IntRange> {
         val random = Random(seed)
         var firstGalaxy = 0
         return List(clusterCount) {
+            val meanClusterSize = 5.0
             val deviation = max(0.5, meanClusterSize * 0.18)
             val size = (meanClusterSize + random.nextGaussian() * deviation).roundToInt().coerceAtLeast(1)
             (firstGalaxy until firstGalaxy + size).also { firstGalaxy += size }

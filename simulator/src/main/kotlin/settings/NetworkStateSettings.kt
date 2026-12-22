@@ -1,5 +1,7 @@
-package sk.open.mnetcast.jungle.simulator.generator.state
+package sk.open.mnetcast.jungle.simulator.settings
 
+import kotlinx.serialization.Serializable
+import sk.open.mnetcast.jungle.simulator.generator.state.NetworkStateGenerator
 import sk.open.mnetcast.jungle.simulator.model.Defaults
 import sk.open.mnetcast.jungle.simulator.units.DataSize
 import sk.open.mnetcast.jungle.simulator.units.bytes
@@ -81,15 +83,18 @@ import kotlin.time.Duration.Companion.milliseconds
  * @property hotSpotProbability chance that a router is a hot spot (a data centre, popular servers), in `0..1`.
  * @property hotSpotFactor how much more a hot spot's edge ports offer and absorb (up to their full rate); at least 1.
  */
+@Serializable
 data class NetworkStateSettings(
     val streamClasses: List<StreamClass> = StreamClass.DEFAULT_MIX,
     val popularityExponent: Double = 0.8,
     val sourceSites: Int = 2,
     val siteAffinity: Double = 1.0,
     val meanViewingShare: Double = 0.01,
+    @Serializable(with = DataSizeSerializer::class)
     val maximumStreamBurst: DataSize = 256.kilobytes,
     val bandwidthDeviation: Double = 0.20,
     val countDeviation: Double = 0.25,
+    @Serializable(with = DataSizeSerializer::class)
     val packetSize: DataSize = Defaults.STREAM_PACKET_SIZE,
     val packetSizeDeviation: Double = 0.10,
     val burstPackets: Double = 4.0,
@@ -99,11 +104,13 @@ data class NetworkStateSettings(
     val peakRateDeviation: Double = 0.15,
     val maxDelayDeviation: Double = 0.20,
     val interfaceLoadDeviation: Double = 0.15,
+    @Serializable(with = DataSizeSerializer::class)
     val backgroundPacketSize: DataSize = 500.bytes,
     val backgroundPacketSizeDeviation: Double = 0.20,
     val backgroundClasses: List<BackgroundClass> = BackgroundClass.DEFAULT_MIX,
     val backgroundClassDeviation: Double = 0.25,
     val shapedQueueBackgroundShare: Double = 0.5,
+    @Serializable(with = DurationSerializer::class)
     val backgroundBurstTime: Duration = 1.milliseconds,
     val backgroundBurstDeviation: Double = 0.25,
     val sharedTreeProbability: Double = 0.3,
@@ -137,7 +144,7 @@ data class NetworkStateSettings(
         require(siteAffinity.isFinite() && siteAffinity >= 0.0) { "Site affinity must be >= 0" }
         require(meanViewingShare in 0.0..1.0) { "Mean viewing share must be in 0..1" }
         require(maximumStreamBurst >= packetSize) { "Maximum stream burst must hold at least one packet" }
-        require(burstPackets >= 1.0 && maximumBurstPackets >= burstPackets) { "Burst must be in 1..maximumBurstPackets packets" }
+        require(burstPackets in 1.0..maximumBurstPackets) { "Burst must be in 1..maximumBurstPackets packets" }
         require(peakRateFactor >= 1.0) { "Peak rate factor must be at least 1" }
         require(backgroundPacketSize >= MINIMUM_PACKET_SIZE) { "Background packet size must be at least $MINIMUM_PACKET_SIZE" }
         require(!backgroundBurstTime.isNegative()) { "Background burst time must not be negative" }

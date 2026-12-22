@@ -17,6 +17,9 @@ import sk.open.mnetcast.jungle.simulator.model.TwistedPair
 import sk.open.mnetcast.jungle.simulator.model.TwistedPairCategory
 import sk.open.mnetcast.jungle.simulator.model.WirelessMedium
 import sk.open.mnetcast.jungle.simulator.model.ipv4Text
+import sk.open.mnetcast.jungle.simulator.settings.GalaxyLinkSettings
+import sk.open.mnetcast.jungle.simulator.settings.GalaxySettings
+import sk.open.mnetcast.jungle.simulator.settings.GalaxyStructureSettings
 import sk.open.mnetcast.jungle.simulator.units.Bandwidth
 import sk.open.mnetcast.jungle.simulator.units.Length
 import sk.open.mnetcast.jungle.simulator.units.gbps

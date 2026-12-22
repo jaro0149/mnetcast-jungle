@@ -63,7 +63,7 @@ internal class BackgroundTrafficPlanner(
 ) {
     private val topology: Topology = routing.topology
 
-    /** The matrix, already scaled to [maximumLinkUtilization]; route it with [route]. */
+    /** The matrix, already scaled to [maximumLinkUtilization]; route it with [sk.open.mnetcast.jungle.simulator.routing.route]. */
     fun plan(): UnicastTrafficMatrix {
         val edgePorts =
             topology.routers.flatMap { router -> router.interfaces.map { router.ref(it.name) } }.filter(topology::isEndpointPort)

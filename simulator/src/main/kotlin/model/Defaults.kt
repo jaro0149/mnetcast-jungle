@@ -10,7 +10,6 @@ import sk.open.mnetcast.jungle.simulator.units.mpps
 import sk.open.mnetcast.jungle.simulator.units.tbps
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.microseconds
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.nanoseconds
 
 /**

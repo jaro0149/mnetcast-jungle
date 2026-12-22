@@ -8,6 +8,7 @@ import sk.open.mnetcast.jungle.simulator.runtime.MulticastControlState
 import sk.open.mnetcast.jungle.simulator.runtime.MulticastForwardingEntry
 import sk.open.mnetcast.jungle.simulator.runtime.MulticastRouteKind
 import sk.open.mnetcast.jungle.simulator.runtime.endToEndDelay
+import sk.open.mnetcast.jungle.simulator.settings.EcmpTieBreak
 import sk.open.mnetcast.jungle.simulator.units.mbps
 import java.util.Random
 import kotlin.test.Test

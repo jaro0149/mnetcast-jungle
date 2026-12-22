@@ -1,7 +1,6 @@
 package sk.open.mnetcast.jungle.simulator.model
 
 import sk.open.mnetcast.jungle.simulator.builder.topology
-import sk.open.mnetcast.jungle.simulator.units.DataSize
 import sk.open.mnetcast.jungle.simulator.units.bytes
 import sk.open.mnetcast.jungle.simulator.units.gbps
 import sk.open.mnetcast.jungle.simulator.units.gigabytes
@@ -264,7 +263,7 @@ class ModelTest {
         assertTrue(router.effectiveQueueDepth(local, router.qos.queue(0)) > 0.bytes)
         assertTrue(router.queueingDelayBound(local, router.qos.queue(0), 10_000.bytes).isFinite())
         assertEquals(
-            kotlin.time.Duration.INFINITE,
+            Duration.INFINITE,
             router.queueingDelayBound(local, router.qos.queue(0), 1000.bytes, rate = 9.gbps),
         )
         assertTrue(router.queueingDelayBound(local, router.qos.queue(0), 1000.bytes, rate = 100.mbps, peakRate = 500.mbps).isFinite())
@@ -318,9 +317,7 @@ class ModelTest {
         assertEquals(2, relay.hopsOver(51.kilometers))
         assertEquals(51.kilometers.lightTravelTime(1.0003) + 200.microseconds, relay.delay(51.kilometers))
         assertFailsWith<IllegalArgumentException> {
-            TwistedPair(category = TwistedPairCategory.CAT8).let {
-                Link("too-long", InterfaceRef("a", "p"), InterfaceRef("b", "p"), 31.meters, it)
-            }
+            Link("too-long", InterfaceRef("a", "p"), InterfaceRef("b", "p"), 31.meters, TwistedPair(category = TwistedPairCategory.CAT8))
         }
         assertIs<WirelessMedium>(FreeSpaceOptics())
     }

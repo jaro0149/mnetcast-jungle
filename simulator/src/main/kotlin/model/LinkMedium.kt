@@ -66,6 +66,7 @@ sealed interface WirelessMedium : LinkMedium
  * @property velocityFactor typical nominal velocity of propagation (NVP) as a fraction of c.
  * @property maxLength maximum channel length for Ethernet over this category.
  */
+@Suppress("unused")
 enum class TwistedPairCategory(
     val velocityFactor: Double,
     val maxLength: Length,
@@ -133,6 +134,7 @@ data class SingleModeFibre(
  *
  * @property maxLength reach of 10GBASE-SR over this grade.
  */
+@Suppress("unused")
 enum class MultiModeGrade(
     val maxLength: Length,
 ) {
@@ -177,6 +179,7 @@ private const val AIR_REFRACTIVE_INDEX = 1.0003
  * @property maxHopLength typical longest line-of-sight hop.
  * @property perHopLatency typical modem latency of one hop (modulation, FEC, buffering).
  */
+@Suppress("unused")
 enum class RadioBand(
     val maxHopLength: Length,
     val perHopLatency: Duration,

@@ -1,6 +1,8 @@
 package sk.open.mnetcast.jungle.simulator.generator.topology
 
 import sk.open.mnetcast.jungle.simulator.model.Topology
+import sk.open.mnetcast.jungle.simulator.settings.GalaxyLinkSettings
+import sk.open.mnetcast.jungle.simulator.settings.GalaxySettings
 import java.util.Random
 
 /**

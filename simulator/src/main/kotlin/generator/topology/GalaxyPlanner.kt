@@ -1,6 +1,7 @@
 package sk.open.mnetcast.jungle.simulator.generator.topology
 
 import sk.open.mnetcast.jungle.simulator.model.RouterId
+import sk.open.mnetcast.jungle.simulator.settings.GalaxyStructureSettings
 import java.util.Random
 import kotlin.math.max
 import kotlin.math.roundToInt

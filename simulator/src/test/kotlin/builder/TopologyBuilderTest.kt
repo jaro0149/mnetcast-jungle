@@ -194,7 +194,7 @@ class TopologyBuilderTest {
                 .single()
                 .backgroundByQueue.size,
         )
-        assertTrue(state.interfaceLoads.keys.single() == InterfaceRef("r", "eth0/1"))
+        assertEquals(InterfaceRef("r", "eth0/1"), state.interfaceLoads.keys.single())
     }
 
     @Test

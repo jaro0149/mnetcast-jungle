@@ -5,7 +5,6 @@ import sk.open.mnetcast.jungle.simulator.model.FreeSpaceOptics
 import sk.open.mnetcast.jungle.simulator.model.InterfaceRef
 import sk.open.mnetcast.jungle.simulator.model.MultiModeFibre
 import sk.open.mnetcast.jungle.simulator.model.MultiModeGrade
-import sk.open.mnetcast.jungle.simulator.model.MulticastQueueing
 import sk.open.mnetcast.jungle.simulator.model.QosPolicy
 import sk.open.mnetcast.jungle.simulator.model.RadioRelay
 import sk.open.mnetcast.jungle.simulator.model.SchedulerAlgorithm
@@ -15,12 +14,13 @@ import sk.open.mnetcast.jungle.simulator.model.Topology
 import sk.open.mnetcast.jungle.simulator.model.TwistedPair
 import sk.open.mnetcast.jungle.simulator.model.TwistedPairCategory
 import sk.open.mnetcast.jungle.simulator.model.VoqBuffer
+import sk.open.mnetcast.jungle.simulator.settings.GalaxyLinkSettings
+import sk.open.mnetcast.jungle.simulator.settings.GalaxySettings
+import sk.open.mnetcast.jungle.simulator.settings.GalaxyStructureSettings
 import sk.open.mnetcast.jungle.simulator.units.Bandwidth
 import sk.open.mnetcast.jungle.simulator.units.DataSize
 import sk.open.mnetcast.jungle.simulator.units.PacketRate
-import sk.open.mnetcast.jungle.simulator.units.bytes
 import sk.open.mnetcast.jungle.simulator.units.gbps
-import sk.open.mnetcast.jungle.simulator.units.kilometers
 import sk.open.mnetcast.jungle.simulator.units.meters
 import java.util.Random
 import kotlin.test.Test
@@ -53,10 +53,11 @@ class TopologyEmitterTest {
             )
 
         listOf(isolated, small).forEach(::assertHardwareMatchesInterfaces)
-        assertTrue(
+        assertEquals(
+            1,
             isolated.routers
                 .single()
-                .hardware.forwardingEngines.size == 1,
+                .hardware.forwardingEngines.size,
         )
         assertTrue(small.routers.all { it.hardware.forwardingEngines.size == 1 })
     }

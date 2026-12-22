@@ -12,29 +12,7 @@ import sk.open.mnetcast.jungle.simulator.model.RouterId
 import sk.open.mnetcast.jungle.simulator.model.Topology
 import sk.open.mnetcast.jungle.simulator.runtime.NetworkState
 import sk.open.mnetcast.jungle.simulator.runtime.RpfOverride
-import sk.open.mnetcast.jungle.simulator.units.Bandwidth
-
-/**
- * Which levers an [ActionSpace] offers.
- *
- * @property noOp include [EnvironmentAction.NoOp] (index 0).
- * @property treeActions per stream: [UseSourceTree] and a [MoveRendezvousPoint] to every RP candidate.
- * @property bidirectional per stream: [SetBidirectional] on and off (needs [treeActions] to be useful).
- * @property mofrr per router: [SetMofrr] on and off.
- * @property sptThresholds the thresholds a last-hop router (one with endpoint ports) can be set to with
- * [SetSptThreshold]; `null` = never switch, [Bandwidth.ZERO] = switch every stream. Empty: no SPT actions.
- * @property rpfOverrides per router, upstream and adjacent neighbor: [SetRpfOverride]; per router and upstream:
- * [RemoveRpfOverride]. Upstreams are the routers of the streams' sources and the RP candidates, the only routers
- * an RPF lookup is made towards.
- */
-data class ActionSpaceSettings(
-    val noOp: Boolean = true,
-    val treeActions: Boolean = true,
-    val bidirectional: Boolean = true,
-    val mofrr: Boolean = true,
-    val sptThresholds: List<Bandwidth?> = listOf(null, Bandwidth.ZERO),
-    val rpfOverrides: Boolean = true,
-)
+import sk.open.mnetcast.jungle.simulator.settings.ActionSpaceSettings
 
 /**
  * A fixed, numbered set of [EnvironmentAction]s for a discrete policy: the same index means the same action in every

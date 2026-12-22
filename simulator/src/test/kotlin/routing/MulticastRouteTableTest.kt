@@ -85,12 +85,12 @@ class MulticastRouteTableTest {
             state.multicastRouteTable("s1").map { it.kind to it.group },
         )
         assertEquals(
+            listOf("x", "a", "b"),
             state
                 .stream("cam1")
                 .forwarding
                 .filter { it.kind == SHARED }
                 .map { it.routerId },
-            listOf("x", "a", "b"),
         )
     }
 

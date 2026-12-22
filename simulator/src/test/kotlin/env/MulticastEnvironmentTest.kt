@@ -9,6 +9,7 @@ import sk.open.mnetcast.jungle.simulator.generator.topology.GalaxyTopologyGenera
 import sk.open.mnetcast.jungle.simulator.routing.MulticastControlPlane
 import sk.open.mnetcast.jungle.simulator.routing.Routing
 import sk.open.mnetcast.jungle.simulator.runtime.MulticastPolicy
+import sk.open.mnetcast.jungle.simulator.settings.RewardWeights
 import sk.open.mnetcast.jungle.simulator.units.Bandwidth
 import sk.open.mnetcast.jungle.simulator.units.mbps
 import kotlin.test.Test

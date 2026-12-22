@@ -4,7 +4,6 @@ import sk.open.mnetcast.jungle.simulator.builder.topology
 import sk.open.mnetcast.jungle.simulator.generator.topology.GalaxyTopologyGenerator
 import sk.open.mnetcast.jungle.simulator.model.InterfaceRef
 import sk.open.mnetcast.jungle.simulator.model.Topology
-import sk.open.mnetcast.jungle.simulator.routing.EcmpTieBreak
 import sk.open.mnetcast.jungle.simulator.routing.FlowKey
 import sk.open.mnetcast.jungle.simulator.routing.MulticastControlPlane
 import sk.open.mnetcast.jungle.simulator.routing.Routing
@@ -13,6 +12,10 @@ import sk.open.mnetcast.jungle.simulator.routing.edge
 import sk.open.mnetcast.jungle.simulator.routing.network
 import sk.open.mnetcast.jungle.simulator.runtime.MulticastStream
 import sk.open.mnetcast.jungle.simulator.runtime.NetworkState
+import sk.open.mnetcast.jungle.simulator.settings.BackgroundClass
+import sk.open.mnetcast.jungle.simulator.settings.EcmpTieBreak
+import sk.open.mnetcast.jungle.simulator.settings.NetworkStateSettings
+import sk.open.mnetcast.jungle.simulator.settings.StreamClass
 import sk.open.mnetcast.jungle.simulator.units.Bandwidth
 import sk.open.mnetcast.jungle.simulator.units.gbps
 import sk.open.mnetcast.jungle.simulator.units.mbps

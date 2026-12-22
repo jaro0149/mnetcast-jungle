@@ -450,7 +450,7 @@ class ReceiverQualityTest {
         val r2 = topo.router("r2")
         val out = r2.interfaceNamed("out")
 
-        fun bound(peak: sk.open.mnetcast.jungle.simulator.units.Bandwidth?) =
+        fun bound(peak: Bandwidth?) =
             r2
                 .queueingDelayBound(
                     out,

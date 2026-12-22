@@ -126,7 +126,7 @@ internal val MulticastStream.sourceKey: String
  */
 internal fun MulticastStream.routesAt(routerId: RouterId): List<Pair<MulticastRouteKey, Set<String>>> {
     val routes = LinkedHashMap<MulticastRouteKey, Set<String>>()
-    if (intent?.rendezvousPoint == routerId && intent.bidirectional == false) {
+    if (intent?.rendezvousPoint == routerId && !intent.bidirectional) {
         routes[MulticastRouteKey(MulticastRouteKind.SHARED, group, null)] = emptySet()
         routes[MulticastRouteKey(MulticastRouteKind.SOURCE_SPECIFIC, group, sourceKey)] = emptySet()
     }

@@ -72,9 +72,77 @@ All source lives under `simulator/src/main/kotlin/` (package `sk.open.mnetcast.j
 | `runtime/` | The immutable `NetworkState` and the evaluation: `endToEndDelay`, `networkSummary`, delivery fixed point, protection analysis |
 | `routing/` | Unicast `Routing` (SPF, ECMP, RPF, link and router failures), `MulticastTreeBuilder` (source / shared / bidirectional trees, MoFRR), and `MulticastControlPlane` — the action interface that keeps trees in line with streams' intents |
 | `env/` | The RL environment layer: `MulticastEnvironment` (observe, mask, apply), `ActionSpace` and `ActionMasker`, `ObservationEncoder`, `RewardFunction` and `RewardCalibration`, `Reconfiguration` |
+| `settings/` | Application-wide startup profiles loaded from environment variables |
 | `builder/` | Kotlin DSLs: `topology { … }` and `networkState(topology) { … }` for hand-built networks |
 | `generator/` | Seeded generators: `GalaxyTopologyGenerator` (multi-tier topologies with geography) and `NetworkStateGenerator` (streams, audiences, background traffic); all distributions are public settings |
 | `units/` | Type-safe bandwidth, data size, length and rate units |
+
+### Application settings from environment variables
+
+Load one immutable startup snapshot, then pass its profiles to generators and the environment. Unset variables retain
+the corresponding library defaults; set variables override them. The settings models use generated serializers from
+`kotlinx.serialization`, avoiding reflection and hand-written per-setting object reconstruction.
+
+All serializable configuration models are declared in `sk.open.mnetcast.jungle.simulator.settings`; import moved settings
+classes directly from that package. Their former generator, environment and routing package aliases have been removed.
+
+`kotlinx.serialization` supports Kotlin/JVM, JavaScript and Kotlin/Native (LLVM). This simulator module currently
+targets the JVM, and its process environment and parallel system-property bridge are JVM-specific; the serialization
+models and custom unit serializers can be reused by a future Kotlin/Native target, but this change does not make the
+simulator itself multiplatform.
+
+```kotlin
+import sk.open.mnetcast.jungle.simulator.env.MulticastEnvironment
+import sk.open.mnetcast.jungle.simulator.generator.state.NetworkStateGenerator
+import sk.open.mnetcast.jungle.simulator.generator.topology.GalaxyTopologyGenerator
+import sk.open.mnetcast.jungle.simulator.settings.ApplicationSettings
+import sk.open.mnetcast.jungle.simulator.units.mbps
+
+val appSettings = ApplicationSettings.loadFromEnvironment() // call once at startup
+val topology = GalaxyTopologyGenerator(
+    clusterCount = 4,
+    meanGalaxySize = 12.0,
+    meanClusterSize = 2.0,
+    settings = appSettings.generators.galaxy,
+).generate()
+val state = NetworkStateGenerator(
+    topology,
+    meanInterfaceLoad = 0.4,
+    streamCount = 50,
+    meanStreamBandwidth = 20.mbps,
+    meanSubscribersPerStream = 8.0,
+    meanReplicationPointsPerStream = 2.0,
+    ecmpTieBreak = appSettings.environment.routingTieBreak,
+    settings = appSettings.generators.networkState,
+).generate()
+val env = MulticastEnvironment(topology, state, appSettings)
+val calibration = appSettings.newRewardCalibration().calibrate(env, state)
+```
+
+All supported variable names begin with `MNETCAST_`. The generator profile fields map to uppercase snake case, grouped
+as `GALAXY_STRUCTURE_*`, `GALAXY_LINKS_*`, `GALAXY_ROUTERS_*` and `NETWORK_STATE_*`. Environment controls use
+`ENV_ACTION_SPACE_*`, `ENV_REWARD_WEIGHTS_*`, `ENV_REWARD_SHARES_*`, `ENV_REWARD_CALIBRATION_*`,
+`ENV_ROUTING_TIE_BREAK`, `ENV_CONTROL_PLANE_EXACT`, `ENV_ACTION_MASK_LOOKAHEAD` and
+`ENV_OBSERVATION_DELAY_SCALE`. `MNETCAST_PARALLEL_ENABLED` selects parallel evaluation and, when explicitly set,
+updates the existing JVM property `sk.open.mnetcast.jungle.simulator.parallelEvaluation`; absent that variable, an
+existing JVM property remains in effect.
+
+Booleans are `true` or `false` (case-insensitive). Durations use Kotlin duration notation such as `250ms` or `2s`;
+quantities accept SI units such as `8Mbps`, `1.5km`, `1200B` and `400kpps`. The route-factor range uses `1.2..1.5`.
+SPT thresholds are comma-separated bandwidths, with `none` or `null` for “never switch”; an empty value disables SPT
+actions. Stream classes use semicolon-separated records of
+`name|share|bandwidth|dscp|maxDelay|frameRate|iFrameFactor|audience` (write `null` for a non-frame stream), and
+background classes use `name|dscp|share`. For example:
+
+```shell
+MNETCAST_GALAXY_ROUTERS_SOFTWARE_REPLICATION_PROBABILITY=0.1
+MNETCAST_ENV_ACTION_SPACE_SPT_THRESHOLDS=none,0bps,500Mbps
+MNETCAST_NETWORK_STATE_STREAM_CLASSES='hd|1|8Mbps|34|100ms|50|4|1'
+```
+
+Invalid values fail at startup; parse errors name the variable, while model-invariant errors describe the violated
+constraint. Generator means, counts, seeds, topologies, failure scenarios and calibrated reward weights remain
+per-use-case inputs/results rather than global settings.
 
 ### Reward
 

@@ -1,76 +1,12 @@
 package sk.open.mnetcast.jungle.simulator.env
 
-import sk.open.mnetcast.jungle.simulator.model.RouterId
 import sk.open.mnetcast.jungle.simulator.routing.MulticastControlPlane
 import sk.open.mnetcast.jungle.simulator.routing.Routing
 import sk.open.mnetcast.jungle.simulator.runtime.NetworkState
 import sk.open.mnetcast.jungle.simulator.runtime.StreamDelayReport
 import sk.open.mnetcast.jungle.simulator.runtime.endToEndDelays
-
-/**
- * Weights of the reward of section 8 of the gap analysis:
- * ```
- * reward = − Σ w_r · [ α·lossRate(r) + β·max(0, expectedDelay(r) − budget_s)/budget_s + γ·jitter(r)/budget_s ]
- *          − δ · multicast bandwidth on links (Gbps)
- *          − ε · max(0, max link / fabric / replication utilization − headroomThreshold)
- *          − ζ · routers reconfigured by the action
- *          − η · viewers a single failure would cut off
- *          − θ · Σ_failures weight · (the first line, in the switchover window of the failure)
- * ```
- * Loss should dominate (α ≫ β, γ). The viewer sums (first, η and θ lines) are divided by all viewers when
- * [perViewer] is set, so that the reward does not grow with the audience: the loss term is then α times the
- * viewer-weighted loss rate.
- *
- * Receivers the tree does not reach count with loss rate 1 and no delay or jitter term; streams without a budget
- * ([sk.open.mnetcast.jungle.simulator.runtime.MulticastStream.maxDelay]) have neither term either.
- *
- * @property loss α.
- * @property delay β, per budget of delay above the budget, capped at [maxDelayExcess] budgets.
- * @property jitter γ, per budget of jitter.
- * @property efficiency δ, per Gbps of multicast on links ([sk.open.mnetcast.jungle.simulator.runtime.NetworkSummary.multicastLinkBandwidth]).
- * @property headroom ε, per unit of the highest utilization above [headroomThreshold].
- * @property headroomThreshold utilization from which the headroom term counts.
- * @property reconfiguration ζ, per router whose state or configuration the action changed ([Reconfiguration.routers]).
- * @property protection η, per unprotected viewer ([sk.open.mnetcast.jungle.simulator.runtime.NetworkSummary.unprotectedViewers]).
- * @property switchover θ, applied to the [FailureScenario]s of the [RewardFunction].
- * @property perViewer divide the viewer sums by all viewers.
- * @property maxDelayExcess cap of the delay term per receiver, in budgets.
- */
-data class RewardWeights(
-    val loss: Double = 1.0,
-    val delay: Double = 0.1,
-    val jitter: Double = 0.05,
-    val efficiency: Double = 0.0,
-    val headroom: Double = 0.5,
-    val headroomThreshold: Double = 0.8,
-    val reconfiguration: Double = 0.001,
-    val protection: Double = 0.05,
-    val switchover: Double = 1.0,
-    val perViewer: Boolean = true,
-    val maxDelayExcess: Double = 10.0,
-) {
-    init {
-        listOf(loss, delay, jitter, efficiency, headroom, reconfiguration, protection, switchover, maxDelayExcess).forEach {
-            require(it >= 0 && it.isFinite()) { "Reward weights must be finite and not negative" }
-        }
-    }
-}
-
-/**
- * A failure the reward weighs the switchover window of ([MulticastControlPlane.switchoverWindow]): the state right
- * after [failedLinks] and [failedRouters] fail, before PIM re-converges.
- *
- * @property weight how much the window counts, e.g. the failure's probability × the time re-convergence takes.
- */
-data class FailureScenario(
-    val failedLinks: Set<String> = emptySet(),
-    val failedRouters: Set<RouterId> = emptySet(),
-    val weight: Double = 1.0,
-) {
-    init {
-        require(weight >= 0 && weight.isFinite()) { "Scenario weight must be finite and not negative" }
-    }
-}
+import sk.open.mnetcast.jungle.simulator.settings.FailureScenario
+import sk.open.mnetcast.jungle.simulator.settings.RewardWeights
 
 /**
  * The reward of one state, term by term. Every term is a penalty already multiplied by its weight, so

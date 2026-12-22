@@ -3,9 +3,6 @@ package sk.open.mnetcast.jungle.simulator.routing
 import sk.open.mnetcast.jungle.simulator.builder.networkState
 import sk.open.mnetcast.jungle.simulator.builder.topology
 import sk.open.mnetcast.jungle.simulator.generator.state.BackgroundTrafficPlanner
-import sk.open.mnetcast.jungle.simulator.generator.topology.GalaxyLinkSettings
-import sk.open.mnetcast.jungle.simulator.generator.topology.GalaxySettings
-import sk.open.mnetcast.jungle.simulator.generator.topology.GalaxyStructureSettings
 import sk.open.mnetcast.jungle.simulator.generator.topology.GalaxyTopologyGenerator
 import sk.open.mnetcast.jungle.simulator.model.InterfaceRef
 import sk.open.mnetcast.jungle.simulator.model.MultiModeFibre
@@ -18,6 +15,9 @@ import sk.open.mnetcast.jungle.simulator.model.ipv4Value
 import sk.open.mnetcast.jungle.simulator.runtime.HopDelay
 import sk.open.mnetcast.jungle.simulator.runtime.ReceiverPath
 import sk.open.mnetcast.jungle.simulator.runtime.endToEndDelay
+import sk.open.mnetcast.jungle.simulator.settings.GalaxyLinkSettings
+import sk.open.mnetcast.jungle.simulator.settings.GalaxySettings
+import sk.open.mnetcast.jungle.simulator.settings.GalaxyStructureSettings
 import sk.open.mnetcast.jungle.simulator.units.Bandwidth
 import sk.open.mnetcast.jungle.simulator.units.gbps
 import sk.open.mnetcast.jungle.simulator.units.kilometers

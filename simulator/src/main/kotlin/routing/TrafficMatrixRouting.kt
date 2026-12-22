@@ -211,9 +211,11 @@ private fun Routing.prepared(matrix: UnicastTrafficMatrix): PreparedMatrix {
         val edgeOut = sharesOut[demand.to].orEmpty()
         val edgeIn = sharesIn[demand.from].orEmpty()
         val uses =
-            spread.egress.map { (ref, share) -> Resource(ref, egress = true) to share } +
-                edgeOut.map { (ref, share) -> Resource(ref, egress = true) to share } +
-                edgeIn.map { (ref, share) -> Resource(ref, egress = false) to share }
+            buildList {
+                addAll(spread.egress.map { (ref, share) -> Resource(ref, egress = true) to share })
+                addAll(edgeOut.map { (ref, share) -> Resource(ref, egress = true) to share })
+                addAll(edgeIn.map { (ref, share) -> Resource(ref, egress = false) to share })
+            }
         val fromFabric = ArrayList<Pair<InterfaceRef, Double>>()
         val toFabric = ArrayList<Pair<InterfaceRef, Double>>()
         fabricCrossings(spread.ingress + edgeIn, spread.egress + edgeOut, fromFabric, toFabric)

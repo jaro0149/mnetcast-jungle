@@ -303,7 +303,7 @@ class MulticastTreeBuilder(
             val from = incoming.getValue(router)
             val out = ports[router].orEmpty().filter { it.first != from }
             oil[router] = out.mapTo(LinkedHashSet()) { it.first }
-            out.forEach { (name, neighbor) ->
+            out.forEach { (_, neighbor) ->
                 if (neighbor != null && neighbor !in incoming) {
                     incoming[neighbor] = ports.getValue(neighbor).first { it.second == router }.first
                     pending += neighbor
