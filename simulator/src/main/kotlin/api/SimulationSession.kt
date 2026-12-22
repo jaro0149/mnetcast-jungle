@@ -99,7 +99,7 @@ class SimulationSession(
     fun reward(): RewardBreakdown = synchronized(lock) { environment.rewardOf(current) }
 
     /**
-     * [action] carried out in the current state. A committed step makes [after] the session's current state and
+     * [action] carried out in the current state. A committed step makes after the session's current state and
      * bumps its version; a what-if leaves the session where it was.
      */
     fun step(

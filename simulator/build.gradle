@@ -6,7 +6,7 @@ plugins {
     id 'application'
 }
 
-group = 'sk.open'
+group = 'sk.open.mnetcast.jungle.simulator'
 version = '1.0-SNAPSHOT'
 
 repositories {
