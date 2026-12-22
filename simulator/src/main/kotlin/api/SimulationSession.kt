@@ -1,0 +1,209 @@
+package sk.open.mnetcast.jungle.simulator.api
+
+import sk.open.mnetcast.jungle.simulator.env.ActionMasker
+import sk.open.mnetcast.jungle.simulator.env.ActionSpace
+import sk.open.mnetcast.jungle.simulator.env.EnvironmentAction
+import sk.open.mnetcast.jungle.simulator.env.MaskReason
+import sk.open.mnetcast.jungle.simulator.env.MulticastEnvironment
+import sk.open.mnetcast.jungle.simulator.env.Observation
+import sk.open.mnetcast.jungle.simulator.env.ObservationEncoder
+import sk.open.mnetcast.jungle.simulator.env.RewardBreakdown
+import sk.open.mnetcast.jungle.simulator.env.RewardCalibration
+import sk.open.mnetcast.jungle.simulator.env.RewardCalibrationResult
+import sk.open.mnetcast.jungle.simulator.env.RewardFunction
+import sk.open.mnetcast.jungle.simulator.env.StateMetrics
+import sk.open.mnetcast.jungle.simulator.env.Transition
+import sk.open.mnetcast.jungle.simulator.generator.state.NetworkStateGenerator
+import sk.open.mnetcast.jungle.simulator.generator.topology.GalaxyTopologyGenerator
+import sk.open.mnetcast.jungle.simulator.model.Topology
+import sk.open.mnetcast.jungle.simulator.routing.MulticastControlPlane
+import sk.open.mnetcast.jungle.simulator.routing.Routing
+import sk.open.mnetcast.jungle.simulator.runtime.NetworkState
+import sk.open.mnetcast.jungle.simulator.settings.ApplicationSettings
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * The action mask of a state together with why each masked action is masked: index of the action to its
+ * [MaskReason].
+ */
+class MaskWithReasons(
+    val mask: BooleanArray,
+    val reasons: Map<Int, MaskReason>,
+)
+
+/**
+ * One RL use case: a generated topology, the environment components built from the application settings, and the
+ * current state. The environment itself holds no state between calls, so the session does: [step] advances
+ * [current] (unless it is a what-if), [calibrate] replaces the reward.
+ *
+ * Every method is synchronized on the session, so concurrent clients see one consistent sequence of states, and
+ * observing, masking and rewarding the current state evaluate it once (the environment's metrics cache).
+ *
+ * @property id the session's handle in the REST API.
+ * @property topology the generated network.
+ * @property initialState the state the session was created with; the calibration walks start from it.
+ * @property control the control plane the actions are carried out with.
+ * @property actionSpace the numbered actions.
+ * @property masker the action masker.
+ * @property encoder the observation encoder.
+ */
+class SimulationSession(
+    val id: String,
+    val topology: Topology,
+    val initialState: NetworkState,
+    val control: MulticastControlPlane,
+    val actionSpace: ActionSpace,
+    reward: RewardFunction,
+    val masker: ActionMasker,
+    val encoder: ObservationEncoder,
+) {
+    private val lock = Any()
+    private var environment = MulticastEnvironment(topology, initialState, control, actionSpace, reward, masker, encoder)
+    private var current = initialState
+    private var stepCount = 0L
+    private var calibrated = false
+
+    /** `true` once [calibrate] has replaced the reward. */
+    val isCalibrated: Boolean get() = synchronized(lock) { calibrated }
+
+    /** The state the session is on. */
+    val state: NetworkState get() = synchronized(lock) { current }
+
+    /** The session's version: bumped on every committed [step]. */
+    val version: Long get() = synchronized(lock) { stepCount }
+
+    /** The evaluation of the current state, computed once and shared with [observe], [mask] and [reward]. */
+    fun metrics(): StateMetrics = synchronized(lock) { environment.metrics(current) }
+
+    /** What an agent sees of the current state. */
+    fun observe(): Observation = synchronized(lock) { environment.observe(current) }
+
+    /** Which of [actionSpace]'s actions are allowed in the current state. */
+    fun mask(): BooleanArray = synchronized(lock) { environment.mask(current) }
+
+    /** The mask of the current state, with the reason of every masked action. */
+    fun maskWithReasons(): MaskWithReasons =
+        synchronized(lock) {
+            val reasons = LinkedHashMap<Int, MaskReason>()
+            val mask = BooleanArray(actionSpace.size)
+            actionSpace.actions.forEachIndexed { i, action ->
+                val reason = masker.reason(current, action)
+                mask[i] = reason == null
+                if (reason != null) reasons[i] = reason
+            }
+            MaskWithReasons(mask, reasons)
+        }
+
+    /** The reward of the current state as it is, without a reconfiguration term. */
+    fun reward(): RewardBreakdown = synchronized(lock) { environment.rewardOf(current) }
+
+    /**
+     * [action] carried out in the current state. A committed step makes [after] the session's current state and
+     * bumps its version; a what-if leaves the session where it was.
+     */
+    fun step(
+        action: EnvironmentAction,
+        commit: Boolean,
+    ): Transition =
+        synchronized(lock) {
+            val transition = environment.apply(current, action)
+            if (commit) {
+                current = transition.after
+                stepCount++
+            }
+            transition
+        }
+
+    /**
+     * Calibrate the reward weights from random walks over [initialState] (the state training starts from), and make
+     * the calibrated reward the session's.
+     */
+    fun calibrate(calibration: RewardCalibration): RewardCalibrationResult =
+        synchronized(lock) {
+            val result = calibration.calibrate(environment, initialState)
+            environment = MulticastEnvironment(topology, initialState, control, actionSpace, result.reward, masker, encoder)
+            calibrated = true
+            result
+        }
+}
+
+/** The sessions of the REST API, by id. */
+class SessionStore {
+    private val sessions = ConcurrentHashMap<String, SimulationSession>()
+
+    /** Generate a topology and a state for [request], build the environment from [settings], and register the session. */
+    fun create(
+        request: CreateSessionRequest,
+        settings: ApplicationSettings,
+    ): SimulationSession {
+        val topology =
+            GalaxyTopologyGenerator(
+                clusterCount = request.topology.clusterCount,
+                meanGalaxySize = request.topology.meanGalaxySize,
+                meanClusterSize = request.topology.meanClusterSize,
+                seed = request.topology.seed,
+                settings = settings.generators.galaxy,
+            ).generate(request.topology.name)
+        // Fail fast on failure scenarios naming unknown links or routers: the reward would meet them later anyway.
+        request.failureScenarios.forEach { scenario ->
+            Routing(topology, scenario.failedLinks, settings.environment.routingTieBreak, scenario.failedRouters)
+        }
+        val state =
+            NetworkStateGenerator(
+                topology,
+                meanInterfaceLoad = request.state.meanInterfaceLoad,
+                streamCount = request.state.streamCount,
+                meanStreamBandwidth = request.state.meanStreamBandwidth,
+                meanSubscribersPerStream = request.state.meanSubscribersPerStream,
+                meanReplicationPointsPerStream = request.state.meanReplicationPointsPerStream,
+                seed = request.state.seed,
+                ecmpTieBreak = settings.environment.routingTieBreak,
+                settings = settings.generators.networkState,
+            ).generate()
+        val options = settings.environment
+        val control = MulticastControlPlane(Routing(topology, tieBreak = options.routingTieBreak), exact = options.exactControlPlane)
+        val session =
+            SimulationSession(
+                id = UUID.randomUUID().toString(),
+                topology = topology,
+                initialState = state,
+                control = control,
+                actionSpace = ActionSpace.of(topology, state, options.actionSpace),
+                reward = settings.newRewardFunction(request.failureScenarios),
+                masker = ActionMasker(control, options.actionMaskLookahead),
+                encoder = ObservationEncoder(options.observationDelayScale),
+            )
+        sessions[session.id] = session
+        request.calibrate?.let { session.calibrate(calibrationOf(it, settings)) }
+        return session
+    }
+
+    /** The session with [id]. @throws NoSuchElementException if there is none. */
+    fun get(id: String): SimulationSession = sessions[id] ?: throw NoSuchElementException("No session '$id'")
+
+    /** All live sessions. */
+    fun list(): List<SimulationSession> = sessions.values.toList()
+
+    /** Drop the session with [id]; `true` when there was one. */
+    fun remove(id: String): Boolean = sessions.remove(id) != null
+
+    /** Number of live sessions. */
+    val count: Int get() = sessions.size
+}
+
+/** [overrides] applied to the calibration settings of [settings]: every `null` keeps the setting's value. */
+internal fun calibrationOf(
+    overrides: CalibrateRequest,
+    settings: ApplicationSettings,
+): RewardCalibration {
+    val base = settings.environment.calibration
+    return RewardCalibration(
+        shares = base.shares,
+        target = overrides.target ?: base.target,
+        walks = overrides.walks ?: base.walks,
+        walkLength = overrides.walkLength ?: base.walkLength,
+        actionsPerState = overrides.actionsPerState ?: base.actionsPerState,
+        seed = overrides.seed ?: base.seed,
+    )
+}

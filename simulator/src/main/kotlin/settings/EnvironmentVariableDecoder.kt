@@ -211,6 +211,7 @@ internal class EnvironmentVariableDecoder(
                     "MNETCAST_ENV_ACTION_MASK_" to listOf("environment"),
                     "MNETCAST_ENV_OBSERVATION_" to listOf("environment"),
                     "MNETCAST_PARALLEL_" to listOf("parallel"),
+                    "MNETCAST_API_" to listOf("api"),
                 )
 
             fun match(name: String): EnvironmentSetting? =

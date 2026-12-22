@@ -3,6 +3,7 @@ plugins {
     id 'org.jetbrains.kotlin.plugin.serialization' version '2.4.21'
     id 'org.jlleitschuh.gradle.ktlint' version '15.0.1'
     id 'jacoco'
+    id 'application'
 }
 
 group = 'sk.open'
@@ -19,6 +20,11 @@ dependencies {
 
 kotlin {
     jvmToolchain(25)
+}
+
+// Runs the REST API: ./gradlew run --args="--port 8080" (see src/main/kotlin/api/ApiServer.kt).
+application {
+    mainClass = 'sk.open.mnetcast.jungle.simulator.api.ApiServerKt'
 }
 
 test {

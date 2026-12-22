@@ -11,6 +11,7 @@ data class ApplicationSettings(
     val generators: GeneratorSettings = GeneratorSettings(),
     val environment: EnvironmentSettings = EnvironmentSettings(),
     val parallel: ParallelSettings = ParallelSettings(),
+    val api: ApiSettings = ApiSettings(),
 ) {
     /** A new calibration policy; call it separately for each network/use case. */
     fun newRewardCalibration(): RewardCalibration = environment.calibration.create()

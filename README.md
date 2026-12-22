@@ -137,6 +137,7 @@ in the example.
 | `MNETCAST_ENV_ACTION_MASK_LOOKAHEAD` | Mask actions by building their trees first (slower, stricter) |
 | `MNETCAST_ENV_OBSERVATION_DELAY_SCALE` | Delay scale of the observation features |
 | `MNETCAST_PARALLEL_ENABLED` | Parallel evaluation; sets the JVM property `sk.open.mnetcast.jungle.simulator.parallelEvaluation` |
+| `MNETCAST_API_HOST`, `MNETCAST_API_PORT`, `MNETCAST_API_THREADS` | Where the REST API listens and how many threads serve it (see [REST API](#rest-api)) |
 
 Field names map to uppercase snake case. Value formats:
 
@@ -221,6 +222,45 @@ A share of 0 turns a term off; a term no sampled action changed keeps its weight
 `uncalibrated`. On the benchmark network this takes about 3 s. Calibrate on states like the ones
 training will see.
 
+### REST API
+
+The simulator also runs as an HTTP service exposing the whole environment-layer workflow, so agents in any
+language can use it:
+
+```shell
+./gradlew run --args="--port 8080"    # the defaults come from MNETCAST_API_HOST / MNETCAST_API_PORT
+```
+
+Each **session** is one RL use case: `POST /api/v1/sessions` generates a seeded topology and state, builds a
+`MulticastEnvironment` from the `MNETCAST_*` settings (plus the request's failure scenarios) and keeps the current
+state; the RL loop is observe, mask and step against it. All bodies are `application/json`; bandwidths are numbers
+of bit/s (or strings like `"20Mbps"`), durations are strings (`"100ms"`). Observe, mask and step on the same state
+evaluate it once, like the library. The full endpoint reference is in [docs/rest-api-plan.md](docs/rest-api-plan.md).
+
+```shell
+# 1. A session: a seeded topology and state, failure scenarios, and calibration right away if asked for.
+curl -X POST localhost:8080/api/v1/sessions -d '{
+  "topology": {"clusterCount": 4, "meanGalaxySize": 12.0, "meanClusterSize": 2.0, "seed": 11},
+  "state": {"streamCount": 500, "meanStreamBandwidth": "20Mbps", "seed": 12}
+}'
+
+# 2. The loop: observe, mask, choose, step. The session holds the current state between calls.
+curl -X POST localhost:8080/api/v1/sessions/$SID/observe    # feature tables and graph indices
+curl -X POST localhost:8080/api/v1/sessions/$SID/mask       # allowed actions; ?reasons=true says why not
+curl -X POST localhost:8080/api/v1/sessions/$SID/step -d '{"actionIndex": 42}'   # reward, reconfiguration, metrics
+curl -X POST localhost:8080/api/v1/sessions/$SID/calibrate  # calibrate the reward weights (optional overrides)
+
+# 3. Inspect the network, the state and a stream; drop the session when done.
+curl localhost:8080/api/v1/sessions/$SID/topology
+curl localhost:8080/api/v1/sessions/$SID/state
+curl localhost:8080/api/v1/sessions/$SID/streams/generated-stream-00001
+curl -X DELETE localhost:8080/api/v1/sessions/$SID
+```
+
+`step` takes `{"actionIndex": i}` or an explicit action (`{"action": {"type": "MoveRendezvousPoint", …}}`), and
+`"commit": false` evaluates a what-if without advancing the session — the REST counterpart of branching over
+immutable states.
+
 ### Building and testing
 
 Run from the `simulator/` directory (the JDK toolchain is provisioned automatically):
@@ -230,6 +270,7 @@ Run from the `simulator/` directory (the JDK toolchain is provisioned automatica
 ./gradlew test               # run the tests (benchmark-tagged tests are excluded)
 ./gradlew check              # tests + ktlint + coverage verification (80 % line coverage)
 ./gradlew ktlintFormat       # format the code
+./gradlew run                # run the REST API (see above)
 ./gradlew benchmark          # time evaluation, environment steps, masking and calibration
 ./gradlew benchmark -Pstreams=500 -Prounds=10 -Pparallel=false -Pjfr=profile.jfr
 ```

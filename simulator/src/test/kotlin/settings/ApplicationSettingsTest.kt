@@ -29,6 +29,7 @@ class ApplicationSettingsTest {
         assertEquals(1.0, settings.environment.calibration.target)
         assertEquals(EcmpTieBreak.HIGHEST_NEIGHBOR, settings.environment.routingTieBreak)
         assertFalse(settings.environment.exactControlPlane)
+        assertEquals(ApiSettings(), settings.api)
     }
 
     @Test
@@ -53,6 +54,9 @@ class ApplicationSettingsTest {
                     "MNETCAST_ENV_ACTION_MASK_LOOKAHEAD" to "true",
                     "MNETCAST_ENV_OBSERVATION_DELAY_SCALE" to "250ms",
                     "MNETCAST_PARALLEL_ENABLED" to "false",
+                    "MNETCAST_API_HOST" to "0.0.0.0",
+                    "MNETCAST_API_PORT" to "9090",
+                    "MNETCAST_API_THREADS" to "4",
                 ),
             )
 
@@ -89,6 +93,9 @@ class ApplicationSettingsTest {
         assertTrue(settings.environment.actionMaskLookahead)
         assertEquals(250.milliseconds, settings.environment.observationDelayScale)
         assertFalse(settings.parallel.enabled)
+        assertEquals("0.0.0.0", settings.api.host)
+        assertEquals(9090, settings.api.port)
+        assertEquals(4, settings.api.threads)
     }
 
     @Test
@@ -104,6 +111,12 @@ class ApplicationSettingsTest {
         }
         assertFailsWith<IllegalArgumentException> {
             ApplicationSettings.fromEnvironment(mapOf("MNETCAST_NETWORK_STATE_STREAM_CLASSES" to ""))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            ApplicationSettings.fromEnvironment(mapOf("MNETCAST_API_PORT" to "abc"))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            ApplicationSettings.fromEnvironment(mapOf("MNETCAST_API_THREADS" to "0"))
         }
     }
 
