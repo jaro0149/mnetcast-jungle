@@ -20,7 +20,6 @@ repairs are not events in time, they are other states.
 | Path | What it is |
 |---|---|
 | `simulator/` | The simulator: a Kotlin/Gradle library with tests and a benchmark |
-| `docs/rl-simulation-gap-analysis.md` | Detailed architecture, model decisions, performance analysis and roadmap |
 
 ### Key concepts
 
