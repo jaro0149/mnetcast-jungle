@@ -1,0 +1,28 @@
+# Simulator
+
+A deterministic, steady-state simulator of a multicast delivery network, meant as an environment for
+reinforcement learning: an agent moves multicast replication points and is rewarded by the stream quality
+measured per receiver. There is no time dimension; every state is a converged network or the state right after a
+failure. `README.md` at the repository root covers configuration, the environment layer and the reward.
+
+## Layout
+
+A Kotlin/Gradle library (JDK 25 toolchain, provisioned automatically), with this directory as the Gradle root.
+
+| Path | What it is |
+|---|---|
+| `src/main/kotlin/` | Sources, package `sk.open.mnetcast.jungle.simulator.*` |
+| `src/test/kotlin/` | Tests (kotlin-test on JUnit 5), mirroring the main packages, plus `benchmark/` |
+
+## Packages
+
+| Package | Role |
+|---|---|
+| `model/` | Static model: `Topology`, `Router`, `Link`, hardware, buffers, QoS, replication limits |
+| `runtime/` | Immutable `NetworkState` and its evaluation (delay, summary, protection) |
+| `routing/` | Unicast `Routing` (SPF, ECMP, RPF, failures), `MulticastTreeBuilder`, `MulticastControlPlane` |
+| `env/` | RL layer: `MulticastEnvironment`, `ActionSpace`, `ActionMasker`, observations, reward, calibration |
+| `settings/` | `ApplicationSettings` and configuration models, loaded from `MNETCAST_*` environment variables |
+| `builder/` | DSLs `topology { … }` and `networkState(topology) { … }` for hand-built networks |
+| `generator/` | Seeded generators: `GalaxyTopologyGenerator`, `NetworkStateGenerator` |
+| `units/` | Type-safe bandwidth, data size, length and rate units |
