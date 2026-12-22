@@ -111,8 +111,10 @@ class ApiServer(
  *
  * The host and port default to the [ApiSettings] of the process's `MNETCAST_*` variables (`MNETCAST_API_HOST`,
  * `MNETCAST_API_PORT`, default `127.0.0.1:8080`); the command line overrides them. The environment's components come
- * from the same variables (see the README).
+ * from the same variables (see the README). The startup message prints the API as an `http://` link for the operator;
+ * the local API speaks plain HTTP by design.
  */
+@Suppress("HttpUrlsUsage")
 fun main(args: Array<String>) {
     val settings = ApplicationSettings.loadFromEnvironment()
     var host = settings.api.host

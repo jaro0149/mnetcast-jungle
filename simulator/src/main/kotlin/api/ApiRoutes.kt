@@ -2,7 +2,6 @@ package sk.open.mnetcast.jungle.simulator.api
 
 import com.sun.net.httpserver.HttpExchange
 import sk.open.mnetcast.jungle.simulator.settings.ApplicationSettings
-import java.net.HttpURLConnection
 
 /**
  * The top-level routes of the API: the first path segment below the [API_ROOT] picks the handler — `health` and

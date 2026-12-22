@@ -225,19 +225,19 @@ internal fun Observation.info(): ObservationInfo =
         links = links.info(),
         streams = streams.info(),
         global = global.info(),
-        linkEnds = linkEnds,
-        streamSources = streamSources,
-        streamRendezvousPoints = streamRendezvousPoints,
-        treeEntries = treeEntries,
-        treeFanOut = treeFanOut,
+        linkEnds = linkEnds.toList(),
+        streamSources = streamSources.toList(),
+        streamRendezvousPoints = streamRendezvousPoints.toList(),
+        treeEntries = treeEntries.toList(),
+        treeFanOut = treeFanOut.toList(),
     )
 
-internal fun FeatureTable.info(): FeatureTableInfo = FeatureTableInfo(names, rows, columns, values)
+internal fun FeatureTable.info(): FeatureTableInfo = FeatureTableInfo(names, rows, columns, values.toList())
 
 internal fun MaskWithReasons.info(): MaskInfo =
     MaskInfo(
         size = mask.size,
-        mask = mask,
+        mask = mask.toList(),
         reasons = reasons.mapKeys { it.key.toString() }.mapValues { it.value.name },
     )
 

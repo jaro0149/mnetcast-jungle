@@ -94,7 +94,7 @@ internal class SessionResources(
     ) {
         val withReasons = request.query["reasons"] == "true"
         request.send(
-            if (withReasons) session.maskWithReasons().info() else MaskInfo(session.actionSpace.size, session.mask()),
+            if (withReasons) session.maskWithReasons().info() else MaskInfo(session.actionSpace.size, session.mask().toList()),
         )
     }
 

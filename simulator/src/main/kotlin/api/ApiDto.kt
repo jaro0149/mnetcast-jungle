@@ -156,7 +156,7 @@ data class StateInfo(
     val policy: MulticastPolicyInfo,
 )
 
-/** The network-wide figures of [sk.open.mnetcast.jungle.simulator.runtime.NetworkState.networkSummary]. */
+/** The network-wide figures of [sk.open.mnetcast.jungle.simulator.runtime.networkSummary]. */
 @Serializable
 data class NetworkSummaryInfo(
     val maxLinkUtilization: Double,
@@ -299,7 +299,7 @@ data class FeatureTableInfo(
     val names: List<String>,
     val rows: Int,
     val columns: Int,
-    val values: FloatArray,
+    val values: List<Float>,
 )
 
 /**
@@ -312,11 +312,11 @@ data class ObservationInfo(
     val links: FeatureTableInfo,
     val streams: FeatureTableInfo,
     val global: FeatureTableInfo,
-    val linkEnds: IntArray,
-    val streamSources: IntArray,
-    val streamRendezvousPoints: IntArray,
-    val treeEntries: IntArray,
-    val treeFanOut: IntArray,
+    val linkEnds: List<Int>,
+    val streamSources: List<Int>,
+    val streamRendezvousPoints: List<Int>,
+    val treeEntries: List<Int>,
+    val treeFanOut: List<Int>,
 )
 
 /**
@@ -329,7 +329,7 @@ data class ObservationInfo(
 @Serializable
 data class MaskInfo(
     val size: Int,
-    val mask: BooleanArray,
+    val mask: List<Boolean>,
     val reasons: Map<String, String>? = null,
 )
 

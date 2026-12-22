@@ -59,9 +59,8 @@ Base path `/api/v1`. All bodies are `application/json`; errors are `{"status": i
 ### JSON formats
 
 - Bandwidths: numbers in bit/s, or strings with SI units (`"20Mbps"`, `"1.5gbps"`) on input; always numbers on output.
-- Data sizes: numbers in bytes, or strings (`"100kB"`) on input; numbers on output.
-- Durations: strings (`"100ms"`, `"2s"`, as in `MNETCAST_*` variables) on input and output; delays inside quality
-  reports are nanosecond numbers (`null` when infinite, e.g. an unreached receiver).
+- Data sizes: numbers in bytes on output; durations: strings (`"100ms"`, `"2s"`, as in `MNETCAST_*` variables) on
+  output. Delays inside quality reports are nanosecond numbers (`null` when infinite, e.g. an unreached receiver).
 - Actions: `{"type": "...", ...arguments}` — see `ActionCodec`; the same shape echoes back in responses.
 
 ### RL workflow over REST

@@ -60,8 +60,8 @@ object ActionCodec {
             "NoOp" -> NoOp
             "UseSourceTree" -> UseSourceTree(string(json, "streamId"))
             "MoveRendezvousPoint" -> MoveRendezvousPoint(string(json, "streamId"), string(json, "rendezvousPoint"))
-            "SetBidirectional" -> SetBidirectional(string(json, "streamId"), boolean(json, "enabled"))
-            "SetMofrr" -> SetMofrr(string(json, "router"), boolean(json, "enabled"))
+            "SetBidirectional" -> SetBidirectional(string(json, "streamId"), enabled(json))
+            "SetMofrr" -> SetMofrr(string(json, "router"), enabled(json))
             "SetSptThreshold" -> SetSptThreshold(string(json, "router"), threshold(json))
             "SetRpfOverride" -> SetRpfOverride(RpfOverride(string(json, "router"), string(json, "upstream"), string(json, "neighbor")))
             "RemoveRpfOverride" -> RemoveRpfOverride(string(json, "router"), string(json, "upstream"))
@@ -129,13 +129,11 @@ object ActionCodec {
         return requireNotNull(value) { "Action ${json["type"] ?: "?"}: '$field' must be a non-blank string" }
     }
 
-    private fun boolean(
-        json: JsonObject,
-        field: String,
-    ): Boolean =
-        when (val value = json[field]?.jsonPrimitive?.contentOrNull) {
+    /** The `enabled` argument of the actions that toggle something. */
+    private fun enabled(json: JsonObject): Boolean =
+        when (json["enabled"]?.jsonPrimitive?.contentOrNull) {
             "true" -> true
             "false" -> false
-            else -> throw IllegalArgumentException("Action ${json["type"] ?: "?"}: '$field' must be true or false")
+            else -> throw IllegalArgumentException("Action ${json["type"] ?: "?"}: 'enabled' must be true or false")
         }
 }

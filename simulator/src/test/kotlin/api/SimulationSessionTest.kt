@@ -90,7 +90,7 @@ class SimulationSessionTest {
         assertTrue(result.transitions > 0)
         assertTrue(result.weights.loss > 0.0)
         // The session still works after the reward was replaced.
-        assertTrue(session.observe().global.rows == 1)
+        assertEquals(1, session.observe().global.rows)
         assertTrue(session.reward().total.isFinite())
     }
 

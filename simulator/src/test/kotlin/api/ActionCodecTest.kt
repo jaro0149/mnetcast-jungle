@@ -1,6 +1,5 @@
 package sk.open.mnetcast.jungle.simulator.api
 
-import kotlinx.serialization.json.Json
 import sk.open.mnetcast.jungle.simulator.env.EnvironmentAction.MoveRendezvousPoint
 import sk.open.mnetcast.jungle.simulator.env.EnvironmentAction.NoOp
 import sk.open.mnetcast.jungle.simulator.env.EnvironmentAction.RemoveRpfOverride
