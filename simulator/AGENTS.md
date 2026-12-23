@@ -12,6 +12,7 @@ A Kotlin/Gradle library (JDK 25 toolchain, provisioned automatically), with this
 | Path | What it is |
 |---|---|
 | `src/main/kotlin/` | Sources, package `sk.open.mnetcast.jungle.simulator.*` |
+| `Dockerfile` | The REST API on a `jlink`-trimmed JVM in a `scratch` image |
 | `src/test/kotlin/` | Tests (kotlin-test on JUnit 5), mirroring the main packages, plus `benchmark/` |
 
 ## Packages

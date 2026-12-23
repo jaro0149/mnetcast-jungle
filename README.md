@@ -310,6 +310,20 @@ Paths are below `/api/v1`. Every `/session` endpoint needs the `Session-Id` requ
 | `POST /session/reward` | `RewardInfo`: the reward breakdown of the current state. |
 | `POST /session/calibrate` | Calibrate the reward weights from random walks (from the session's initial state); adopts the calibrated reward. Body: optional overrides. |
 
+### Docker image
+
+`simulator/Dockerfile` puts the REST API into a `scratch` image of about 50 MB: the jars, a JVM that `jlink` cuts down to
+the modules they use, and the glibc libraries it loads. Run from the repository root:
+
+```shell
+docker build -t mnetcast-simulator simulator
+docker run --rm -p 8080:8080 mnetcast-simulator
+docker run --rm -p 8080:8080 -e MNETCAST_API_THREADS=4 mnetcast-simulator    # any MNETCAST_* setting
+docker run --rm -p 8080:8080 -e JAVA_TOOL_OPTIONS=-Xmx2g mnetcast-simulator  # default: 75 % of the container's memory
+```
+
+The image has no shell and no JDK tools. To look inside a running JVM, use `./gradlew run` instead.
+
 ### Building and testing
 
 Run from the `simulator/` directory (the JDK toolchain is provisioned automatically):
