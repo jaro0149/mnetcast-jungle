@@ -110,7 +110,7 @@ class SimulationSessionTest {
 
     @Test
     fun `calibration overrides fall back to the settings`() {
-        val overrides = calibrationOf(CalibrateRequest(walks = 3, seed = 9), settings)
+        val overrides = calibrationOf(CalibrateRequest(walks = 3, seed = 9), settings.environment.calibration)
         assertEquals(3, overrides.walks)
         assertEquals(9, overrides.seed)
         assertEquals(settings.environment.calibration.walkLength, overrides.walkLength)
@@ -196,11 +196,54 @@ class SimulationSessionTest {
 
     @Test
     fun `every calibration override replaces its setting`() {
-        val overrides = calibrationOf(CalibrateRequest(target = 2.5, walks = 3, walkLength = 4, actionsPerState = 7, seed = 9), settings)
+        val overrides =
+            calibrationOf(
+                CalibrateRequest(target = 2.5, walks = 3, walkLength = 4, actionsPerState = 7, seed = 9),
+                settings.environment.calibration,
+            )
         assertEquals(2.5, overrides.target)
         assertEquals(3, overrides.walks)
         assertEquals(4, overrides.walkLength)
         assertEquals(7, overrides.actionsPerState)
         assertEquals(9, overrides.seed)
+    }
+
+    @Test
+    fun `the session is built from its overridden settings`() {
+        val overrides =
+            apiJson.parseToJsonElement(
+                """
+                {
+                  "generators": {"networkState": {"sharedTreeProbability": 0.0}},
+                  "environment": {
+                    "rewardWeights": {"protection": 0.0},
+                    "calibration": {"walks": 1, "walkLength": 1, "actionsPerState": 1},
+                    "actionSpace": {"mofrr": false, "rpfOverrides": false, "sptThresholds": []}
+                  }
+                }
+                """,
+            )
+        val plain = store.create(request, settings)
+        val session = store.create(request.copy(settings = overrides), settings)
+        assertEquals(0, session.state.streams.count { it.intent!!.usesSharedTree })
+        assertTrue(plain.state.streams.any { it.intent!!.usesSharedTree }, "the default mix has shared trees")
+        assertEquals(0.0, session.reward().protection)
+        assertTrue(plain.reward().protection > 0.0)
+        assertEquals(
+            setOf("NoOp", "UseSourceTree", "MoveRendezvousPoint", "SetBidirectional"),
+            session
+                .actionsInfo()
+                .actions
+                .map { it.type }
+                .toSet(),
+        )
+        assertEquals(SessionSettings.of(settings), plain.settings, "other sessions keep the server's settings")
+    }
+
+    @Test
+    fun `refused settings leave no session behind`() {
+        val overrides = apiJson.parseToJsonElement("""{"environment": {"rewardWeights": {"loss": -1.0}}}""")
+        assertFailsWith<IllegalArgumentException> { store.create(request.copy(settings = overrides), settings) }
+        assertEquals(0, store.count)
     }
 }

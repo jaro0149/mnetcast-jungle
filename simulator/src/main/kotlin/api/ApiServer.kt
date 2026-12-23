@@ -15,8 +15,8 @@ import kotlin.reflect.KClass
 
 /**
  * The REST API of the simulator: generates topologies and states, builds [sk.open.mnetcast.jungle.simulator.env.MulticastEnvironment]s
- * over them as sessions, and runs the RL workflow (observe, mask, apply) over HTTP. See `docs/rest-api-plan.md`
- * for the endpoint reference; the routes live in [ApiRoutes], [SessionRoutes] and [SessionResources].
+ * over them as sessions, and runs the RL workflow (observe, mask, apply) over HTTP. See the
+ * REST API section of `README.md` for the endpoints; the routes live in [ApiRoutes], [SessionRoutes] and [SessionResources].
  *
  * Built on the JDK's own HTTP server and the project's `kotlinx-serialization-json`; every body is `application/json`.
  *

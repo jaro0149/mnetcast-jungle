@@ -69,7 +69,17 @@ class ApiMappingsTest {
     private fun session(
         state: NetworkState = this.state,
         actionSpace: ActionSpace = ActionSpace.of(topo, state),
-    ) = SimulationSession("id-1", topo, state, control, actionSpace, RewardFunction(), ActionMasker(control), ObservationEncoder())
+    ) = SimulationSession(
+        "id-1",
+        topo,
+        state,
+        control,
+        actionSpace,
+        RewardFunction(),
+        ActionMasker(control),
+        ObservationEncoder(),
+        SessionSettings(),
+    )
 
     @Test
     fun `the session info counts the network`() {

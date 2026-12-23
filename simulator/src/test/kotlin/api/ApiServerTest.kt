@@ -360,4 +360,40 @@ class ApiServerTest {
         closed.close()
         assertFailsWith<IOException> { client.send(HttpRequest.newBuilder(uri).build(), HttpResponse.BodyHandlers.ofString()) }
     }
+
+    @Test
+    fun `settings are overridden at creation and fixed afterwards`() {
+        val small = """"topology": {"clusterCount": 1, "seed": 21}, "state": {"streamCount": 5, "seed": 22}"""
+        val overrides =
+            """{"environment": {"rewardWeights": {"loss": 2.0}, "calibration": {"walks": 1, "walkLength": 1, "actionsPerState": 3}}}"""
+        val id = createSession("""{$small, "settings": $overrides}""")
+        val other = createSession("""{$small}""")
+
+        val created = get<SessionSettings>("/session/settings", id)
+        assertEquals(2.0, created.environment.rewardWeights.loss)
+        assertEquals(SessionSettings(), get<SessionSettings>("/session/settings", other))
+        assertEquals(ApplicationSettings(), get<ApplicationSettings>("/settings"), "the server's settings stay")
+
+        // Calibrating without a body follows the session's settings: one walk of one state with three actions.
+        assertTrue(post<CalibrationInfo>("/session/calibrate", session = id).transitions <= 3)
+        assertEquals(created, get<SessionSettings>("/session/settings", id))
+        listOf("PUT", "POST", "DELETE").forEach { method ->
+            assertEquals(405, call(method, "/session/settings", "{}", id).statusCode(), method)
+        }
+    }
+
+    @Test
+    fun `settings that cannot be overridden are refused`() {
+        listOf(
+            """{"api": {"port": 1}}""",
+            """{"parallel": {"enabled": false}}""",
+            """{"environment": {"rewardWeights": {"los": 2.0}}}""",
+            """{"environment": {"rewardWeights": {"loss": -1.0}}}""",
+            "[]",
+        ).forEach { settings ->
+            val response = call("POST", "/sessions", """{"settings": $settings}""")
+            assertEquals(400, response.statusCode(), settings)
+            assertTrue("settings" in apiJson.decodeFromString<ApiError>(response.body()).message, response.body())
+        }
+    }
 }

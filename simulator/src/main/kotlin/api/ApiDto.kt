@@ -25,6 +25,8 @@ import sk.open.mnetcast.jungle.simulator.units.mbps
  * per reward.
  * @property calibrate when given, calibrate the reward weights before the first response (see
  * [POST /session/calibrate]).
+ * @property settings the server settings to override in this session, in the shape of [SessionSettings] with only the
+ * fields to change; they cannot be changed once the session exists.
  */
 @Serializable
 data class CreateSessionRequest(
@@ -32,6 +34,7 @@ data class CreateSessionRequest(
     val state: StateRequest = StateRequest(),
     val failureScenarios: List<FailureScenario> = emptyList(),
     val calibrate: CalibrateRequest? = null,
+    val settings: JsonElement? = null,
 )
 
 /**
@@ -89,8 +92,8 @@ data class StepRequest(
 )
 
 /**
- * [POST /session/calibrate] overrides; every `null` keeps the value from the server's settings
- * (`MNETCAST_ENV_REWARD_CALIBRATION_*` variables).
+ * [POST /session/calibrate] overrides; every `null` keeps the value from the session's settings
+ * ([SessionSettings]).
  *
  * @property target the typical change of the whole reward an action should make.
  * @property walks the number of random walks from the session's initial state.
@@ -633,7 +636,7 @@ data class ReconfigurationInfo(
  * @property weights the calibrated weights, now the session's.
  * @property change per term (`RewardTerm` name), the root mean square of the change a sampled action made to it at
  * weight 1: the scale its weight divides by.
- * @property uncalibrated terms no sampled action changed; they keep the server's weight.
+ * @property uncalibrated terms no sampled action changed; they keep the session's weight.
  * @property transitions number of actions sampled.
  */
 @Serializable

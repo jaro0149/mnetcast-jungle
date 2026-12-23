@@ -9,13 +9,13 @@ import sk.open.mnetcast.jungle.simulator.settings.ApplicationSettings
  * Every response about one session carries its id in the same header, error responses included.
  *
  * @property store the sessions.
- * @property settings the configuration new sessions are built from.
+ * @property settings the configuration new sessions are built from, unless their create request overrides it.
  */
 internal class SessionRoutes(
     private val store: SessionStore,
     private val settings: ApplicationSettings,
 ) {
-    private val resources = SessionResources(settings)
+    private val resources = SessionResources()
 
     /** The methods of `/sessions`: listing and creating. */
     private val collection: Map<String, (ApiRequest) -> Unit> =

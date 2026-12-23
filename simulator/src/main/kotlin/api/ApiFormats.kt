@@ -6,22 +6,11 @@ import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import sk.open.mnetcast.jungle.simulator.units.Bandwidth
 import kotlin.math.roundToLong
-
-/**
- * The JSON format of the REST API: unknown fields are ignored, defaults are written out, so a client sees every
- * field of a response.
- */
-val apiJson: Json =
-    Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
 
 /**
  * Parses the quantity strings of the API: a number with an optional SI unit, the same forms as the `MNETCAST_*`

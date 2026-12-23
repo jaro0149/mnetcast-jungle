@@ -238,7 +238,8 @@ header; send it back in the same request header to every `/api/v1/session/...` e
 A missing header is a `400`, an unknown session a `404`. `GET /api/v1/sessions` lists the live sessions with their ids
 in the body. All bodies are `application/json`; bandwidths are numbers
 of bit/s (or strings like `"20Mbps"`), durations are strings (`"100ms"`). Observe, mask and step on the same state
-evaluate it once, like the library. The full endpoint reference is in [docs/rest-api-plan.md](docs/rest-api-plan.md).
+evaluate it once, like the library. All endpoints are listed under
+[Endpoints](#endpoints).
 
 ```shell
 # 1. A session: a seeded topology and state, failure scenarios, and calibration right away if asked for.
@@ -261,9 +262,53 @@ curl -H "Session-Id: $SID" localhost:8080/api/v1/session/streams/generated-strea
 curl -X DELETE -H "Session-Id: $SID" localhost:8080/api/v1/session
 ```
 
+A create request can override the server's `MNETCAST_*` settings for its own session, with a `settings` object that holds
+only the fields to change:
+
+```shell
+SID=$(curl -s -o /dev/null -w '%header{session-id}' -X POST localhost:8080/api/v1/sessions -d '{
+  "topology": {"seed": 11},
+  "settings": {"environment": {"rewardWeights": {"loss": 2.0}, "actionMaskLookahead": true}}
+}')
+curl -H "Session-Id: $SID" localhost:8080/api/v1/session/settings    # what the session was built from
+```
+
+- `environment` and `generators` can be overridden, with the names and value formats of `GET /api/v1/settings` (bandwidths
+  and sizes are plain numbers here, without units). `api` and `parallel` are server-wide.
+- Objects are merged field by field; lists such as `streamClasses` or `sptThresholds` are replaced whole.
+- An unknown setting, a wrong type or a value out of range is a `400`, and no session is created.
+- The settings are fixed once the session exists. `calibrate` falls back to the session's own calibration settings; it
+  replaces the reward weights in use, not the `rewardWeights` setting.
+
 `step` takes `{"actionIndex": i}` or an explicit action (`{"action": {"type": "MoveRendezvousPoint", …}}`), and
 `"commit": false` evaluates a what-if without advancing the session — the REST counterpart of branching over
 immutable states.
+
+#### Endpoints
+
+Paths are below `/api/v1`. Every `/session` endpoint needs the `Session-Id` request header. Errors are
+`{"status": int, "message": string}`. The bodies named here are documented in
+[ApiDto.kt](simulator/src/main/kotlin/api/ApiDto.kt).
+
+| Method and path | What it does |
+|---|---|
+| `GET /health` | Liveness. |
+| `GET /settings` | The server's `ApplicationSettings` (as loaded from `MNETCAST_*` variables). |
+| `POST /sessions` | Generate topology + state, create the session. Body: `CreateSessionRequest`, all fields optional. Returns `SessionInfo`, and the id in the `Session-Id` header. |
+| `GET /sessions` | List the live sessions (`SessionEntry` each: the id and its `SessionInfo`; no evaluation). |
+| `GET /session` | `SessionInfo`. |
+| `DELETE /session` | Drop the session. `204`. |
+| `GET /session/settings` | `SessionSettings`: the generator and environment settings the session was built from. Read-only. |
+| `GET /session/topology` | `TopologyInfo`: routers (interfaces, speeds, subscribers, RP candidates) and links. |
+| `GET /session/state` | `StateInfo`: version, stream count, viewers, `NetworkSummary`, multicast policy. Evaluates the state once. |
+| `GET /session/streams` | `StreamInfo` per stream: ids, addresses, bandwidth, viewers, RP, tree size. |
+| `GET /session/streams/{streamId}` | `StreamDetailInfo`: intent, forwarding entries, control state, per-receiver quality, findings (`?findings=true` for the full list). |
+| `GET /session/actions` | `ActionsInfo`: the numbered action space. |
+| `POST /session/observe` | `ObservationInfo`: the feature tables and graph indices. Empty body. |
+| `POST /session/mask` | `MaskInfo`: the action mask. `?reasons=true` adds why each masked action is masked. |
+| `POST /session/step` | Apply an action. Body: `{"actionIndex": i}` or `{"action": {...}}`, `commit` (default true). Returns `TransitionInfo`. |
+| `POST /session/reward` | `RewardInfo`: the reward breakdown of the current state. |
+| `POST /session/calibrate` | Calibrate the reward weights from random walks (from the session's initial state); adopts the calibrated reward. Body: optional overrides. |
 
 ### Building and testing
 

@@ -1,18 +1,13 @@
 package sk.open.mnetcast.jungle.simulator.api
 
 import sk.open.mnetcast.jungle.simulator.env.EnvironmentAction
-import sk.open.mnetcast.jungle.simulator.settings.ApplicationSettings
 
 /**
  * The resources of one session, keyed by the name they carry in the path: what inspects the session
- * (`GET topology|state|streams|actions`), what the RL loop runs on it
+ * (`GET settings|topology|state|streams|actions`), what the RL loop runs on it
  * (`POST observe|mask|step|reward|calibrate`), and one stream's detail below `streams`.
- *
- * @property settings the configuration the reward calibration falls back to.
  */
-internal class SessionResources(
-    private val settings: ApplicationSettings,
-) {
+internal class SessionResources {
     /** One resource route: the methods it answers and the procedure running them. */
     private class Route(
         val methods: List<String>,
@@ -21,6 +16,7 @@ internal class SessionResources(
 
     private val routes: Map<String, Route> =
         mapOf(
+            "settings" to Route(listOf("GET"), ::settings),
             "topology" to Route(listOf("GET"), ::topology),
             "state" to Route(listOf("GET"), ::state),
             "streams" to Route(listOf("GET"), ::streams),
@@ -51,6 +47,13 @@ internal class SessionResources(
     ) {
         request.requireMethod("GET")
         request.send(session.streamDetail(streamId, request.query["findings"] == "true"))
+    }
+
+    private fun settings(
+        request: ApiRequest,
+        session: SimulationSession,
+    ) {
+        request.send(session.settings)
     }
 
     private fun topology(
@@ -146,6 +149,6 @@ internal class SessionResources(
         request: ApiRequest,
         session: SimulationSession,
     ) {
-        request.send(session.calibrate(calibrationOf(request.body(), settings)).info())
+        request.send(session.calibrate(calibrationOf(request.body(), session.settings.environment.calibration)).info())
     }
 }

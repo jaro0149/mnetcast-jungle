@@ -20,6 +20,7 @@ import sk.open.mnetcast.jungle.simulator.routing.MulticastControlPlane
 import sk.open.mnetcast.jungle.simulator.routing.Routing
 import sk.open.mnetcast.jungle.simulator.runtime.NetworkState
 import sk.open.mnetcast.jungle.simulator.settings.ApplicationSettings
+import sk.open.mnetcast.jungle.simulator.settings.RewardCalibrationSettings
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -33,7 +34,7 @@ class MaskWithReasons(
 )
 
 /**
- * One RL use case: a generated topology, the environment components built from the application settings, and the
+ * One RL use case: a generated topology, the environment components built from the session's settings, and the
  * current state. The environment itself holds no state between calls, so the session does: [step] advances
  * [current] (unless it is a what-if), [calibrate] replaces the reward.
  *
@@ -47,6 +48,7 @@ class MaskWithReasons(
  * @property actionSpace the numbered actions.
  * @property masker the action masker.
  * @property encoder the observation encoder.
+ * @property settings what the session was built from; fixed for its lifetime.
  */
 class SimulationSession(
     val id: String,
@@ -57,6 +59,7 @@ class SimulationSession(
     reward: RewardFunction,
     val masker: ActionMasker,
     val encoder: ObservationEncoder,
+    val settings: SessionSettings,
 ) {
     private val lock = Any()
     private var environment = MulticastEnvironment(topology, initialState, control, actionSpace, reward, masker, encoder)
@@ -132,11 +135,15 @@ class SimulationSession(
 class SessionStore {
     private val sessions = ConcurrentHashMap<String, SimulationSession>()
 
-    /** Generate a topology and a state for [request], build the environment from [settings], and register the session. */
+    /**
+     * Generate a topology and a state for [request], build the environment, and register the session. Everything is
+     * built from [server]'s settings with the request's overrides applied.
+     */
     fun create(
         request: CreateSessionRequest,
-        settings: ApplicationSettings,
+        server: ApplicationSettings,
     ): SimulationSession {
+        val settings = SessionSettings.of(server, request.settings)
         val topology =
             GalaxyTopologyGenerator(
                 clusterCount = request.topology.clusterCount,
@@ -170,12 +177,13 @@ class SessionStore {
                 initialState = state,
                 control = control,
                 actionSpace = ActionSpace.of(topology, state, options.actionSpace),
-                reward = settings.newRewardFunction(request.failureScenarios),
+                reward = RewardFunction(options.rewardWeights, request.failureScenarios),
                 masker = ActionMasker(control, options.actionMaskLookahead),
                 encoder = ObservationEncoder(options.observationDelayScale),
+                settings = settings,
             )
         // Registered last, so that a refused calibration leaves no session behind.
-        request.calibrate?.let { session.calibrate(calibrationOf(it, settings)) }
+        request.calibrate?.let { session.calibrate(calibrationOf(it, options.calibration)) }
         sessions[session.id] = session
         return session
     }
@@ -193,13 +201,12 @@ class SessionStore {
     val count: Int get() = sessions.size
 }
 
-/** [overrides] applied to the calibration settings of [settings]: every `null` keeps the setting's value. */
+/** [overrides] applied to the calibration settings [base]: every `null` keeps the setting's value. */
 internal fun calibrationOf(
     overrides: CalibrateRequest,
-    settings: ApplicationSettings,
-): RewardCalibration {
-    val base = settings.environment.calibration
-    return RewardCalibration(
+    base: RewardCalibrationSettings,
+): RewardCalibration =
+    RewardCalibration(
         shares = base.shares,
         target = overrides.target ?: base.target,
         walks = overrides.walks ?: base.walks,
@@ -207,4 +214,3 @@ internal fun calibrationOf(
         actionsPerState = overrides.actionsPerState ?: base.actionsPerState,
         seed = overrides.seed ?: base.seed,
     )
-}
