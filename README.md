@@ -288,7 +288,7 @@ immutable states.
 
 Paths are below `/api/v1`. Every `/session` endpoint needs the `Session-Id` request header. Errors are
 `{"status": int, "message": string}`. The bodies named here are documented in
-[ApiDto.kt](simulator/src/main/kotlin/api/ApiDto.kt).
+[ApiDto.kt](simulator/src/main/kotlin/api/dto/ApiDto.kt).
 
 | Method and path | What it does |
 |---|---|

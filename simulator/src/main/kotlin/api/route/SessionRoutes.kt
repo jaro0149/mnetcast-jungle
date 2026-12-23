@@ -1,5 +1,13 @@
-package sk.open.mnetcast.jungle.simulator.api
+package sk.open.mnetcast.jungle.simulator.api.route
 
+import sk.open.mnetcast.jungle.simulator.api.dto.SessionEntry
+import sk.open.mnetcast.jungle.simulator.api.http.ApiRequest
+import sk.open.mnetcast.jungle.simulator.api.http.SESSION_ID_HEADER
+import sk.open.mnetcast.jungle.simulator.api.http.body
+import sk.open.mnetcast.jungle.simulator.api.http.noRoute
+import sk.open.mnetcast.jungle.simulator.api.http.send
+import sk.open.mnetcast.jungle.simulator.api.session.SessionStore
+import sk.open.mnetcast.jungle.simulator.api.session.SimulationSession
 import sk.open.mnetcast.jungle.simulator.settings.ApplicationSettings
 
 /**
@@ -23,7 +31,7 @@ internal class SessionRoutes(
             "GET" to { it.send(store.list().map { session -> SessionEntry(session.id, session.info()) }) },
             "POST" to {
                 val session = store.create(it.body(), settings)
-                it.respondWithSession(session)
+                it.respondWithSession(session.id)
                 it.send(session.info())
             },
         )
@@ -48,7 +56,7 @@ internal class SessionRoutes(
     /** Routes one request at or below `/session`; [ApiRequest.path] holds what follows that segment. */
     fun handleSession(request: ApiRequest) {
         val session = store.get(request.sessionId())
-        request.respondWithSession(session)
+        request.respondWithSession(session.id)
         val path = request.path
         when (path.size) {
             0 -> {

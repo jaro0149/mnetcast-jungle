@@ -1,4 +1,4 @@
-package sk.open.mnetcast.jungle.simulator.api
+package sk.open.mnetcast.jungle.simulator.api.dto
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -25,8 +25,8 @@ import sk.open.mnetcast.jungle.simulator.units.mbps
  * per reward.
  * @property calibrate when given, calibrate the reward weights before the first response (see
  * [POST /session/calibrate]).
- * @property settings the server settings to override in this session, in the shape of [SessionSettings] with only the
- * fields to change; they cannot be changed once the session exists.
+ * @property settings the server settings to override in this session, in the shape of
+ * [sk.open.mnetcast.jungle.simulator.api.session.SessionSettings] with only the fields to change; they cannot be changed once the session exists.
  */
 @Serializable
 data class CreateSessionRequest(
@@ -93,7 +93,7 @@ data class StepRequest(
 
 /**
  * [POST /session/calibrate] overrides; every `null` keeps the value from the session's settings
- * ([SessionSettings]).
+ * ([sk.open.mnetcast.jungle.simulator.api.session.SessionSettings]).
  *
  * @property target the typical change of the whole reward an action should make.
  * @property walks the number of random walks from the session's initial state.
@@ -124,7 +124,7 @@ data class HealthInfo(
 
 /**
  * What [POST /sessions] and `GET /session` return; the session's id is in the
- * [SESSION_ID_HEADER] of the response, and the state's evaluation figures are in `GET /session/state`.
+ * `Session-Id` header of the response, and the state's evaluation figures are in `GET /session/state`.
  *
  * @property topology name of the session's topology.
  * @property routers number of routers.
@@ -148,7 +148,7 @@ data class SessionInfo(
 /**
  * One session of `GET /sessions`. The list covers many sessions, so their ids are in the body.
  *
- * @property id the session's id, to send in the [SESSION_ID_HEADER].
+ * @property id the session's id, to send in the `Session-Id` header.
  * @property info the session.
  */
 @Serializable

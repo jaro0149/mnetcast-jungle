@@ -1,5 +1,7 @@
-package sk.open.mnetcast.jungle.simulator.api
+package sk.open.mnetcast.jungle.simulator.api.session
 
+import sk.open.mnetcast.jungle.simulator.api.dto.CalibrateRequest
+import sk.open.mnetcast.jungle.simulator.api.dto.CreateSessionRequest
 import sk.open.mnetcast.jungle.simulator.env.ActionMasker
 import sk.open.mnetcast.jungle.simulator.env.ActionSpace
 import sk.open.mnetcast.jungle.simulator.env.EnvironmentAction
@@ -41,7 +43,7 @@ class MaskWithReasons(
  * Every method is synchronized on the session, so concurrent clients see one consistent sequence of states, and
  * observing, masking and rewarding the current state evaluate it once (the environment's metrics cache).
  *
- * @property id the session's handle in the REST API, carried in the [SESSION_ID_HEADER].
+ * @property id the session's handle in the REST API, carried in the `Session-Id` header.
  * @property topology the generated network.
  * @property initialState the state the session was created with; the calibration walks start from it.
  * @property control the control plane the actions are carried out with.

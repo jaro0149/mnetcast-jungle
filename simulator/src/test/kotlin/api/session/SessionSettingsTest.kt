@@ -1,5 +1,6 @@
-package sk.open.mnetcast.jungle.simulator.api
+package sk.open.mnetcast.jungle.simulator.api.session
 
+import sk.open.mnetcast.jungle.simulator.api.dto.apiJson
 import sk.open.mnetcast.jungle.simulator.settings.ApplicationSettings
 import sk.open.mnetcast.jungle.simulator.settings.EcmpTieBreak
 import sk.open.mnetcast.jungle.simulator.settings.EnvironmentSettings

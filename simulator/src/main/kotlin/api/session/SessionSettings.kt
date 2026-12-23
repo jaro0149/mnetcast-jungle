@@ -1,4 +1,4 @@
-package sk.open.mnetcast.jungle.simulator.api
+package sk.open.mnetcast.jungle.simulator.api.session
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import sk.open.mnetcast.jungle.simulator.api.dto.apiJson
 import sk.open.mnetcast.jungle.simulator.settings.ApplicationSettings
 import sk.open.mnetcast.jungle.simulator.settings.EnvironmentSettings
 import sk.open.mnetcast.jungle.simulator.settings.GeneratorSettings

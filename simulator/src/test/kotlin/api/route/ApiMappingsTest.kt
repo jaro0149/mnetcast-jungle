@@ -1,5 +1,20 @@
-package sk.open.mnetcast.jungle.simulator.api
+package sk.open.mnetcast.jungle.simulator.api.route
 
+import sk.open.mnetcast.jungle.simulator.api.dto.ControlStateInfo
+import sk.open.mnetcast.jungle.simulator.api.dto.FeatureTableInfo
+import sk.open.mnetcast.jungle.simulator.api.dto.FindingInfo
+import sk.open.mnetcast.jungle.simulator.api.dto.ForwardingEntryInfo
+import sk.open.mnetcast.jungle.simulator.api.dto.IntentInfo
+import sk.open.mnetcast.jungle.simulator.api.dto.InterfaceInfo
+import sk.open.mnetcast.jungle.simulator.api.dto.LinkInfo
+import sk.open.mnetcast.jungle.simulator.api.dto.MaskInfo
+import sk.open.mnetcast.jungle.simulator.api.dto.ReconfigurationInfo
+import sk.open.mnetcast.jungle.simulator.api.dto.RewardInfo
+import sk.open.mnetcast.jungle.simulator.api.dto.RpfOverrideInfo
+import sk.open.mnetcast.jungle.simulator.api.dto.SessionInfo
+import sk.open.mnetcast.jungle.simulator.api.session.MaskWithReasons
+import sk.open.mnetcast.jungle.simulator.api.session.SessionSettings
+import sk.open.mnetcast.jungle.simulator.api.session.SimulationSession
 import sk.open.mnetcast.jungle.simulator.builder.networkState
 import sk.open.mnetcast.jungle.simulator.builder.topology
 import sk.open.mnetcast.jungle.simulator.env.ActionMasker

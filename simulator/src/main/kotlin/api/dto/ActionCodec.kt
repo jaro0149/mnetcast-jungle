@@ -1,4 +1,4 @@
-package sk.open.mnetcast.jungle.simulator.api
+package sk.open.mnetcast.jungle.simulator.api.dto
 
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull

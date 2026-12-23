@@ -1,4 +1,4 @@
-package sk.open.mnetcast.jungle.simulator.api
+package sk.open.mnetcast.jungle.simulator.api.dto
 
 import sk.open.mnetcast.jungle.simulator.env.EnvironmentAction.MoveRendezvousPoint
 import sk.open.mnetcast.jungle.simulator.env.EnvironmentAction.NoOp

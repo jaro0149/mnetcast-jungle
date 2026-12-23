@@ -1,7 +1,8 @@
-package sk.open.mnetcast.jungle.simulator.api
+package sk.open.mnetcast.jungle.simulator.api.http
 
 import com.sun.net.httpserver.HttpExchange
 import kotlinx.serialization.SerializationException
+import sk.open.mnetcast.jungle.simulator.api.dto.apiJson
 
 /**
  * One request on its way to a handler: the [exchange] it arrived on and the path segments below the route level that
@@ -41,9 +42,9 @@ internal class ApiRequest(
             ?.ifEmpty { null }
             ?: throw ApiException(400, "Missing the $SESSION_ID_HEADER header")
 
-    /** Names [session] in the [SESSION_ID_HEADER] of the response, whatever is sent afterwards. */
-    fun respondWithSession(session: SimulationSession) {
-        exchange.responseHeaders[SESSION_ID_HEADER] = session.id
+    /** Names the session [id] in the [SESSION_ID_HEADER] of the response, whatever is sent afterwards. */
+    fun respondWithSession(id: String) {
+        exchange.responseHeaders[SESSION_ID_HEADER] = id
     }
 
     /** Answers 204 with no body. */

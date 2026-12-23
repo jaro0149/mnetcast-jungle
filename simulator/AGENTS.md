@@ -22,7 +22,11 @@ A Kotlin/Gradle library (JDK 25 toolchain, provisioned automatically), with this
 | `runtime/` | Immutable `NetworkState` and its evaluation (delay, summary, protection) |
 | `routing/` | Unicast `Routing` (SPF, ECMP, RPF, failures), `MulticastTreeBuilder`, `MulticastControlPlane` |
 | `env/` | RL layer: `MulticastEnvironment`, `ActionSpace`, `ActionMasker`, observations, reward, calibration |
-| `api/` | REST API over the env layer (JDK HTTP server, no new dependencies); `./gradlew run` starts it |
+| `api/` | REST API over the env layer (JDK HTTP server, no new dependencies); `./gradlew run` starts it. `ApiServer` and: |
+| `api/dto/` | Request and response bodies and their JSON forms (`apiJson`, `ActionCodec`) |
+| `api/http/` | One HTTP request: headers, query, bodies, errors |
+| `api/session/` | `SimulationSession`, its `SessionSettings` and the `SessionStore` |
+| `api/route/` | Paths to handlers, and the mapping of simulator objects to the DTOs |
 | `settings/` | `ApplicationSettings` and configuration models, loaded from `MNETCAST_*` environment variables |
 | `builder/` | DSLs `topology { … }` and `networkState(topology) { … }` for hand-built networks |
 | `generator/` | Seeded generators: `GalaxyTopologyGenerator`, `NetworkStateGenerator` |

@@ -3,6 +3,12 @@ package sk.open.mnetcast.jungle.simulator.api
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.serialization.SerializationException
+import sk.open.mnetcast.jungle.simulator.api.dto.ApiError
+import sk.open.mnetcast.jungle.simulator.api.dto.apiJson
+import sk.open.mnetcast.jungle.simulator.api.http.ApiException
+import sk.open.mnetcast.jungle.simulator.api.http.sendText
+import sk.open.mnetcast.jungle.simulator.api.route.ApiRoutes
+import sk.open.mnetcast.jungle.simulator.api.session.SessionStore
 import sk.open.mnetcast.jungle.simulator.settings.API_HOST_ENV
 import sk.open.mnetcast.jungle.simulator.settings.API_PORT_ENV
 import sk.open.mnetcast.jungle.simulator.settings.ApiSettings
@@ -16,7 +22,7 @@ import kotlin.reflect.KClass
 /**
  * The REST API of the simulator: generates topologies and states, builds [sk.open.mnetcast.jungle.simulator.env.MulticastEnvironment]s
  * over them as sessions, and runs the RL workflow (observe, mask, apply) over HTTP. See the
- * REST API section of `README.md` for the endpoints; the routes live in [ApiRoutes], [SessionRoutes] and [SessionResources].
+ * REST API section of `README.md` for the endpoints; the routes start at [ApiRoutes].
  *
  * Built on the JDK's own HTTP server and the project's `kotlinx-serialization-json`; every body is `application/json`.
  *
