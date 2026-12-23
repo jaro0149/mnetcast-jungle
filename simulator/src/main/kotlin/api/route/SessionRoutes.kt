@@ -8,7 +8,9 @@ import sk.open.mnetcast.jungle.simulator.api.http.noRoute
 import sk.open.mnetcast.jungle.simulator.api.http.send
 import sk.open.mnetcast.jungle.simulator.api.session.SessionStore
 import sk.open.mnetcast.jungle.simulator.api.session.SimulationSession
+import sk.open.mnetcast.jungle.simulator.logging.logSession
 import sk.open.mnetcast.jungle.simulator.settings.ApplicationSettings
+import java.util.UUID
 
 /**
  * The session routes: the collection under `/sessions` ([handleCollection]) and, under `/session`, the one session the
@@ -30,7 +32,10 @@ internal class SessionRoutes(
         mapOf(
             "GET" to { it.send(store.list().map { session -> SessionEntry(session.id, session.info()) }) },
             "POST" to {
-                val session = store.create(it.body(), settings)
+                // Chosen here, so that the log of the creation carries it already.
+                val id = UUID.randomUUID().toString()
+                logSession = id
+                val session = store.create(it.body(), settings, id)
                 it.respondWithSession(session.id)
                 it.send(session.info())
             },

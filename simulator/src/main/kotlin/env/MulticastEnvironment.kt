@@ -1,5 +1,6 @@
 package sk.open.mnetcast.jungle.simulator.env
 
+import org.tinylog.kotlin.Logger
 import sk.open.mnetcast.jungle.simulator.model.Topology
 import sk.open.mnetcast.jungle.simulator.routing.MulticastControlPlane
 import sk.open.mnetcast.jungle.simulator.routing.Routing
@@ -119,13 +120,17 @@ class MulticastEnvironment(
         last?.takeIf { it.state === state } ?: StateMetrics(state, control.routing).also { last = it }
 
     /** What the agent sees of [state]. */
-    fun observe(state: NetworkState): Observation = encoder.encode(metrics(state))
+    fun observe(state: NetworkState): Observation {
+        Logger.debug { "Observing a state of ${state.streams.size} streams" }
+        return encoder.encode(metrics(state))
+    }
 
     /** Which of [actionSpace]'s actions are allowed in [state]. */
-    fun mask(state: NetworkState): BooleanArray = masker.mask(state, actionSpace)
+    fun mask(state: NetworkState): BooleanArray =
+        masker.mask(state, actionSpace).also { mask -> Logger.debug { "Mask allows ${mask.count { it }} of ${mask.size} actions" } }
 
     /** The reward of [state] as it is, without a reconfiguration term: e.g. for the first state of an episode. */
-    fun rewardOf(state: NetworkState): RewardBreakdown = reward.of(metrics(state))
+    fun rewardOf(state: NetworkState): RewardBreakdown = reward.of(metrics(state)).also { Logger.debug { "Reward ${it.total}: $it" } }
 
     /** [apply] of the action numbered [index] in [actionSpace]. */
     fun apply(
@@ -144,6 +149,9 @@ class MulticastEnvironment(
         val next = action.applyTo(state, control)
         val reconfiguration = Reconfiguration.between(state, next)
         val metrics = metrics(next)
-        return Transition(state, action, next, reconfiguration, reward.of(metrics, reconfiguration), metrics)
+        val breakdown = reward.of(metrics, reconfiguration)
+        Logger.debug { "Applied $action: reward ${breakdown.total}, ${reconfiguration.routers.size} routers reconfigured" }
+        Logger.trace { "Transition: $breakdown, $reconfiguration, ${metrics.summary}" }
+        return Transition(state, action, next, reconfiguration, breakdown, metrics)
     }
 }

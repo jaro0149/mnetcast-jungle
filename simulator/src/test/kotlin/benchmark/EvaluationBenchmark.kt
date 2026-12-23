@@ -1,6 +1,7 @@
 package sk.open.mnetcast.jungle.simulator.benchmark
 
 import org.junit.jupiter.api.Tag
+import org.tinylog.kotlin.Logger
 import sk.open.mnetcast.jungle.simulator.env.ActionMasker
 import sk.open.mnetcast.jungle.simulator.env.EnvironmentAction.MoveRendezvousPoint
 import sk.open.mnetcast.jungle.simulator.env.MulticastEnvironment
@@ -44,7 +45,7 @@ class EvaluationBenchmark {
                 meanReplicationPointsPerStream = 2.0,
                 seed = 12L,
             ).generate()
-        println(
+        Logger.info(
             "network: ${topology.routers.size} routers, ${topology.links.size} links, ${state.streams.size} streams, " +
                 "${state.streams.sumOf { it.forwarding.size }} forwarding entries",
         )
@@ -69,7 +70,7 @@ class EvaluationBenchmark {
         val moves =
             env.actionSpace.actions.indices
                 .filter { env.actionSpace[it] is MoveRendezvousPoint }
-        println("action space: ${env.actionSpace.size} actions, ${moves.size} RP moves")
+        Logger.info("action space: ${env.actionSpace.size} actions, ${moves.size} RP moves")
         current = state
         time("environment step (observe + mask + RP move + reward)", ROUNDS) {
             env.observe(current)
@@ -88,16 +89,16 @@ class EvaluationBenchmark {
             val start = System.nanoTime()
             val masked = actions.count { lookahead.reason(current, it) != null }
             val perAction = (System.nanoTime() - start) / 1e3 / actions.size
-            println("lookahead $kind: ${actions.size} actions, $masked masked, %.0f µs per action".format(perAction))
+            Logger.info("lookahead $kind: ${actions.size} actions, $masked masked, %.0f µs per action".format(perAction))
         }
         val maskStart = System.nanoTime()
         val masked = ActionMasker(control, lookahead = true).mask(current, env.actionSpace).count { !it }
-        println("lookahead mask of the whole space: $masked masked in %.0f ms".format((System.nanoTime() - maskStart) / 1e6))
+        Logger.info("lookahead mask of the whole space: $masked masked in %.0f ms".format((System.nanoTime() - maskStart) / 1e6))
 
         // Reward calibration with its default sampling.
         val calibrationStart = System.nanoTime()
         val calibration = RewardCalibration().calibrate(env, state)
-        println(
+        Logger.info(
             "reward calibration: ${calibration.transitions} actions in %.1f s, weights %s, uncalibrated %s".format(
                 (System.nanoTime() - calibrationStart) / 1e9,
                 RewardTerm.entries.joinToString { "${it.name.lowercase()} %.3g".format(calibration.weights[it]) },
@@ -125,7 +126,7 @@ class EvaluationBenchmark {
         }
         nanos.sort()
         val ms = { n: Long -> "%.1f ms".format(n / 1e6) }
-        println("$label: median ${ms(nanos[rounds / 2])}, min ${ms(nanos.first())}, max ${ms(nanos.last())} over $rounds rounds")
+        Logger.info("$label: median ${ms(nanos[rounds / 2])}, min ${ms(nanos.first())}, max ${ms(nanos.last())} over $rounds rounds")
     }
 
     private companion object {

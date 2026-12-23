@@ -33,6 +33,14 @@ class ApplicationSettingsTest {
     }
 
     @Test
+    fun `an unknown log level is refused`() {
+        assertEquals(LogLevel.INFO, ApplicationSettings.fromEnvironment(emptyMap()).logging.level)
+        val failure =
+            assertFailsWith<IllegalArgumentException> { ApplicationSettings.fromEnvironment(mapOf("MNETCAST_LOG_LEVEL" to "loud")) }
+        assertTrue("LOUD" in failure.message.orEmpty(), failure.message)
+    }
+
+    @Test
     fun `environment variables override generator and environment defaults with typed values`() {
         val settings =
             ApplicationSettings.fromEnvironment(
@@ -57,9 +65,11 @@ class ApplicationSettingsTest {
                     "MNETCAST_API_HOST" to "0.0.0.0",
                     "MNETCAST_API_PORT" to "9090",
                     "MNETCAST_API_THREADS" to "4",
+                    "MNETCAST_LOG_LEVEL" to "debug",
                 ),
             )
 
+        assertEquals(LogLevel.DEBUG, settings.logging.level)
         assertEquals(3.0, settings.generators.galaxy.structure.edgePorts.mean)
         assertEquals(2.gbps, settings.generators.galaxy.structure.transitPortSpeed)
         assertEquals(1.5..2.0, settings.generators.galaxy.links.routeFactor)

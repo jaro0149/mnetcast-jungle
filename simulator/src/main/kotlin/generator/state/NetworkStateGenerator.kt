@@ -1,5 +1,6 @@
 package sk.open.mnetcast.jungle.simulator.generator.state
 
+import org.tinylog.kotlin.Logger
 import sk.open.mnetcast.jungle.simulator.builder.NetworkStateBuilder
 import sk.open.mnetcast.jungle.simulator.model.InterfaceRef
 import sk.open.mnetcast.jungle.simulator.model.QosPolicy
@@ -112,6 +113,7 @@ class NetworkStateGenerator(
      * @throws IllegalArgumentException if the topology cannot host a requested source and two receivers.
      */
     fun generate(): NetworkState {
+        Logger.debug { "Generating a state: $streamCount streams of $meanStreamBandwidth, edge load $meanInterfaceLoad, seed $seed" }
         val random = seed?.let(::Random) ?: Random()
         val routing = Routing(topology, tieBreak = ecmpTieBreak)
         val planner =
@@ -156,7 +158,10 @@ class NetworkStateGenerator(
         addInterfaceLoads(builder, egressLoads, background.ingress)
         builder.backgroundMatrix = matrix
         // Background was routed around the offered multicast; give it the room multicast dropped upstream leaves.
-        return MulticastControlPlane(routing).rerouteBackground(builder.build(validate = false))
+        val state = MulticastControlPlane(routing).rerouteBackground(builder.build(validate = false))
+        Logger.debug { "Generated ${state.streams.size} streams and ${matrix.demands.size} background demands" }
+        Logger.trace { "Generated streams: ${state.streams}" }
+        return state
     }
 
     private fun planStreams(

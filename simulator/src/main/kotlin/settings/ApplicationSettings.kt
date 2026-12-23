@@ -12,6 +12,7 @@ data class ApplicationSettings(
     val environment: EnvironmentSettings = EnvironmentSettings(),
     val parallel: ParallelSettings = ParallelSettings(),
     val api: ApiSettings = ApiSettings(),
+    val logging: LoggingSettings = LoggingSettings(),
 ) {
     /** A new calibration policy; call it separately for each network/use case. */
     fun newRewardCalibration(): RewardCalibration = environment.calibration.create()

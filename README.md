@@ -51,6 +51,7 @@ All source lives under `simulator/src/main/kotlin/` (package `sk.open.mnetcast.j
 | `builder/` | Kotlin DSLs `topology { … }` and `networkState(topology) { … }` for hand-built networks |
 | `generator/` | Seeded generators: `GalaxyTopologyGenerator` and `NetworkStateGenerator` |
 | `units/` | Type-safe bandwidth, data size, length and rate units |
+| `logging/` | The REST session that log entries belong to |
 
 ### Example
 
@@ -138,6 +139,7 @@ in the example.
 | `MNETCAST_ENV_OBSERVATION_DELAY_SCALE` | Delay scale of the observation features |
 | `MNETCAST_PARALLEL_ENABLED` | Parallel evaluation; sets the JVM property `sk.open.mnetcast.jungle.simulator.parallelEvaluation` |
 | `MNETCAST_API_HOST`, `MNETCAST_API_PORT`, `MNETCAST_API_THREADS` | Where the REST API listens and how many threads serve it (see [REST API](#rest-api)) |
+| `MNETCAST_LOG_LEVEL` | `trace`, `debug`, `info` (default), `warn`, `error` or `off` (see [Logging](#logging)) |
 
 Field names map to uppercase snake case. Value formats:
 
@@ -274,7 +276,7 @@ curl -H "Session-Id: $SID" localhost:8080/api/v1/session/settings    # what the 
 ```
 
 - `environment` and `generators` can be overridden, with the names and value formats of `GET /api/v1/settings` (bandwidths
-  and sizes are plain numbers here, without units). `api` and `parallel` are server-wide.
+  and sizes are plain numbers here, without units). `api`, `parallel` and `logging` are server-wide.
 - Objects are merged field by field; lists such as `streamClasses` or `sptThresholds` are replaced whole.
 - An unknown setting, a wrong type or a value out of range is a `400`, and no session is created.
 - The settings are fixed once the session exists. `calibrate` falls back to the session's own calibration settings; it
@@ -310,6 +312,30 @@ Paths are below `/api/v1`. Every `/session` endpoint needs the `Session-Id` requ
 | `POST /session/reward` | `RewardInfo`: the reward breakdown of the current state. |
 | `POST /session/calibrate` | Calibrate the reward weights from random walks (from the session's initial state); adopts the calibrated reward. Body: optional overrides. |
 
+### Logging
+
+The simulator logs to the console with [tinylog](https://tinylog.org): warnings and errors to stderr, the rest to stdout.
+Every line starts with the id of the REST session it belongs to, also for what the simulator does deep below the endpoint:
+
+```
+[no-session] 2026-12-23 10:15:02.118 INFO  [pool-1-thread-3] ApiServer: Started POST /api/v1/sessions
+[0b8e…] 2026-12-23 10:15:02.603 INFO  [pool-1-thread-3] SessionStore: Created the session: 96 routers, 151 links, …
+[0b8e…] 2026-12-23 10:15:02.611 INFO  [pool-1-thread-3] ApiServer: Completed POST /api/v1/sessions: 200 in 493 ms
+```
+
+`no-session` stands for no session: direct Kotlin or Java calls, startup, endpoints outside a session, and the first line
+of a creation, whose id does not exist yet (the thread name links it to the rest).
+
+`MNETCAST_LOG_LEVEL` sets the level:
+
+- `info`: the start and completion of every request, sessions created and dropped, calibrations; `warn` why a request was
+  refused, `error` internal errors with their stack trace.
+- `debug`: also request bodies, generator parameters, and each observation, mask, reward and action.
+- `trace`: also whole structures: response bodies, topologies, streams, reward breakdowns. These lines can be megabytes long.
+
+An application that uses the simulator as a library can replace the configuration (`tinylog.properties`) with its own file:
+`-Dtinylog.configuration=my.properties`.
+
 ### Docker image
 
 `simulator/Dockerfile` puts the REST API into a `scratch` image of about 50 MB: the jars, a JVM that `jlink` cuts down to
@@ -319,6 +345,7 @@ the modules they use, and the glibc libraries it loads. Run from the repository 
 docker build -t mnetcast-simulator simulator
 docker run --rm -p 8080:8080 mnetcast-simulator
 docker run --rm -p 8080:8080 -e MNETCAST_API_THREADS=4 mnetcast-simulator    # any MNETCAST_* setting
+docker run --rm -p 8080:8080 -e MNETCAST_LOG_LEVEL=debug mnetcast-simulator  # log more; read it with docker logs
 docker run --rm -p 8080:8080 -e JAVA_TOOL_OPTIONS=-Xmx2g mnetcast-simulator  # default: 75 % of the container's memory
 ```
 

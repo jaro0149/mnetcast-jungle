@@ -13,7 +13,7 @@ import sk.open.mnetcast.jungle.simulator.settings.GeneratorSettings
 
 /**
  * The settings one session is built from: the server's, with the overrides of its create request applied. They are
- * fixed for the session's lifetime. The server-wide settings (`api`, `parallel`) are not among them.
+ * fixed for the session's lifetime. The server-wide settings (`api`, `parallel`, `logging`) are not among them.
  *
  * @property generators the profiles the session's topology and state were generated with.
  * @property environment the policy of the session's environment. Its reward weights are those the session started with;

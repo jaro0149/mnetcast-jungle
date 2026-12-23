@@ -8,6 +8,9 @@
 - **Settings, not constants.** Tunable values belong in the `settings/` models, loadable from `MNETCAST_*`
   environment variables. Sizes, counts, seeds and failure scenarios are passed in code, not settings.
 - **Units.** Use the types in `units/` (`20.mbps`, …) for bandwidths, sizes, lengths and rates, not raw numbers.
+- **Logging.** Log with `org.tinylog.kotlin.Logger`, never `println`: brief facts at INFO, parameters and results at
+  DEBUG, whole structures at TRACE, always as a lambda (`Logger.debug { … }`). Put client text through `onOneLine()`, and
+  carry `logSession` over to other threads (`parallelMap` does).
 - **Tests.** Every behaviour change comes with a test. Build small networks with the `builder/` DSLs; use the
   generators only for larger, seeded ones.
 - **Done means green.** Before finishing a change, the tests, formatting and coverage checks pass (skills

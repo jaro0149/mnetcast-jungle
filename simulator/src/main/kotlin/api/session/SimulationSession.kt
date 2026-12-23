@@ -1,5 +1,6 @@
 package sk.open.mnetcast.jungle.simulator.api.session
 
+import org.tinylog.kotlin.Logger
 import sk.open.mnetcast.jungle.simulator.api.dto.CalibrateRequest
 import sk.open.mnetcast.jungle.simulator.api.dto.CreateSessionRequest
 import sk.open.mnetcast.jungle.simulator.env.ActionMasker
@@ -117,6 +118,7 @@ class SimulationSession(
                 current = transition.after
                 stepCount++
             }
+            Logger.debug { if (commit) "Committed the step as version $stepCount" else "Evaluated a what-if on version $stepCount" }
             transition
         }
 
@@ -139,13 +141,15 @@ class SessionStore {
 
     /**
      * Generate a topology and a state for [request], build the environment, and register the session. Everything is
-     * built from [server]'s settings with the request's overrides applied.
+     * built from [server]'s settings with the request's overrides applied. [id] must be new.
      */
     fun create(
         request: CreateSessionRequest,
         server: ApplicationSettings,
+        id: String = UUID.randomUUID().toString(),
     ): SimulationSession {
         val settings = SessionSettings.of(server, request.settings)
+        Logger.debug { "Creating a session with $settings" }
         val topology =
             GalaxyTopologyGenerator(
                 clusterCount = request.topology.clusterCount,
@@ -174,7 +178,7 @@ class SessionStore {
         val control = MulticastControlPlane(Routing(topology, tieBreak = options.routingTieBreak), exact = options.exactControlPlane)
         val session =
             SimulationSession(
-                id = UUID.randomUUID().toString(),
+                id = id,
                 topology = topology,
                 initialState = state,
                 control = control,
@@ -187,6 +191,10 @@ class SessionStore {
         // Registered last, so that a refused calibration leaves no session behind.
         request.calibrate?.let { session.calibrate(calibrationOf(it, options.calibration)) }
         sessions[session.id] = session
+        Logger.info {
+            "Created the session: ${topology.routers.size} routers, ${topology.links.size} links, ${state.streams.size} streams, " +
+                "${session.actionSpace.size} actions"
+        }
         return session
     }
 
@@ -197,7 +205,7 @@ class SessionStore {
     fun list(): List<SimulationSession> = sessions.values.toList()
 
     /** Drop the session with [id]; `true` when there was one. */
-    fun remove(id: String): Boolean = sessions.remove(id) != null
+    fun remove(id: String): Boolean = (sessions.remove(id) != null).also { if (it) Logger.info("Dropped the session") }
 
     /** Number of live sessions. */
     val count: Int get() = sessions.size

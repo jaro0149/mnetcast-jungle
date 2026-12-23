@@ -31,4 +31,5 @@ A Kotlin/Gradle library (JDK 25 toolchain, provisioned automatically), with this
 | `settings/` | `ApplicationSettings` and configuration models, loaded from `MNETCAST_*` environment variables |
 | `builder/` | DSLs `topology { … }` and `networkState(topology) { … }` for hand-built networks |
 | `generator/` | Seeded generators: `GalaxyTopologyGenerator`, `NetworkStateGenerator` |
+| `logging/` | `logSession`, the REST session id that starts every log line; the format and level are in `src/main/resources/tinylog.properties` |
 | `units/` | Type-safe bandwidth, data size, length and rate units |

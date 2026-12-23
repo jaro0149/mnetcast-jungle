@@ -1,5 +1,6 @@
 package sk.open.mnetcast.jungle.simulator.env
 
+import org.tinylog.kotlin.Logger
 import sk.open.mnetcast.jungle.simulator.runtime.NetworkState
 import sk.open.mnetcast.jungle.simulator.settings.RewardShares
 import sk.open.mnetcast.jungle.simulator.settings.RewardWeights
@@ -131,6 +132,7 @@ class RewardCalibration(
         environment: MulticastEnvironment,
         start: NetworkState,
     ): RewardCalibrationResult {
+        Logger.debug { "Calibrating: $walks walks of $walkLength states, $actionsPerState actions each, seed $seed" }
         val base = environment.reward.weights
         val scenarios = environment.reward.scenarios
         val unit =
@@ -208,6 +210,8 @@ class RewardCalibration(
                 change * change
             }
         scale(RewardTerm.SWITCHOVER, if (windowChanges.isEmpty()) 0.0 else sqrt(switchover / samples))
+        Logger.info { "Calibrated the reward weights on $samples transitions" }
+        Logger.debug { "Calibrated weights: $weights; typical changes: ${change.toSortedMap()}; not calibrated: $uncalibrated" }
         return RewardCalibrationResult(weights, RewardFunction(weights, scenarios), change, uncalibrated, samples)
     }
 }

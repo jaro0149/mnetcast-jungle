@@ -3,12 +3,16 @@ package sk.open.mnetcast.jungle.simulator.api
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.serialization.SerializationException
+import org.tinylog.kotlin.Logger
 import sk.open.mnetcast.jungle.simulator.api.dto.ApiError
 import sk.open.mnetcast.jungle.simulator.api.dto.apiJson
 import sk.open.mnetcast.jungle.simulator.api.http.ApiException
+import sk.open.mnetcast.jungle.simulator.api.http.namedSession
 import sk.open.mnetcast.jungle.simulator.api.http.sendText
 import sk.open.mnetcast.jungle.simulator.api.route.ApiRoutes
 import sk.open.mnetcast.jungle.simulator.api.session.SessionStore
+import sk.open.mnetcast.jungle.simulator.logging.onOneLine
+import sk.open.mnetcast.jungle.simulator.logging.withLogSession
 import sk.open.mnetcast.jungle.simulator.settings.API_HOST_ENV
 import sk.open.mnetcast.jungle.simulator.settings.API_PORT_ENV
 import sk.open.mnetcast.jungle.simulator.settings.ApiSettings
@@ -66,13 +70,25 @@ class ApiServer(
         executor.shutdown()
     }
 
+    /**
+     * Answers one request and logs its start and completion. The log lines carry the session the request names, or the
+     * one it creates from there on.
+     */
     private fun handle(exchange: HttpExchange) {
-        try {
-            routes.handle(exchange)
-        } catch (e: Exception) {
-            respondError(exchange, e)
-        } finally {
-            exchange.close()
+        val start = System.nanoTime()
+        // The raw URI is percent-encoded, so it stays on one line.
+        val request = "${exchange.requestMethod} ${exchange.requestURI}"
+        withLogSession(exchange.namedSession()) {
+            Logger.info { "Started $request" }
+            try {
+                routes.handle(exchange)
+            } catch (e: Exception) {
+                respondError(exchange, e)
+            } finally {
+                val status = exchange.responseCode.takeIf { it > 0 } ?: "no response"
+                Logger.info { "Completed $request: $status in ${(System.nanoTime() - start) / 1_000_000} ms" }
+                exchange.close()
+            }
         }
     }
 
@@ -84,12 +100,13 @@ class ApiServer(
         val responder = ERROR_RESPONSES.entries.firstOrNull { it.key.isInstance(e) }?.value
         val error =
             if (responder != null) {
-                responder(e)
+                responder(e).also { Logger.warn { "Refused with ${it.status}: ${it.message.onOneLine()}" } }
             } else {
-                e.printStackTrace()
+                Logger.error(e, "Internal error")
                 ApiError(500, "Internal error: ${e.javaClass.simpleName}: ${e.message}")
             }
         runCatching { sendText(exchange, apiJson.encodeToString(error), error.status) }
+            .onFailure { Logger.debug { "The error could not be sent: $it" } }
     }
 
     private companion object {
@@ -118,7 +135,7 @@ class ApiServer(
  *
  * The host and port default to the [ApiSettings] of the process's `MNETCAST_*` variables (`MNETCAST_API_HOST`,
  * `MNETCAST_API_PORT`, default `127.0.0.1:8080`); the command line overrides them. The environment's components come
- * from the same variables (see the README). The startup message prints the API as an `http://` link for the operator;
+ * from the same variables (see the README). The startup message logs the API as an `http://` link for the operator;
  * the local API speaks plain HTTP by design.
  */
 @Suppress("HttpUrlsUsage")
@@ -146,11 +163,13 @@ fun main(args: Array<String>) {
         i++
     }
     val server = ApiServer(host = host, port = port, settings = settings)
-    println("mnetcast simulator REST API on http://$host:${server.port}/api/v1")
+    Logger.info { "mnetcast simulator REST API on http://$host:${server.port}/api/v1" }
+    Logger.debug { "Settings: $settings" }
     val stopped = CountDownLatch(1)
     Runtime.getRuntime().addShutdownHook(
         Thread {
             server.close()
+            Logger.info("REST API stopped")
             stopped.countDown()
         },
     )
@@ -158,6 +177,6 @@ fun main(args: Array<String>) {
 }
 
 private fun usage(): Nothing {
-    System.err.println("Usage: run [--host HOST] [--port PORT]; the defaults come from the $API_HOST_ENV and $API_PORT_ENV settings")
+    Logger.error { "Usage: run [--host HOST] [--port PORT]; the defaults come from the $API_HOST_ENV and $API_PORT_ENV settings" }
     kotlin.system.exitProcess(2)
 }

@@ -1,5 +1,7 @@
 package sk.open.mnetcast.jungle.simulator.generator.topology
 
+import org.tinylog.kotlin.Logger
+import sk.open.mnetcast.jungle.simulator.logging.onOneLine
 import sk.open.mnetcast.jungle.simulator.model.Topology
 import sk.open.mnetcast.jungle.simulator.settings.GalaxyLinkSettings
 import sk.open.mnetcast.jungle.simulator.settings.GalaxySettings
@@ -78,11 +80,17 @@ class GalaxyTopologyGenerator(
      */
     fun generate(name: String = "galaxy-universe"): Topology {
         require(name.isNotBlank()) { "Topology name must not be blank" }
+        Logger.debug {
+            "Generating topology '${name.onOneLine()}': $clusterCount clusters of $meanClusterSize galaxies of $meanGalaxySize routers, seed $seed"
+        }
         val random = seed?.let { Random(it) } ?: Random()
         val plan = GalaxyPlanner(clusterCount, meanGalaxySize, meanClusterSize, random, settings.structure).create()
         // Site sizes have their own sequence, so they do not shift the rest of the topology.
         val siteRandom = seed?.let { Random(it xor SITE_SEED_SALT) } ?: Random()
-        return TopologyEmitter(random, settings, siteRandom).emit(name, plan)
+        val topology = TopologyEmitter(random, settings, siteRandom).emit(name, plan)
+        Logger.debug { "Generated ${topology.routers.size} routers and ${topology.links.size} links" }
+        Logger.trace { "Generated topology: ${topology.toString().onOneLine()}" }
+        return topology
     }
 }
 
