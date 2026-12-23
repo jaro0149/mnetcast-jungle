@@ -24,7 +24,7 @@ import sk.open.mnetcast.jungle.simulator.units.mbps
  * @property failureScenarios failures the reward weighs the switchover window of; each costs one extra evaluation
  * per reward.
  * @property calibrate when given, calibrate the reward weights before the first response (see
- * [POST /sessions/{id}/calibrate]).
+ * [POST /session/calibrate]).
  */
 @Serializable
 data class CreateSessionRequest(
@@ -74,9 +74,9 @@ data class StateRequest(
 )
 
 /**
- * [POST /sessions/{id}/step]: apply one action. Exactly one of [actionIndex] and [action] must be given.
+ * [POST /session/step]: apply one action. Exactly one of [actionIndex] and [action] must be given.
  *
- * @property actionIndex an index into the session's action space (see `GET /sessions/{id}/actions`).
+ * @property actionIndex an index into the session's action space (see `GET /session/actions`).
  * @property action an [ActionCodec] object, for actions outside the numbered space.
  * @property commit `false` evaluates the action without advancing the session (a what-if: the next step starts
  * from the same state again).
@@ -89,7 +89,7 @@ data class StepRequest(
 )
 
 /**
- * [POST /sessions/{id}/calibrate] overrides; every `null` keeps the value from the server's settings
+ * [POST /session/calibrate] overrides; every `null` keeps the value from the server's settings
  * (`MNETCAST_ENV_REWARD_CALIBRATION_*` variables).
  *
  * @property target the typical change of the whole reward an action should make.
@@ -120,9 +120,9 @@ data class HealthInfo(
 )
 
 /**
- * What [POST /sessions] and `GET /sessions/{id}` return; the state's evaluation figures are in `GET .../state`.
+ * What [POST /sessions] and `GET /session` return; the session's id is in the
+ * [SESSION_ID_HEADER] of the response, and the state's evaluation figures are in `GET /session/state`.
  *
- * @property id the session's handle in the URLs.
  * @property topology name of the session's topology.
  * @property routers number of routers.
  * @property links number of links.
@@ -133,7 +133,6 @@ data class HealthInfo(
  */
 @Serializable
 data class SessionInfo(
-    val id: String,
     val topology: String,
     val routers: Int,
     val links: Int,
@@ -144,7 +143,19 @@ data class SessionInfo(
 )
 
 /**
- * `GET /sessions/{id}/topology`.
+ * One session of `GET /sessions`. The list covers many sessions, so their ids are in the body.
+ *
+ * @property id the session's id, to send in the [SESSION_ID_HEADER].
+ * @property info the session.
+ */
+@Serializable
+data class SessionEntry(
+    val id: String,
+    val info: SessionInfo,
+)
+
+/**
+ * `GET /session/topology`.
  *
  * @property name name of the topology.
  * @property rendezvousPointCandidates ids of the routers configured as candidate rendezvous points.
@@ -220,7 +231,7 @@ data class LinkInfo(
 )
 
 /**
- * `GET /sessions/{id}/state`: the current state and its evaluation.
+ * `GET /session/state`: the current state and its evaluation.
  *
  * @property version the session's version the state belongs to.
  * @property streams number of multicast streams.
@@ -304,7 +315,7 @@ data class RpfOverrideInfo(
 )
 
 /**
- * One stream of `GET /sessions/{id}/streams`; [index] is its row in the observation's stream table.
+ * One stream of `GET /session/streams`; [index] is its row in the observation's stream table.
  *
  * @property index position of the stream in the state.
  * @property id stream id, unique within the state.
@@ -342,7 +353,7 @@ data class StreamInfo(
 )
 
 /**
- * `GET /sessions/{id}/streams/{streamId}`: one stream in full, with its evaluation.
+ * `GET /session/streams/{streamId}`: one stream in full, with its evaluation.
  *
  * @property index position of the stream in the state: its row in the observation's stream table.
  * @property id stream id, unique within the state.
@@ -477,7 +488,7 @@ data class FindingInfo(
 )
 
 /**
- * `GET /sessions/{id}/actions`: the numbered action space.
+ * `GET /session/actions`: the numbered action space.
  *
  * @property size number of actions.
  * @property actions every action, at its index.
@@ -489,7 +500,7 @@ data class ActionsInfo(
 )
 
 /**
- * `POST /sessions/{id}/observe`: one feature table of an [sk.open.mnetcast.jungle.simulator.env.Observation].
+ * `POST /session/observe`: one feature table of an [sk.open.mnetcast.jungle.simulator.env.Observation].
  *
  * @property names feature names, one per column.
  * @property rows number of rows.
@@ -505,7 +516,7 @@ data class FeatureTableInfo(
 )
 
 /**
- * `POST /sessions/{id}/observe`: what an agent sees of the current state. Rows follow the fixed orders documented
+ * `POST /session/observe`: what an agent sees of the current state. Rows follow the fixed orders documented
  * on [sk.open.mnetcast.jungle.simulator.env.Observation].
  *
  * @property routers features per router.
@@ -533,7 +544,7 @@ data class ObservationInfo(
 )
 
 /**
- * `POST /sessions/{id}/mask`: which of the action space's actions are allowed in the current state.
+ * `POST /session/mask`: which of the action space's actions are allowed in the current state.
  *
  * @property size number of actions.
  * @property mask `mask[i]` is `true` when action `i` is allowed.
@@ -548,7 +559,7 @@ data class MaskInfo(
 )
 
 /**
- * `POST /sessions/{id}/step`: one action carried out.
+ * `POST /session/step`: one action carried out.
  *
  * @property version the session's version after the step; unchanged by a what-if.
  * @property committed `true` if the session moved to the new state, `false` for a what-if.
@@ -617,7 +628,7 @@ data class ReconfigurationInfo(
 )
 
 /**
- * `POST /sessions/{id}/calibrate`: the calibrated reward weights and what the calibration measured.
+ * `POST /session/calibrate`: the calibrated reward weights and what the calibration measured.
  *
  * @property weights the calibrated weights, now the session's.
  * @property change per term (`RewardTerm` name), the root mean square of the change a sampled action made to it at

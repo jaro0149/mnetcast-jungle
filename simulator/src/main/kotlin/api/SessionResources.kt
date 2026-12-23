@@ -38,12 +38,12 @@ internal class SessionResources(
         session: SimulationSession,
         resource: String,
     ) {
-        val route = routes[resource] ?: throw ApiException(404, "No resource '$resource' of session ${session.id}")
+        val route = routes[resource] ?: throw ApiException(404, "A session has no resource '$resource'")
         request.requireMethod(*route.methods.toTypedArray())
         route.handler(request, session)
     }
 
-    /** One stream's detail: `GET /sessions/{id}/streams/{streamId}`, `?findings=true` for the full findings. */
+    /** One stream's detail: `GET /session/streams/{streamId}`, `?findings=true` for the full findings. */
     fun streamDetail(
         request: ApiRequest,
         session: SimulationSession,

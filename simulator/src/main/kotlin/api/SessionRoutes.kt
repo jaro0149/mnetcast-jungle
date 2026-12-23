@@ -3,8 +3,10 @@ package sk.open.mnetcast.jungle.simulator.api
 import sk.open.mnetcast.jungle.simulator.settings.ApplicationSettings
 
 /**
- * The routes under `/sessions`: the collection itself ([collection]), one session ([single]) and, below it, the
- * session's [SessionResources].
+ * The session routes: the collection under `/sessions` ([handleCollection]) and, under `/session`, the one session the
+ * request's [SESSION_ID_HEADER] names ([handleSession]) with its [SessionResources].
+ *
+ * Every response about one session carries its id in the same header, error responses included.
  *
  * @property store the sessions.
  * @property settings the configuration new sessions are built from.
@@ -15,14 +17,18 @@ internal class SessionRoutes(
 ) {
     private val resources = SessionResources(settings)
 
-    /** The methods of `/sessions` itself: listing and creating. */
+    /** The methods of `/sessions`: listing and creating. */
     private val collection: Map<String, (ApiRequest) -> Unit> =
         mapOf(
-            "GET" to { it.send(store.list().map { session -> session.info() }) },
-            "POST" to { it.send(store.create(it.body(), settings).info()) },
+            "GET" to { it.send(store.list().map { session -> SessionEntry(session.id, session.info()) }) },
+            "POST" to {
+                val session = store.create(it.body(), settings)
+                it.respondWithSession(session)
+                it.send(session.info())
+            },
         )
 
-    /** The methods of one `/sessions/{id}`: reading and dropping it. */
+    /** The methods of `/session` itself: reading and dropping it. */
     private val single: Map<String, (ApiRequest, SimulationSession) -> Unit> =
         mapOf(
             "GET" to { request, session -> request.send(session.info()) },
@@ -32,24 +38,35 @@ internal class SessionRoutes(
             },
         )
 
-    /** Routes one request below `/sessions`; [ApiRequest.path] holds what follows that segment. */
-    fun handle(request: ApiRequest) {
+    /** Routes one request to `/sessions`; there is nothing below it. */
+    fun handleCollection(request: ApiRequest) {
+        if (request.path.isNotEmpty()) throw noRoute(request.exchange)
+        request.requireMethod("GET", "POST")
+        collection.getValue(request.method)(request)
+    }
+
+    /** Routes one request at or below `/session`; [ApiRequest.path] holds what follows that segment. */
+    fun handleSession(request: ApiRequest) {
+        val session = store.get(request.sessionId())
+        request.respondWithSession(session)
         val path = request.path
-        if (path.isEmpty()) {
-            request.requireMethod("GET", "POST")
-            collection.getValue(request.method)(request)
-            return
-        }
-        val session = store.get(path[0])
-        if (path.size == 1) {
-            request.requireMethod("GET", "DELETE")
-            single.getValue(request.method)(request, session)
-            return
-        }
         when (path.size) {
-            2 -> resources.handle(request, session, path[1])
-            3 -> if (path[1] == "streams") resources.streamDetail(request, session, path[2]) else throw noRoute(request.exchange)
-            else -> throw noRoute(request.exchange)
+            0 -> {
+                request.requireMethod("GET", "DELETE")
+                single.getValue(request.method)(request, session)
+            }
+
+            1 -> {
+                resources.handle(request, session, path[0])
+            }
+
+            2 -> {
+                if (path[0] == "streams") resources.streamDetail(request, session, path[1]) else throw noRoute(request.exchange)
+            }
+
+            else -> {
+                throw noRoute(request.exchange)
+            }
         }
     }
 }

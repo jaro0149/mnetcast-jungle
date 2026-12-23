@@ -5,7 +5,7 @@ import sk.open.mnetcast.jungle.simulator.settings.ApplicationSettings
 
 /**
  * The top-level routes of the API: the first path segment below the [API_ROOT] picks the handler — `health` and
- * `settings` answer here, everything under `sessions` goes to [SessionRoutes].
+ * `settings` answer here, `sessions` and everything under `session` go to [SessionRoutes].
  *
  * @param store the sessions every request works on.
  * @param settings the configuration new sessions are built from.
@@ -27,7 +27,8 @@ internal class ApiRoutes(
                 it.requireMethod("GET")
                 it.send(settings)
             },
-            "sessions" to sessions::handle,
+            "sessions" to sessions::handleCollection,
+            "session" to sessions::handleSession,
         )
 
     /** Routes one request; a path nothing matches throws [ApiException], which the server answers with its status. */

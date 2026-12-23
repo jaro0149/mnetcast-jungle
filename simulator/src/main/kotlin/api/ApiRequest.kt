@@ -4,7 +4,7 @@ import com.sun.net.httpserver.HttpExchange
 
 /**
  * One request on its way to a handler: the [exchange] it arrived on and the path segments below the route level that
- * picked it, e.g. `["abc", "state"]` for the resources of session `abc`.
+ * picked it, e.g. `["streams", "abc"]` for stream `abc` of a session.
  *
  * @property exchange the JDK's exchange, for reading the request and writing the response.
  * @property path the path segments below the route level that picked this request.
@@ -30,6 +30,19 @@ internal class ApiRequest(
             exchange.responseHeaders["Allow"] = allowed.joinToString(", ")
             throw ApiException(405, "Method $method is not allowed here; use ${allowed.joinToString(" or ")}")
         }
+    }
+
+    /** The session id in the [SESSION_ID_HEADER]; throws a 400 when it is missing or blank. */
+    fun sessionId(): String =
+        exchange.requestHeaders
+            .getFirst(SESSION_ID_HEADER)
+            ?.trim()
+            ?.ifEmpty { null }
+            ?: throw ApiException(400, "Missing the $SESSION_ID_HEADER header")
+
+    /** Names [session] in the [SESSION_ID_HEADER] of the response, whatever is sent afterwards. */
+    fun respondWithSession(session: SimulationSession) {
+        exchange.responseHeaders[SESSION_ID_HEADER] = session.id
     }
 
     /** Answers 204 with no body. */

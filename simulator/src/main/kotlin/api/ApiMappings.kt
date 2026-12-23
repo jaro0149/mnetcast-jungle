@@ -24,7 +24,6 @@ import kotlin.time.Duration
 
 internal fun SimulationSession.info(): SessionInfo =
     SessionInfo(
-        id = id,
         topology = topology.name,
         routers = topology.routers.size,
         links = topology.links.size,

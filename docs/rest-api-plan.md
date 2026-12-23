@@ -20,7 +20,8 @@ reward calibration), then run the RL loop — observe, mask, apply — over HTTP
 
 `POST /api/v1/sessions` generates a topology (`GalaxyTopologyGenerator`), a state on it
 (`NetworkStateGenerator`), wires the environment components from `ApplicationSettings` (loaded from `MNETCAST_*`
-variables at startup) and the request's failure scenarios, optionally calibrates, and returns a session id.
+variables at startup) and the request's failure scenarios, optionally calibrates, and returns the session id in the
+`Session-Id` response header.
 
 A session keeps:
 
@@ -37,24 +38,28 @@ synchronized, so concurrent clients see a consistent sequence of states.
 
 Base path `/api/v1`. All bodies are `application/json`; errors are `{"status": int, "message": string}`.
 
+The session id travels in the `Session-Id` header, never in the URL. Every `/session` endpoint requires it in the
+request (`400` when missing, `404` for an unknown session), and every response about one session carries it, errors
+included. Only `GET /sessions`, which covers many sessions, has ids in the body.
+
 | Method and path | What it does |
 |---|---|
 | `GET /health` | Liveness. |
 | `GET /settings` | The server's `ApplicationSettings` (as loaded from `MNETCAST_*` variables). |
-| `POST /sessions` | Generate topology + state, create the session. Body: `CreateSessionRequest`. Returns `SessionInfo`. |
-| `GET /sessions` | List the live sessions (`SessionInfo` each; no evaluation). |
-| `GET /sessions/{id}` | `SessionInfo`. |
-| `DELETE /sessions/{id}` | Drop the session. `204`. |
-| `GET /sessions/{id}/topology` | `TopologyInfo`: routers (interfaces, speeds, subscribers, RP candidates) and links. |
-| `GET /sessions/{id}/state` | `StateInfo`: version, stream count, viewers, `NetworkSummary`, multicast policy. Evaluates the state once. |
-| `GET /sessions/{id}/streams` | `StreamInfo` per stream: ids, addresses, bandwidth, viewers, RP, tree size. |
-| `GET /sessions/{id}/streams/{streamId}` | `StreamDetailInfo`: intent, forwarding entries, control state, per-receiver quality, findings (`?findings=true` for the full list). |
-| `GET /sessions/{id}/actions` | `ActionsInfo`: the numbered action space. |
-| `POST /sessions/{id}/observe` | `ObservationInfo`: the feature tables and graph indices. Empty body. |
-| `POST /sessions/{id}/mask` | `MaskInfo`: the action mask. `?reasons=true` adds why each masked action is masked. |
-| `POST /sessions/{id}/step` | Apply an action. Body: `{"actionIndex": i}` or `{"action": {...}}`, `commit` (default true). Returns `TransitionInfo`. |
-| `POST /sessions/{id}/reward` | `RewardInfo`: the reward breakdown of the current state. |
-| `POST /sessions/{id}/calibrate` | Calibrate the reward weights from random walks (from the session's initial state); adopts the calibrated reward. Body: optional overrides. |
+| `POST /sessions` | Generate topology + state, create the session. Body: `CreateSessionRequest`. Returns `SessionInfo`, and the id in the `Session-Id` header. |
+| `GET /sessions` | List the live sessions (`SessionEntry` each: the id and its `SessionInfo`; no evaluation). |
+| `GET /session` | `SessionInfo`. |
+| `DELETE /session` | Drop the session. `204`. |
+| `GET /session/topology` | `TopologyInfo`: routers (interfaces, speeds, subscribers, RP candidates) and links. |
+| `GET /session/state` | `StateInfo`: version, stream count, viewers, `NetworkSummary`, multicast policy. Evaluates the state once. |
+| `GET /session/streams` | `StreamInfo` per stream: ids, addresses, bandwidth, viewers, RP, tree size. |
+| `GET /session/streams/{streamId}` | `StreamDetailInfo`: intent, forwarding entries, control state, per-receiver quality, findings (`?findings=true` for the full list). |
+| `GET /session/actions` | `ActionsInfo`: the numbered action space. |
+| `POST /session/observe` | `ObservationInfo`: the feature tables and graph indices. Empty body. |
+| `POST /session/mask` | `MaskInfo`: the action mask. `?reasons=true` adds why each masked action is masked. |
+| `POST /session/step` | Apply an action. Body: `{"actionIndex": i}` or `{"action": {...}}`, `commit` (default true). Returns `TransitionInfo`. |
+| `POST /session/reward` | `RewardInfo`: the reward breakdown of the current state. |
+| `POST /session/calibrate` | Calibrate the reward weights from random walks (from the session's initial state); adopts the calibrated reward. Body: optional overrides. |
 
 ### JSON formats
 
@@ -66,13 +71,13 @@ Base path `/api/v1`. All bodies are `application/json`; errors are `{"status": i
 ### RL workflow over REST
 
 ```
-POST /sessions                 → {id, ...}
-POST /sessions/{id}/observe    → observation (feature tables, graph)
-POST /sessions/{id}/mask       → mask (+ reasons)
-POST /sessions/{id}/step       → {actionIndex: policy.choose(...)} → reward, reconfiguration, metrics
+POST /sessions                 → Session-Id header, {topology, ...}
+POST /session/observe          → observation (feature tables, graph)
+POST /session/mask             → mask (+ reasons)
+POST /session/step             → {actionIndex: policy.choose(...)} → reward, reconfiguration, metrics
 ... repeat ...
-POST /sessions/{id}/calibrate  → calibrated weights, adopted by the session
-GET  /sessions/{id}/state      → inspect; DELETE /sessions/{id} when done
+POST /session/calibrate        → calibrated weights, adopted by the session
+GET  /session/state            → inspect; DELETE /session when done
 ```
 
 Observe, mask and step on a session evaluate the same state object once (the environment's metrics cache).

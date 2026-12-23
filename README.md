@@ -233,28 +233,32 @@ language can use it:
 
 Each **session** is one RL use case: `POST /api/v1/sessions` generates a seeded topology and state, builds a
 `MulticastEnvironment` from the `MNETCAST_*` settings (plus the request's failure scenarios) and keeps the current
-state; the RL loop is observe, mask and step against it. All bodies are `application/json`; bandwidths are numbers
+state; the RL loop is observe, mask and step against it. The response carries the session's id in the `Session-Id`
+header; send it back in the same request header to every `/api/v1/session/...` endpoint, whose responses repeat it.
+A missing header is a `400`, an unknown session a `404`. `GET /api/v1/sessions` lists the live sessions with their ids
+in the body. All bodies are `application/json`; bandwidths are numbers
 of bit/s (or strings like `"20Mbps"`), durations are strings (`"100ms"`). Observe, mask and step on the same state
 evaluate it once, like the library. The full endpoint reference is in [docs/rest-api-plan.md](docs/rest-api-plan.md).
 
 ```shell
 # 1. A session: a seeded topology and state, failure scenarios, and calibration right away if asked for.
-curl -X POST localhost:8080/api/v1/sessions -d '{
+# The id is in the Session-Id response header.
+SID=$(curl -s -o /dev/null -w '%header{session-id}' -X POST localhost:8080/api/v1/sessions -d '{
   "topology": {"clusterCount": 4, "meanGalaxySize": 12.0, "meanClusterSize": 2.0, "seed": 11},
   "state": {"streamCount": 500, "meanStreamBandwidth": "20Mbps", "seed": 12}
-}'
+}')
 
 # 2. The loop: observe, mask, choose, step. The session holds the current state between calls.
-curl -X POST localhost:8080/api/v1/sessions/$SID/observe    # feature tables and graph indices
-curl -X POST localhost:8080/api/v1/sessions/$SID/mask       # allowed actions; ?reasons=true says why not
-curl -X POST localhost:8080/api/v1/sessions/$SID/step -d '{"actionIndex": 42}'   # reward, reconfiguration, metrics
-curl -X POST localhost:8080/api/v1/sessions/$SID/calibrate  # calibrate the reward weights (optional overrides)
+curl -X POST -H "Session-Id: $SID" localhost:8080/api/v1/session/observe    # feature tables and graph indices
+curl -X POST -H "Session-Id: $SID" localhost:8080/api/v1/session/mask       # allowed actions; ?reasons=true says why not
+curl -X POST -H "Session-Id: $SID" localhost:8080/api/v1/session/step -d '{"actionIndex": 42}'   # reward, reconfiguration, metrics
+curl -X POST -H "Session-Id: $SID" localhost:8080/api/v1/session/calibrate  # calibrate the reward weights (optional overrides)
 
 # 3. Inspect the network, the state and a stream; drop the session when done.
-curl localhost:8080/api/v1/sessions/$SID/topology
-curl localhost:8080/api/v1/sessions/$SID/state
-curl localhost:8080/api/v1/sessions/$SID/streams/generated-stream-00001
-curl -X DELETE localhost:8080/api/v1/sessions/$SID
+curl -H "Session-Id: $SID" localhost:8080/api/v1/session/topology
+curl -H "Session-Id: $SID" localhost:8080/api/v1/session/state
+curl -H "Session-Id: $SID" localhost:8080/api/v1/session/streams/generated-stream-00001
+curl -X DELETE -H "Session-Id: $SID" localhost:8080/api/v1/session
 ```
 
 `step` takes `{"actionIndex": i}` or an explicit action (`{"action": {"type": "MoveRendezvousPoint", …}}`), and

@@ -24,7 +24,8 @@ import kotlin.reflect.KClass
  * ```
  * val server = ApiServer()                      // 127.0.0.1:8080, settings from MNETCAST_* variables
  * // POST /api/v1/sessions {"topology": {"seed": 11}, "state": {"seed": 12}}
- * // POST /api/v1/sessions/{id}/step {"actionIndex": 42}
+ * //   -> Session-Id response header, sent back as a request header from then on
+ * // POST /api/v1/session/step {"actionIndex": 42}
  * server.close()
  * ```
  *
