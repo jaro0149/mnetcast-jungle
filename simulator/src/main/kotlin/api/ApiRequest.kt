@@ -1,6 +1,7 @@
 package sk.open.mnetcast.jungle.simulator.api
 
 import com.sun.net.httpserver.HttpExchange
+import kotlinx.serialization.SerializationException
 
 /**
  * One request on its way to a handler: the [exchange] it arrived on and the path segments below the route level that
@@ -63,12 +64,21 @@ internal fun sendText(
     exchange.responseBody.use { it.write(bytes) }
 }
 
-/** Sends [value] as the JSON response body with [status]. */
+/**
+ * Sends [value] as the JSON response body with [status]. A value that JSON cannot hold (e.g. an infinite number) is the
+ * server's fault, not the client's: it throws an [IllegalStateException], which the server answers with a 500.
+ */
 internal inline fun <reified T> ApiRequest.send(
     value: T,
     status: Int = 200,
 ) {
-    sendText(exchange, apiJson.encodeToString(value), status)
+    val text =
+        try {
+            apiJson.encodeToString(value)
+        } catch (e: SerializationException) {
+            throw IllegalStateException("The response cannot be written as JSON", e)
+        }
+    sendText(exchange, text, status)
 }
 
 /** Decodes the request body as JSON into [T]; a blank body decodes `{}`. */

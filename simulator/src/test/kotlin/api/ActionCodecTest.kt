@@ -16,6 +16,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class ActionCodecTest {
     private val json = apiJson
@@ -90,5 +91,35 @@ class ActionCodecTest {
         assertNull(moved.router)
         val neverSwitches = ActionCodec.info(0, SetSptThreshold("edge-1", null))
         assertNull(neverSwitches.threshold)
+    }
+
+    @Test
+    fun `a rejected action says what is wrong with it`() {
+        val cases =
+            mapOf(
+                "{}" to "'type'",
+                """{"type": "Explode"}""" to "Explode",
+                """{"type": "MoveRendezvousPoint", "streamId": "tv-1"}""" to "'rendezvousPoint'",
+                """{"type": "SetMofrr", "router": "edge-1"}""" to "'enabled'",
+                """{"type": "SetSptThreshold", "router": "edge-1"}""" to "'threshold'",
+                """{"type": "SetRpfOverride", "router": "edge-1", "upstream": "headend"}""" to "'neighbor'",
+                """{"type": "UseSourceTree", "streamId": null}""" to "'streamId'",
+            )
+        cases.forEach { (text, expected) ->
+            val error = assertFailsWith<IllegalArgumentException>(text) { ActionCodec.parse(json.parseToJsonElement(text)) }
+            assertTrue(expected in error.message!!, "$text: ${error.message}")
+        }
+    }
+
+    @Test
+    fun `an argument that is an object or a list is rejected`() {
+        val cases =
+            listOf(
+                """{"type": "UseSourceTree", "streamId": {}}""",
+                """{"type": "SetMofrr", "router": "edge-1", "enabled": []}""",
+            )
+        cases.forEach { text ->
+            assertFailsWith<IllegalArgumentException>(text) { ActionCodec.parse(json.parseToJsonElement(text)) }
+        }
     }
 }

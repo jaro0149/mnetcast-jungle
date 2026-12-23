@@ -4,11 +4,15 @@ import sk.open.mnetcast.jungle.simulator.env.EnvironmentAction.MoveRendezvousPoi
 import sk.open.mnetcast.jungle.simulator.env.EnvironmentAction.NoOp
 import sk.open.mnetcast.jungle.simulator.env.RewardCalibration
 import sk.open.mnetcast.jungle.simulator.settings.ApplicationSettings
+import sk.open.mnetcast.jungle.simulator.settings.FailureScenario
 import sk.open.mnetcast.jungle.simulator.units.mbps
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -112,5 +116,91 @@ class SimulationSessionTest {
         assertEquals(settings.environment.calibration.walkLength, overrides.walkLength)
         assertEquals(settings.environment.calibration.target, overrides.target)
         assertEquals(settings.environment.calibration.shares, overrides.shares)
+    }
+
+    @Test
+    fun `the same seeds create the same session`() {
+        val first = store.create(request, settings)
+        val second = store.create(request, settings)
+        assertNotEquals(first.id, second.id)
+        assertEquals(first.topology.info(), second.topology.info())
+        assertEquals(first.stateInfo(), second.stateInfo())
+        assertEquals(first.streamsInfo(), second.streamsInfo())
+        assertEquals(first.actionsInfo(), second.actionsInfo())
+    }
+
+    @Test
+    fun `sessions do not share their state`() {
+        val stepped = store.create(request, settings)
+        val other = store.create(request, settings)
+        stepped.step(NoOp, commit = true)
+        stepped.calibrate(RewardCalibration(walks = 1, walkLength = 2, actionsPerState = 2, seed = 3))
+        assertEquals(1, stepped.version)
+        assertEquals(0, other.version)
+        assertFalse(other.isCalibrated)
+        assertEquals(2, store.count)
+    }
+
+    @Test
+    fun `calibration keeps the state and version, whatever was stepped before`() {
+        val calibration = RewardCalibration(walks = 1, walkLength = 2, actionsPerState = 2, seed = 3)
+        val fresh = store.create(request, settings).calibrate(calibration)
+        val session = store.create(request, settings)
+        val mask = session.mask()
+        val move =
+            session.actionSpace.actions
+                .filterIndexed { i, action -> mask[i] && action is MoveRendezvousPoint }
+                .first()
+        session.step(move, commit = true)
+        val state = session.state
+        val result = session.calibrate(calibration)
+        assertSame(state, session.state)
+        assertEquals(1, session.version)
+        assertEquals(fresh.weights, result.weights, "the walks start from the initial state")
+    }
+
+    @Test
+    fun `concurrent committed steps are all counted`() {
+        val session = store.create(request, settings)
+        val executor = Executors.newFixedThreadPool(4)
+        try {
+            val steps = List(40) { Callable { session.step(NoOp, commit = true) } }
+            executor.invokeAll(steps).forEach { it.get() }
+        } finally {
+            executor.shutdownNow()
+        }
+        assertEquals(40, session.version)
+    }
+
+    @Test
+    fun `a session can be created calibrated`() {
+        val calibrate = CalibrateRequest(walks = 1, walkLength = 2, actionsPerState = 2, seed = 3)
+        assertTrue(store.create(request.copy(calibrate = calibrate), settings).isCalibrated)
+    }
+
+    @Test
+    fun `a refused create request leaves no session behind`() {
+        val refused =
+            listOf(
+                request.copy(calibrate = CalibrateRequest(walks = 0)),
+                request.copy(topology = request.topology.copy(clusterCount = 0)),
+                request.copy(state = request.state.copy(streamCount = -1)),
+                request.copy(failureScenarios = listOf(FailureScenario(failedLinks = setOf("no-such-link")))),
+                request.copy(failureScenarios = listOf(FailureScenario(failedRouters = setOf("no-such-router")))),
+            )
+        refused.forEach {
+            assertFailsWith<IllegalArgumentException>("$it") { store.create(it, settings) }
+            assertEquals(0, store.count, "$it")
+        }
+    }
+
+    @Test
+    fun `every calibration override replaces its setting`() {
+        val overrides = calibrationOf(CalibrateRequest(target = 2.5, walks = 3, walkLength = 4, actionsPerState = 7, seed = 9), settings)
+        assertEquals(2.5, overrides.target)
+        assertEquals(3, overrides.walks)
+        assertEquals(4, overrides.walkLength)
+        assertEquals(7, overrides.actionsPerState)
+        assertEquals(9, overrides.seed)
     }
 }

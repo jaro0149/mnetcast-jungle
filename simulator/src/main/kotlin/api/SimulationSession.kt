@@ -174,8 +174,9 @@ class SessionStore {
                 masker = ActionMasker(control, options.actionMaskLookahead),
                 encoder = ObservationEncoder(options.observationDelayScale),
             )
-        sessions[session.id] = session
+        // Registered last, so that a refused calibration leaves no session behind.
         request.calibrate?.let { session.calibrate(calibrationOf(it, settings)) }
+        sessions[session.id] = session
         return session
     }
 

@@ -3,6 +3,9 @@ package sk.open.mnetcast.jungle.simulator.api
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import sk.open.mnetcast.jungle.simulator.settings.ApplicationSettings
+import sk.open.mnetcast.jungle.simulator.settings.EnvironmentSettings
+import sk.open.mnetcast.jungle.simulator.settings.RewardWeights
+import java.io.IOException
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -10,6 +13,7 @@ import java.net.http.HttpRequest.BodyPublishers
 import java.net.http.HttpResponse
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -242,5 +246,118 @@ class ApiServerTest {
         val dropped = call("DELETE", "/session", session = id)
         assertEquals(204, dropped.statusCode())
         assertEquals(id, dropped.sessionId)
+    }
+
+    @Test
+    fun `a wrong method is answered with the allowed ones`() {
+        val id = createSession()
+        val cases =
+            listOf(
+                Triple("POST", "/health", "GET"),
+                Triple("DELETE", "/settings", "GET"),
+                Triple("DELETE", "/sessions", "GET, POST"),
+                Triple("POST", "/session", "GET, DELETE"),
+                Triple("POST", "/session/state", "GET"),
+                Triple("POST", "/session/streams/any", "GET"),
+                Triple("GET", "/session/step", "POST"),
+            )
+        cases.forEach { (method, path, allowed) ->
+            val response = call(method, path, session = id)
+            assertEquals(405, response.statusCode(), "$method $path")
+            assertEquals(allowed, response.headers().firstValue("Allow").orElse(null), "$method $path")
+            assertEquals(405, apiJson.decodeFromString<ApiError>(response.body()).status)
+        }
+    }
+
+    @Test
+    fun `paths outside the routes are not found`() {
+        val id = createSession()
+        listOf("", "/sessions/$id/state", "/session/state/more", "/session/streams/a/b").forEach { path ->
+            assertEquals(404, call("GET", path, session = id).statusCode(), path)
+        }
+        listOf("/", "/health", "/api/v2/health").forEach { path ->
+            val request = HttpRequest.newBuilder(URI("http://127.0.0.1:${server.port}$path")).build()
+            assertEquals(404, client.send(request, HttpResponse.BodyHandlers.ofString()).statusCode(), path)
+        }
+    }
+
+    @Test
+    fun `bodies are JSON, errors included`() {
+        listOf("/health", "/nope", "/session").forEach { path ->
+            assertEquals("application/json", call("GET", path).headers().firstValue("Content-Type").orElse(null), path)
+        }
+    }
+
+    @Test
+    fun `a step without a usable action leaves the session where it was`() {
+        val id = createSession()
+        val blank = call("POST", "/session/step", session = id)
+        assertEquals(400, blank.statusCode())
+        assertEquals("Give 'actionIndex' or 'action'", apiJson.decodeFromString<ApiError>(blank.body()).message)
+        assertEquals(400, call("POST", "/session/step", """{"actionIndex": -1}""", id).statusCode())
+        assertEquals(0, get<SessionInfo>("/session", id).version)
+    }
+
+    @Test
+    fun `reasons and findings are sent only when asked for`() {
+        val id = createSession()
+        assertNull(post<MaskInfo>("/session/mask", session = id).reasons)
+        assertNull(post<MaskInfo>("/session/mask?reasons=false", session = id).reasons)
+        assertNotNull(post<MaskInfo>("/session/mask?other=1&reasons=true", session = id).reasons)
+        val stream = get<List<StreamInfo>>("/session/streams", id).first().id
+        assertNull(get<StreamDetailInfo>("/session/streams/$stream", id).findings)
+        assertNotNull(get<StreamDetailInfo>("/session/streams/$stream?findings=true", id).findings)
+    }
+
+    @Test
+    fun `a session without streams answers everywhere`() {
+        val id = createSession("""{"topology": {"clusterCount": 1, "seed": 21}, "state": {"streamCount": 0, "seed": 22}}""")
+        listOf("topology", "state", "streams", "actions").forEach {
+            assertEquals(200, call("GET", "/session/$it", session = id).statusCode(), it)
+        }
+        listOf("observe", "mask", "reward").forEach {
+            assertEquals(200, call("POST", "/session/$it", session = id).statusCode(), it)
+        }
+    }
+
+    @Test
+    fun `the header picks the session to work on`() {
+        val stepped = createSession()
+        val other = createSession()
+        post<TransitionInfo>("/session/step", """{"actionIndex": 0}""", stepped)
+        assertEquals(1, get<SessionInfo>("/session", stepped).version)
+        assertEquals(0, get<SessionInfo>("/session", other).version)
+        val listed = get<List<SessionEntry>>("/sessions").associate { it.id to it.info.version }
+        assertEquals(1, listed[stepped])
+        assertEquals(0, listed[other])
+        assertEquals(204, call("DELETE", "/session", session = stepped).statusCode())
+        assertEquals(200, call("GET", "/session", session = other).statusCode())
+        assertEquals(404, call("DELETE", "/session", session = stepped).statusCode())
+    }
+
+    @Test
+    fun `a response that cannot be written as JSON is the server's error`() {
+        val weights = RewardWeights(headroomThreshold = Double.POSITIVE_INFINITY)
+        val unwritable = ApplicationSettings(environment = EnvironmentSettings(rewardWeights = weights))
+        ApiServer(port = 0, settings = unwritable).use { broken ->
+            val request = HttpRequest.newBuilder(URI("http://127.0.0.1:${broken.port}/api/v1/settings")).build()
+            val response = client.send(request, HttpResponse.BodyHandlers.ofString())
+            assertEquals(500, response.statusCode())
+            val error = apiJson.decodeFromString<ApiError>(response.body())
+            assertEquals(500, error.status)
+            assertFalse("Malformed JSON" in error.message, error.message)
+        }
+        // The client's malformed JSON stays the client's error.
+        val malformed = call("POST", "/sessions", "not json")
+        assertEquals(400, malformed.statusCode())
+        assertTrue("Malformed JSON" in malformed.body(), malformed.body())
+    }
+
+    @Test
+    fun `a closed server refuses connections`() {
+        val closed = ApiServer(port = 0, settings = ApplicationSettings())
+        val uri = URI("http://127.0.0.1:${closed.port}/api/v1/health")
+        closed.close()
+        assertFailsWith<IOException> { client.send(HttpRequest.newBuilder(uri).build(), HttpResponse.BodyHandlers.ofString()) }
     }
 }

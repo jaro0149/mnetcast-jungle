@@ -14,6 +14,7 @@ import sk.open.mnetcast.jungle.simulator.runtime.MulticastForwardingEntry
 import sk.open.mnetcast.jungle.simulator.runtime.MulticastIntent
 import sk.open.mnetcast.jungle.simulator.runtime.MulticastPolicy
 import sk.open.mnetcast.jungle.simulator.runtime.MulticastStream
+import sk.open.mnetcast.jungle.simulator.runtime.QosFinding
 import sk.open.mnetcast.jungle.simulator.runtime.ReceiverQuality
 import sk.open.mnetcast.jungle.simulator.runtime.Severity
 import kotlin.time.Duration
@@ -93,7 +94,7 @@ internal fun SimulationSession.streamDetail(
         warnings = report.findings.count { it.severity == Severity.WARNING },
         findings =
             if (findings) {
-                report.findings.map { FindingInfo(it.code.name, it.severity.name, it.at.toString(), it.magnitude, it.message) }
+                report.findings.map { it.info() }
             } else {
                 null
             },
@@ -216,6 +217,15 @@ internal fun ReceiverQuality.info(): ReceiverQualityInfo =
         lossRate = lossRate,
         viewers = viewers,
         withinBudget = withinBudget,
+    )
+
+internal fun QosFinding.info(): FindingInfo =
+    FindingInfo(
+        code = code.name,
+        severity = severity.name,
+        at = at.toString(),
+        magnitude = magnitude.takeIf { it.isFinite() },
+        message = message,
     )
 
 internal fun Observation.info(): ObservationInfo =

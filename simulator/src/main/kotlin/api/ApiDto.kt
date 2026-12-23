@@ -475,7 +475,7 @@ data class ReceiverQualityInfo(
  * the meaning of [magnitude].
  * @property severity how serious it is: `WARNING` or `ERROR`.
  * @property at the interface where it happens, as `router:interface`.
- * @property magnitude size of the problem, usually a loss rate.
+ * @property magnitude size of the problem, usually a loss rate; `null` when it is infinite.
  * @property message human-readable description.
  */
 @Serializable
@@ -483,7 +483,7 @@ data class FindingInfo(
     val code: String,
     val severity: String,
     val at: String,
-    val magnitude: Double,
+    val magnitude: Double?,
     val message: String,
 )
 
