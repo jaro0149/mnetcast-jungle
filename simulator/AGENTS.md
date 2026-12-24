@@ -23,7 +23,7 @@ A Kotlin/Gradle library (JDK 25 toolchain, provisioned automatically), with this
 | `runtime/` | Immutable `NetworkState` and its evaluation (delay, summary, protection) |
 | `routing/` | Unicast `Routing` (SPF, ECMP, RPF, failures), `MulticastTreeBuilder`, `MulticastControlPlane` |
 | `env/` | RL layer: `MulticastEnvironment`, `ActionSpace`, `ActionMasker`, observations, reward, calibration |
-| `api/` | REST API over the env layer (JDK HTTP server, no new dependencies); `./gradlew run` starts it. `ApiServer` and: |
+| `api/` | REST API over the env layer (JDK HTTP server, no new dependencies), implemented by `ApiServer` and its subpackages |
 | `api/dto/` | Request and response bodies and their JSON forms (`apiJson`, `ActionCodec`) |
 | `api/http/` | One HTTP request: headers, query, bodies, errors |
 | `api/session/` | `SimulationSession`, its `SessionSettings` and the `SessionStore` |

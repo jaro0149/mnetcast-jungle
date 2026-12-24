@@ -1,5 +1,5 @@
 ---
-name: run-tests
+name: run-simulator-tests
 description: Run the simulator's unit tests with Gradle, all of them or a single class or method. Use after changing Kotlin code or when asked to run or debug tests.
 ---
 

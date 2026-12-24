@@ -14,6 +14,6 @@
 - **Tests.** Every behaviour change comes with a test. Build small networks with the `builder/` DSLs; use the
   generators only for larger, seeded ones.
 - **Done means green.** Before finishing a change, the tests, formatting and coverage checks pass (skills
-  `run-tests`, `format-code`, `check-coverage`). For changes on the evaluation path, compare `run-benchmark`
-  before and after.
+  `run-simulator-tests`, `format-simulator-code`, `check-simulator-coverage`). For changes on the evaluation path,
+  compare `run-benchmark` before and after.
 - **Docs.** Keep `README.md` in step with public API, settings and reward changes.

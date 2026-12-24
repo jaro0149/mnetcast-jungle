@@ -1,0 +1,51 @@
+[project]
+name = "mnetcast-training"
+version = "0.1.0"
+description = "Training of the RL network using network topology simulator"
+authors = [
+    { name = "Jaroslav Tóth", email = "xtothj@gmail.com" }
+]
+requires-python = "~=3.15"
+dependencies = []
+
+[project.scripts]
+training = "mnetcast_training.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pyright~=1.1.414",
+    "pytest~=9.2.0",
+    "pytest-cov~=7.1.0",
+    "ruff~=0.17.8",
+]
+
+[tool.uv]
+default-groups = []
+
+[tool.ruff]
+line-length = 120
+target-version = "py315"
+preview = true
+
+[tool.ruff.lint]
+select = ["ALL"]
+# The formatter handles trailing commas; the opposing pydocstyle rules are mutually exclusive.
+ignore = [
+    "missing-trailing-comma",
+    "incorrect-blank-line-before-class-docstring",
+    "multiline-docstring-summary-on-first-line",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["assert"]
+
+[tool.pyright]
+include = ["src", "tests"]
+pythonVersion = "3.15"
+typeCheckingMode = "strict"
+venvPath = "."
+venv = ".venv"

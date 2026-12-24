@@ -1,5 +1,5 @@
 ---
-name: format-code
+name: format-simulator-code
 description: Format and lint the simulator's Kotlin code with ktlint. Use before finishing a code change or when ktlintCheck fails.
 ---
 

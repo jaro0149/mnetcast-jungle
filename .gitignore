@@ -1,45 +1,40 @@
-.gradle
+# Gradle and Kotlin
+.gradle/
+.kotlin/
 build/
-!simulator/gradle/wrapper/gradle-wrapper.jar
 !**/src/main/**/build/
 !**/src/test/**/build/
 
-### IntelliJ IDEA ###
-.idea/modules.xml
-.idea/jarRepositories.xml
-.idea/compiler.xml
-.idea/libraries/
-*.iws
+# Python environments and generated files
+*.py[cod]
+__pycache__/
+/simulator/.venv/
+/training/.venv/
+
+# Training build artifacts
+/training/*.egg-info/
+/training/dist/
+
+# Training quality-tool output
+/training/.coverage*
+/training/.pytest_cache/
+/training/.ruff_cache/
+/training/htmlcov/
+
+# IntelliJ IDEA
 *.iml
 *.ipr
+*.iws
+.idea/compiler.xml
+.idea/jarRepositories.xml
+.idea/libraries/
+.idea/modules.xml
 out/
 !**/src/main/**/out/
 !**/src/test/**/out/
 
-### Kotlin ###
-.kotlin
-
-### Eclipse ###
-.apt_generated
-.classpath
-.factorypath
-.project
-.settings
-.springBeans
-.sts4-cache
-bin/
-!**/src/main/**/bin/
-!**/src/test/**/bin/
-
-### NetBeans ###
-/nbproject/private/
-/nbbuild/
-/dist/
-/nbdist/
-/.nb-gradle/
-
-### VS Code ###
+# VS Code
 .vscode/
 
-### Mac OS ###
+# macOS
 .DS_Store

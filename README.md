@@ -5,6 +5,7 @@ A collection of components for simulating and experimenting with multicast deliv
 | Component | What it is |
 |---|---|
 | [Simulator](#simulator) | A deterministic, steady-state simulator of a multicast delivery network, written in Kotlin |
+| [Training](#training) | A Python component for developing RL agents, managed with uv |
 
 ## Simulator
 
@@ -364,6 +365,29 @@ Run from the `simulator/` directory (the JDK toolchain is provisioned automatica
 ./gradlew benchmark          # time evaluation, environment steps, masking and calibration
 ./gradlew benchmark -Pstreams=500 -Prounds=10 -Pparallel=false -Pjfr=profile.jfr
 ```
+
+## Training
+
+The `training/` Python package is the starting point for training reinforcement-learning agents using the simulator.
+It is currently only a scaffold: the `training` command prints a placeholder, and no training loop, RL algorithm or
+simulator client is implemented yet. For Python integration, the simulator's REST API is the intended boundary.
+
+Python 3.15 is pinned in `training/.python-version`. Install `uv`, then run from `training/`:
+
+```shell
+uv sync --locked                                                # install runtime dependencies from the lockfile
+uv run training                                                 # run the placeholder training command
+uv sync --locked --group dev                                    # optionally install development tools
+uv run --group dev pytest                                       # run the tests
+uv run --group dev ruff check .                                 # lint the code
+uv run --group dev pyright                                      # check types
+uv run --group dev ruff format .                                # format the code
+uv run --group dev pytest --cov=mnetcast_training --cov-report=term-missing # run tests with coverage and show missing lines
+```
+
+The `dev` group (pytest, Ruff, Pyright and pytest-cov) is optional and is excluded from ordinary `uv sync` and `uv run`
+commands. Include it explicitly with `--group dev` for each test or quality-check command; plain uv commands may remove
+the development tools from an environment where they were previously installed.
 
 ## License
 

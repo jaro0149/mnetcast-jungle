@@ -1,5 +1,5 @@
 ---
-name: check-coverage
+name: check-simulator-coverage
 description: Measure the simulator's test coverage with JaCoCo and check the 80 % line coverage rule. Use when adding code or tests, or when coverage verification fails.
 ---
 
