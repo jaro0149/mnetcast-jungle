@@ -16,3 +16,5 @@
 - **Simulator integration.** Treat the simulator REST API as the intended Python boundary. Do not assume a training
   loop, API client, or reinforcement-learning algorithm exists until it is implemented and documented.
 - **Status.** The current package is a scaffold with a placeholder console command, not a working training pipeline.
+- **Plan.** `training/PLAN.md` is the shared memory of the training work. Read it first, work on its next open task, and
+  update its status and log in the same change.
