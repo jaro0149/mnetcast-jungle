@@ -3,7 +3,7 @@
 The shared memory of the training work. It says what is decided, what is done and what comes next, so that any agent
 can continue without the earlier conversation.
 
-**Now:** Python 3.14 and the dependencies are set up; no training code yet. **Next task:** T0.2.
+**Now:** dependencies and settings are in place; nothing uses the settings yet. **Next task:** T1.1.
 
 ## How to use this file
 
@@ -137,7 +137,9 @@ train a new network. That needs an off-policy
 algorithm. PPO learns only from data its current policy produced, so it would throw stored transitions away.
 
 - Double DQN with a dueling head, n-step returns, a target network and Huber loss.
-- Updates per simulator step are a setting; start with one update of 32 samples.
+- Updates per simulator step are a setting; start with one update of 32 samples. A step is one action carried out in one
+  session, so 8 sessions that each take a step count as 8. Fractions are allowed: 0.25 is one update every four steps. The
+  learner carries the remainder over, so that the ratio holds over time.
 - Exploration: with probability ε, pick an action **type** uniformly, then an allowed action of that type. Picking
   uniformly among all actions would choose `MoveRendezvousPoint` most of the time, because most actions are of that type.
 - Training on stored data only (T6.1) adds a conservative (CQL) penalty against overrating actions the data lacks.
@@ -212,7 +214,7 @@ training/data/                         (ignored by Git)
 All defaults live in one committed file, `src/mnetcast_training/defaults.toml`. The settings classes have no default
 values, so a missing one fails at startup. Environment variables override it, e.g.
 `MNETCAST_TRAINING_MODEL__HIDDEN_SIZE=128`, and a `.env` file may hold them. The simulator ignores variables with this
-prefix. Each run saves the settings it used. Resuming keeps the saved ones, and changing the architecture needs a new run.
+prefix. A task adds the settings its code needs, to both files and the README table. Each run saves the settings it used. Resuming keeps the saved ones, and changing the architecture needs a new run.
 
 ### D8. Scenarios and the simulator
 
@@ -261,7 +263,7 @@ console), `plot.py`.
 | Id | Task | Needs | Status |
 |---|---|---|---|
 | T0.1 | Python 3.14 and dependencies | – | done |
-| T0.2 | Settings | T0.1 | todo |
+| T0.2 | Settings | T0.1 | done |
 | T1.1 | Simulator client | T0.2 | todo |
 | T1.2 | Session wrapper | T1.1 | todo |
 | T1.3 | Scenario sampler | T1.2 | todo |
@@ -329,7 +331,8 @@ renumbering routers only renumbers the scores, and that gradients reach every pa
 *Done when* batched and single scores agree. CUDA tests skip without a GPU; say in the log whether they were ever run.
 
 **T4.1 DQN learner and replay buffer.** As in D2. The buffer reads from the data store.
-*Done when* tests check n-step returns and double-DQN targets by hand-calculated values, and the learner overfits a
+*Done when* tests check n-step returns and double-DQN targets by hand-calculated values, a fractional and a whole
+`updates_per_step` give the right number of updates, and the learner overfits a
 small stored data set.
 
 **T4.2 Trainer, checkpoints, suspend and resume.** As in D6.
@@ -398,3 +401,8 @@ None.
   CUDA build and with the CPU build; the installed CUDA build sees the GPU. The test itself runs on the CPU. PyG has no type
   stubs, so its imports need `# pyright: ignore[reportMissingTypeStubs]` in strict mode. PyG prints a deprecation warning on
   Python 3.14, which is expected.
+- **2026-12-25** T0.2 done. `load_settings()` reads `defaults.toml`, `.env` and the environment. It holds the settings this plan
+  already gives a value for; later tasks add theirs (for example ε, learning rate, timeouts, episodes per session).
+  pydantic-settings ignores a variable whose section is misspelled, so `load_settings()` refuses those itself.
+- **2026-12-25** `updates_per_step` accepts fractions (D2), because with 8 sessions the GPU, not the simulator, limits training at
+  one update per step, most of all on small networks.

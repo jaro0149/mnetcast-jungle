@@ -1,0 +1,124 @@
+# Copyright (c) 2026 Jaroslav Tóth
+"""Tests for loading the settings."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from typing import TYPE_CHECKING
+
+import pytest
+from pydantic import BaseModel, ValidationError
+from pydantic_settings import SettingsConfigDict
+
+from mnetcast_training.settings import (
+    DEFAULTS_FILE,
+    ENV_PREFIX,
+    LearningSettings,
+    ModelSettings,
+    Settings,
+    load_settings,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+pytestmark = pytest.mark.usefixtures("clean_environment")
+
+
+@pytest.fixture
+def clean_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Hide the developer's own variables and ``.env`` file from the tests."""
+    for name in os.environ:
+        if name.upper().startswith(ENV_PREFIX):
+            monkeypatch.delenv(name)
+    monkeypatch.chdir(tmp_path)
+
+
+def test_defaults_file_is_complete() -> None:
+    """Load every value from the committed file."""
+    defaults = tomllib.loads(DEFAULTS_FILE.read_text(encoding="utf-8"))
+    settings = load_settings()
+
+    assert settings.device == defaults["device"]
+    assert settings.model == ModelSettings(**defaults["model"])
+    assert settings.learning == LearningSettings(**defaults["learning"])
+
+
+def test_classes_have_no_defaults() -> None:
+    """Keep every default in the file, where it can be found."""
+
+    def check(model: type[BaseModel]) -> None:
+        for name, field in model.model_fields.items():
+            assert field.is_required(), f"{model.__name__}.{name} has a default"
+            if isinstance(field.annotation, type) and issubclass(field.annotation, BaseModel):
+                check(field.annotation)
+
+    check(Settings)
+
+
+def test_environment_wins_over_env_file_and_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Take each value from the most important place that has it."""
+    (tmp_path / ".env").write_text(
+        "MNETCAST_TRAINING_MODEL__HIDDEN_SIZE=96\nMNETCAST_TRAINING_MODEL__LAYERS=5\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("MNETCAST_TRAINING_MODEL__HIDDEN_SIZE", "128")
+
+    settings = load_settings()
+
+    assert settings.model == ModelSettings(hidden_size=128, layers=5)
+
+
+@pytest.mark.parametrize(
+    ("variable", "value", "reported"),
+    [
+        ("MODEL__HIDDEN_SIZE", "0", "model.hidden_size"),
+        ("MODEL__HIDDEN_SIZE", "wide", "model.hidden_size"),
+        ("LEARNING__UPDATES_PER_STEP", "0", "learning.updates_per_step"),
+        ("LEARNING__UPDATES_PER_STEP", "inf", "learning.updates_per_step"),
+        ("DEVICE", "tpu", "device"),
+        ("SIMULATOR__URL", "localhost", "simulator.url"),
+        ("SCENARIOS__MEAN_INTERFACE_LOAD", "0", "scenarios.mean_interface_load"),
+        ("SCENARIOS__MIN_ROUTERS", "501", "min_routers"),
+        ("MODEL__HIDEN_SIZE", "128", "model.hiden_size"),
+        ("MODLE__HIDDEN_SIZE", "128", "MNETCAST_TRAINING_MODLE__HIDDEN_SIZE"),
+    ],
+)
+def test_invalid_or_unknown_variable_is_named(
+    monkeypatch: pytest.MonkeyPatch, variable: str, value: str, reported: str
+) -> None:
+    """Refuse a bad value or a misspelled name, and say which one it is."""
+    monkeypatch.setenv(ENV_PREFIX + variable, value)
+
+    with pytest.raises(ValueError, match=reported):
+        load_settings()
+
+
+def test_updates_per_step_can_be_a_fraction(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Allow fewer updates than simulator steps."""
+    monkeypatch.setenv("MNETCAST_TRAINING_LEARNING__UPDATES_PER_STEP", "0.25")
+
+    learning = load_settings().learning
+
+    assert learning == LearningSettings(batch_size=learning.batch_size, updates_per_step=0.25)
+
+
+def test_missing_default_is_named(tmp_path: Path) -> None:
+    """Fail when the defaults file lacks a value."""
+    defaults = tmp_path / "defaults.toml"
+    text = DEFAULTS_FILE.read_text(encoding="utf-8")
+    defaults.write_text(text.replace("hidden_size = 64\n", ""), encoding="utf-8")
+
+    class IncompleteSettings(Settings):
+        model_config = SettingsConfigDict(toml_file=defaults)
+
+    with pytest.raises(ValidationError, match=r"model\.hidden_size\s+Field required"):
+        load_settings(IncompleteSettings)
+
+
+def test_settings_cannot_change() -> None:
+    """Keep the values a run was started with."""
+    settings = load_settings()
+
+    with pytest.raises(ValidationError, match="frozen"):
+        settings.model.layers = 9

@@ -1,0 +1,145 @@
+# Copyright (c) 2026 Jaroslav Tóth
+"""Settings of the training component.
+
+Every default is in ``defaults.toml``; the classes here have none, so a value missing there fails at startup.
+Environment variables that start with ``MNETCAST_TRAINING_`` override the defaults, with ``__`` between a section and
+its value, and a ``.env`` file in the working directory may hold them. The environment wins over the file.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Annotated, Literal, Self, override
+
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, PositiveInt, model_validator
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+    TomlConfigSettingsSource,
+)
+
+ENV_PREFIX = "MNETCAST_TRAINING_"
+ENV_SECTION_DELIMITER = "__"
+DEFAULTS_FILE = Path(__file__).with_name("defaults.toml")
+
+
+class Section(BaseModel):
+    """A group of settings: immutable, and an unknown name in it is an error."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class PathSettings(Section):
+    """Where files are kept; relative paths start at the working directory."""
+
+    data: Path = Field(description="Stored scenarios and episodes")
+    runs: Path = Field(description="Settings, metrics, checkpoints and plots of each run")
+
+
+class SimulatorSettings(Section):
+    """How the simulator's REST API is reached and used."""
+
+    url: AnyHttpUrl = Field(description="Address of the simulator, without the API path")
+    parallel_sessions: PositiveInt = Field(description="Sessions stepped at the same time")
+
+
+class ScenarioSettings(Section):
+    """Which networks are generated."""
+
+    min_routers: PositiveInt = Field(description="Smallest network accepted")
+    max_routers: PositiveInt = Field(description="Largest network accepted")
+    mean_interface_load: Annotated[float, Field(gt=0, le=1)] = Field(
+        description="Mean background load of the edge ports, above 0 and at most 1"
+    )
+    rpf_overrides: bool = Field(description="Offer the RPF override actions")
+    mask_lookahead: bool = Field(description="Mask actions by trying them, which is slow")
+
+    @model_validator(mode="after")
+    def _check_router_range(self) -> Self:
+        if self.min_routers > self.max_routers:
+            message = f"min_routers ({self.min_routers}) must not be above max_routers ({self.max_routers})"
+            raise ValueError(message)
+        return self
+
+
+class ModelSettings(Section):
+    """Architecture of the network; changing it needs a new run."""
+
+    hidden_size: PositiveInt = Field(description="Width of the embeddings")
+    layers: PositiveInt = Field(description="Number of graph layers")
+
+
+class LearningSettings(Section):
+    """How the network is trained."""
+
+    batch_size: PositiveInt = Field(description="Samples per update")
+    updates_per_step: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(
+        description="Updates per action carried out in any session; 0.25 = one update every four actions"
+    )
+
+
+class Settings(BaseSettings):
+    """All settings of the training component; get them with `load_settings`."""
+
+    model_config = SettingsConfigDict(
+        env_prefix=ENV_PREFIX,
+        env_nested_delimiter=ENV_SECTION_DELIMITER,
+        env_file=".env",
+        env_file_encoding="utf-8",
+        toml_file=DEFAULTS_FILE,
+        extra="forbid",
+        frozen=True,
+    )
+
+    device: Literal["auto", "cpu", "cuda"] = Field(description="Where the network runs; auto = CUDA if available")
+    paths: PathSettings
+    simulator: SimulatorSettings
+    scenarios: ScenarioSettings
+    model: ModelSettings
+    learning: LearningSettings
+
+    @classmethod
+    @override
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Put the defaults file last, below the environment.
+
+        Returns:
+            The sources, the most important first.
+
+        """
+        return init_settings, env_settings, dotenv_settings, TomlConfigSettingsSource(settings_cls)
+
+
+def load_settings(settings_class: type[Settings] = Settings) -> Settings:
+    """Load the settings from the environment, ``.env`` and the defaults file.
+
+    Args:
+        settings_class: the class to load; a subclass can name another defaults file.
+
+    Returns:
+        The validated settings.
+
+    Raises:
+        ValueError: if a value is missing or invalid, or a variable names no setting. The message names it.
+
+    """
+    # pydantic-settings reports an unknown name inside a section, but ignores a variable whose section is unknown.
+    unknown = sorted(
+        name
+        for name in os.environ
+        if name.upper().startswith(ENV_PREFIX)
+        and name[len(ENV_PREFIX) :].lower().split(ENV_SECTION_DELIMITER)[0] not in settings_class.model_fields
+    )
+    if unknown:
+        message = f"Unknown settings in the environment: {', '.join(unknown)}"
+        raise ValueError(message)
+    return settings_class.model_validate({})

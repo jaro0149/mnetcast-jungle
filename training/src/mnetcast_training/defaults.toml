@@ -1,0 +1,28 @@
+# Every default of the training component. The settings classes in settings.py describe the values and have no defaults
+# of their own. Override a value with an environment variable or in training/.env, for example
+# MNETCAST_TRAINING_MODEL__HIDDEN_SIZE=128.
+
+device = "auto"
+
+[paths]
+data = "data"
+runs = "runs"
+
+[simulator]
+url = "http://127.0.0.1:8080"
+parallel_sessions = 8
+
+[scenarios]
+min_routers = 12
+max_routers = 500
+mean_interface_load = 0.4
+rpf_overrides = false
+mask_lookahead = false
+
+[model]
+hidden_size = 64
+layers = 3
+
+[learning]
+batch_size = 32
+updates_per_step = 1.0

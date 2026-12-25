@@ -408,6 +408,35 @@ uv sync --locked --extra cpu
 uv run --extra cpu training
 ```
 
+### Training settings
+
+Every default is in [defaults.toml](training/src/mnetcast_training/defaults.toml). Environment variables override it, and
+`training/.env` may hold them; the environment wins over that file. The names start with `MNETCAST_TRAINING_`, and two
+underscores separate a section from its value:
+
+```shell
+MNETCAST_TRAINING_MODEL__HIDDEN_SIZE=128 uv run training
+```
+
+A missing or invalid value and a misspelled name are errors that name the setting. The commands do not read the settings yet;
+the simulator ignores these variables.
+
+| Variable, after `MNETCAST_TRAINING_` | Default | What it sets |
+|---|---|---|
+| `DEVICE` | `auto` | Where the network runs: `auto` (CUDA if available), `cpu` or `cuda` |
+| `PATHS__DATA` | `data` | Directory of stored scenarios and episodes, relative to the working directory |
+| `PATHS__RUNS` | `runs` | Directory of the runs: settings, metrics, checkpoints and plots |
+| `SIMULATOR__URL` | `http://127.0.0.1:8080` | Address of the simulator, without the API path |
+| `SIMULATOR__PARALLEL_SESSIONS` | `8` | Sessions stepped at the same time |
+| `SCENARIOS__MIN_ROUTERS`, `SCENARIOS__MAX_ROUTERS` | `12`, `500` | Network sizes accepted |
+| `SCENARIOS__MEAN_INTERFACE_LOAD` | `0.4` | Mean background load of the edge ports, above 0 and at most 1 |
+| `SCENARIOS__RPF_OVERRIDES` | `false` | Offer the RPF override actions |
+| `SCENARIOS__MASK_LOOKAHEAD` | `false` | Mask actions by trying them, which is slow |
+| `MODEL__HIDDEN_SIZE` | `64` | Width of the embeddings |
+| `MODEL__LAYERS` | `3` | Number of graph layers |
+| `LEARNING__BATCH_SIZE` | `32` | Samples per update |
+| `LEARNING__UPDATES_PER_STEP` | `1.0` | Updates of the network per action carried out in any session; `0.25` is one update every four actions |
+
 ## License
 
 MIT + NO CLAUDE License (MITNC-1.0) — see [LICENSE](LICENSE).
