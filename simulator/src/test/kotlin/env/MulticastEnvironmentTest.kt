@@ -9,11 +9,15 @@ import sk.open.mnetcast.jungle.simulator.generator.topology.GalaxyTopologyGenera
 import sk.open.mnetcast.jungle.simulator.routing.MulticastControlPlane
 import sk.open.mnetcast.jungle.simulator.routing.Routing
 import sk.open.mnetcast.jungle.simulator.runtime.MulticastPolicy
+import sk.open.mnetcast.jungle.simulator.settings.ApplicationSettings
+import sk.open.mnetcast.jungle.simulator.settings.EcmpTieBreak
 import sk.open.mnetcast.jungle.simulator.settings.RewardWeights
 import sk.open.mnetcast.jungle.simulator.units.Bandwidth
 import sk.open.mnetcast.jungle.simulator.units.mbps
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -63,6 +67,34 @@ class MulticastEnvironmentTest {
                 .size
                 .toFloat() / ObservationEncoder.ROUTER_FEATURES.size,
         )
+    }
+
+    @Test
+    fun `an environment from settings uses the routing the state was generated with`() {
+        val settings = ApplicationSettings()
+        val routing = Routing(topology, tieBreak = settings.environment.routingTieBreak)
+        val state = NetworkStateGenerator(topology, 0.4, 30, 20.mbps, 5.0, 2.0, seed = 22L, routing = routing).generate()
+        val prepared = assertNotNull(routing.preparedMatrix)
+        val env = MulticastEnvironment(topology, state, settings, routing = routing)
+        assertSame(routing, env.control.routing)
+
+        val mask = env.mask(state)
+        val move =
+            env.actionSpace.actions.indices
+                .first { mask[it] && env.actionSpace[it] is MoveRendezvousPoint }
+        val transition = env.apply(state, move)
+        assertSame(prepared, routing.preparedMatrix, "an action does not prepare the background matrix again")
+        assertEquals(MulticastEnvironment(topology, initial, settings).apply(initial, move).after, transition.after)
+    }
+
+    @Test
+    fun `an environment from settings refuses a routing that does not fit`() {
+        val other = GalaxyTopologyGenerator(clusterCount = 1, meanGalaxySize = 8.0, meanClusterSize = 1.0, seed = 21L).generate()
+        listOf(Routing(other), Routing(topology, tieBreak = EcmpTieBreak.FLOW_HASH)).forEach { routing ->
+            assertFailsWith<IllegalArgumentException> {
+                MulticastEnvironment(topology, initial, ApplicationSettings(), routing = routing)
+            }
+        }
     }
 
     @Test

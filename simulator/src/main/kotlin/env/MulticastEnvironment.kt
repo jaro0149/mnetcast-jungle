@@ -40,9 +40,14 @@ private fun configuredEnvironment(
     initial: NetworkState,
     settings: ApplicationSettings,
     scenarios: List<FailureScenario>,
+    given: Routing?,
 ): ConfiguredEnvironment {
     val options = settings.environment
-    val control = MulticastControlPlane(Routing(topology, tieBreak = options.routingTieBreak), exact = options.exactControlPlane)
+    val routing = given ?: Routing(topology, tieBreak = options.routingTieBreak)
+    require(routing.tieBreak == options.routingTieBreak) {
+        "The routing breaks ties by ${routing.tieBreak}, the settings by ${options.routingTieBreak}"
+    }
+    val control = MulticastControlPlane(routing, exact = options.exactControlPlane)
     return ConfiguredEnvironment(
         control = control,
         actionSpace = ActionSpace.of(topology, initial, options.actionSpace),
@@ -88,13 +93,21 @@ class MulticastEnvironment(
     val masker: ActionMasker = ActionMasker(control),
     val encoder: ObservationEncoder = ObservationEncoder(),
 ) {
-    /** Builds all environment components from one reusable application settings snapshot. */
+    /**
+     * Builds all environment components from one reusable application settings snapshot.
+     *
+     * The control plane uses `routing`, which must be over `topology` and break ties as the settings do; `null` = a new
+     * one. Pass the one `initial` was generated with
+     * ([sk.open.mnetcast.jungle.simulator.generator.state.NetworkStateGenerator]): it keeps the background matrix prepared,
+     * so that the first action does not have to prepare it again.
+     */
     constructor(
         topology: Topology,
         initial: NetworkState,
         settings: ApplicationSettings,
         scenarios: List<FailureScenario> = emptyList(),
-    ) : this(topology, initial, configuredEnvironment(topology, initial, settings, scenarios))
+        routing: Routing? = null,
+    ) : this(topology, initial, configuredEnvironment(topology, initial, settings, scenarios, routing))
 
     @Suppress("unused")
     private constructor(

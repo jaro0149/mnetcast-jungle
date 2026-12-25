@@ -63,6 +63,7 @@ a training loop. `policy` and `learn` stand for your agent.
 import sk.open.mnetcast.jungle.simulator.env.MulticastEnvironment
 import sk.open.mnetcast.jungle.simulator.generator.state.NetworkStateGenerator
 import sk.open.mnetcast.jungle.simulator.generator.topology.GalaxyTopologyGenerator
+import sk.open.mnetcast.jungle.simulator.routing.Routing
 import sk.open.mnetcast.jungle.simulator.settings.ApplicationSettings
 import sk.open.mnetcast.jungle.simulator.settings.FailureScenario
 import sk.open.mnetcast.jungle.simulator.units.mbps
@@ -70,7 +71,8 @@ import sk.open.mnetcast.jungle.simulator.units.mbps
 // 1. Settings: library defaults, overridden by MNETCAST_* environment variables (see Configuration).
 val settings = ApplicationSettings.loadFromEnvironment()       // once, at startup
 
-// 2. A seeded topology and a network state on it.
+// 2. A seeded topology and a network state on it. The generator and the environment share one routing, so that the
+// background traffic is prepared only once; without it, each makes its own.
 val topology = GalaxyTopologyGenerator(
     clusterCount = 4,
     meanGalaxySize = 12.0,
@@ -78,6 +80,7 @@ val topology = GalaxyTopologyGenerator(
     seed = 11,
     settings = settings.generators.galaxy,
 ).generate()
+val routing = Routing(topology, tieBreak = settings.environment.routingTieBreak)
 val initial = NetworkStateGenerator(
     topology,
     meanInterfaceLoad = 0.4,
@@ -88,11 +91,12 @@ val initial = NetworkStateGenerator(
     seed = 12,
     ecmpTieBreak = settings.environment.routingTieBreak,
     settings = settings.generators.networkState,
+    routing = routing,
 ).generate()
 
 // 3. The environment. Failure scenarios are optional; each adds a switchover-window penalty.
 val scenarios = listOf(FailureScenario(failedLinks = setOf(topology.links.first().id), weight = 0.01))
-val defaults = MulticastEnvironment(topology, initial, settings, scenarios)
+val defaults = MulticastEnvironment(topology, initial, settings, scenarios, routing)
 
 // 4. Calibrate the reward weights for this network, and use them.
 val calibration = settings.newRewardCalibration().calibrate(defaults, initial)
