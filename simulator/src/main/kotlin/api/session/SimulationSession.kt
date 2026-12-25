@@ -39,14 +39,14 @@ class MaskWithReasons(
 /**
  * One RL use case: a generated topology, the environment components built from the session's settings, and the
  * current state. The environment itself holds no state between calls, so the session does: [step] advances
- * [current] (unless it is a what-if), [calibrate] replaces the reward.
+ * [current] (unless it is a what-if), [reset] takes it back to [initialState], [calibrate] replaces the reward.
  *
  * Every method is synchronized on the session, so concurrent clients see one consistent sequence of states, and
  * observing, masking and rewarding the current state evaluate it once (the environment's metrics cache).
  *
  * @property id the session's handle in the REST API, carried in the `Session-Id` header.
  * @property topology the generated network.
- * @property initialState the state the session was created with; the calibration walks start from it.
+ * @property initialState the state the session was created with; [reset] returns to it and the calibration walks start from it.
  * @property control the control plane the actions are carried out with.
  * @property actionSpace the numbered actions.
  * @property masker the action masker.
@@ -76,7 +76,7 @@ class SimulationSession(
     /** The state the session is on. */
     val state: NetworkState get() = synchronized(lock) { current }
 
-    /** The session's version: bumped on every committed [step]. */
+    /** The session's version: bumped on every committed [step], 0 again after a [reset]. */
     val version: Long get() = synchronized(lock) { stepCount }
 
     /** The evaluation of the current state, computed once and shared with [observe], [mask] and [reward]. */
@@ -120,6 +120,17 @@ class SimulationSession(
             }
             Logger.debug { if (commit) "Committed the step as version $stepCount" else "Evaluated a what-if on version $stepCount" }
             transition
+        }
+
+    /**
+     * Back to [initialState] and version 0, as the session was when created, without generating anything again. A
+     * calibrated reward is kept: it belongs to the network, not to the steps taken.
+     */
+    fun reset() =
+        synchronized(lock) {
+            Logger.debug { "Resetting the session from version $stepCount" }
+            current = initialState
+            stepCount = 0
         }
 
     /**

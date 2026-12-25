@@ -82,6 +82,35 @@ class SimulationSessionTest {
     }
 
     @Test
+    fun `a reset session behaves like a new one and keeps its calibration`() {
+        val session = store.create(request, settings)
+        session.calibrate(RewardCalibration(walks = 1, walkLength = 2, actionsPerState = 2, seed = 3))
+        val state = session.stateInfo()
+        val observation = apiJson.encodeToString(session.observe().info())
+        val mask = session.mask().toList()
+        val reward = session.reward()
+        val moves =
+            session.actionSpace.actions
+                .filterIndexed { i, action -> mask[i] && action is MoveRendezvousPoint }
+                .take(2)
+
+        fun walk() = moves.map { session.step(it, commit = true) }.map { it.after to it.reward }
+        val first = walk()
+        assertEquals(2, session.version)
+        assertNotEquals(session.initialState, session.state)
+
+        session.reset()
+        assertEquals(0, session.version)
+        assertSame(session.initialState, session.state)
+        assertTrue(session.isCalibrated)
+        assertEquals(state, session.stateInfo())
+        assertEquals(observation, apiJson.encodeToString(session.observe().info()))
+        assertEquals(mask, session.mask().toList())
+        assertEquals(reward, session.reward())
+        assertEquals(first, walk(), "the same steps give the same states and rewards again")
+    }
+
+    @Test
     fun `the background matrix is prepared once, when the session is created`() {
         val session = store.create(request, settings)
         val prepared = assertNotNull(session.control.routing.preparedMatrix)

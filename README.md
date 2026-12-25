@@ -257,6 +257,7 @@ curl -X POST -H "Session-Id: $SID" localhost:8080/api/v1/session/observe    # fe
 curl -X POST -H "Session-Id: $SID" localhost:8080/api/v1/session/mask       # allowed actions; ?reasons=true says why not
 curl -X POST -H "Session-Id: $SID" localhost:8080/api/v1/session/step -d '{"actionIndex": 42}'   # reward, reconfiguration, metrics
 curl -X POST -H "Session-Id: $SID" localhost:8080/api/v1/session/calibrate  # calibrate the reward weights (optional overrides)
+curl -X POST -H "Session-Id: $SID" localhost:8080/api/v1/session/reset      # back to the initial state, for the next episode
 
 # 3. Inspect the network, the state and a stream; drop the session when done.
 curl -H "Session-Id: $SID" localhost:8080/api/v1/session/topology
@@ -287,6 +288,9 @@ curl -H "Session-Id: $SID" localhost:8080/api/v1/session/settings    # what the 
 `"commit": false` evaluates a what-if without advancing the session — the REST counterpart of branching over
 immutable states.
 
+`reset` takes the session back to the state it was created with and to version 0, so the next episode on the same network
+starts without generating it again. A calibrated reward is kept.
+
 #### Endpoints
 
 Paths are below `/api/v1`. Every `/session` endpoint needs the `Session-Id` request header. Errors are
@@ -310,6 +314,7 @@ Paths are below `/api/v1`. Every `/session` endpoint needs the `Session-Id` requ
 | `POST /session/observe` | `ObservationInfo`: the feature tables and graph indices. Empty body. |
 | `POST /session/mask` | `MaskInfo`: the action mask. `?reasons=true` adds why each masked action is masked. |
 | `POST /session/step` | Apply an action. Body: `{"actionIndex": i}` or `{"action": {...}}`, `commit` (default true). Returns `TransitionInfo`. |
+| `POST /session/reset` | Back to the session's initial state and version 0; keeps a calibrated reward. Empty body. Returns `SessionInfo`. |
 | `POST /session/reward` | `RewardInfo`: the reward breakdown of the current state. |
 | `POST /session/calibrate` | Calibrate the reward weights from random walks (from the session's initial state); adopts the calibrated reward. Body: optional overrides. |
 

@@ -193,6 +193,30 @@ class ApiServerTest {
     }
 
     @Test
+    fun `a reset takes the session back to its start`() {
+        val id = createSession()
+        val created = get<SessionInfo>("/session", session = id)
+        val observation = call("POST", "/session/observe", session = id).body()
+        val mask = post<MaskInfo>("/session/mask", session = id)
+        val move =
+            get<ActionsInfo>("/session/actions", session = id)
+                .actions
+                .first { it.type == "MoveRendezvousPoint" && mask.mask[it.index] }
+        assertEquals(1, post<TransitionInfo>("/session/step", """{"actionIndex": ${move.index}}""", id).version)
+        assertTrue(call("POST", "/session/observe", session = id).body() != observation)
+
+        val response = call("POST", "/session/reset", session = id)
+        assertEquals(200, response.statusCode())
+        assertEquals(id, response.sessionId)
+        assertEquals(created, apiJson.decodeFromString<SessionInfo>(response.body()))
+        assertEquals(observation, call("POST", "/session/observe", session = id).body())
+        assertEquals(created, post<SessionInfo>("/session/reset", session = id), "resetting again changes nothing")
+
+        assertEquals(405, call("GET", "/session/reset", session = id).statusCode())
+        assertEquals(404, call("POST", "/session/reset", session = "none").statusCode())
+    }
+
+    @Test
     fun `a session can weigh a failure scenario`() {
         // The same seeded parameters generate the same topology, so the link id carries over.
         val topology = """{"clusterCount": 2, "meanGalaxySize": 8.0, "meanClusterSize": 2.0, "seed": 21}"""

@@ -14,7 +14,7 @@ import sk.open.mnetcast.jungle.simulator.env.EnvironmentAction
 /**
  * The resources of one session, keyed by the name they carry in the path: what inspects the session
  * (`GET settings|topology|state|streams|actions`), what the RL loop runs on it
- * (`POST observe|mask|step|reward|calibrate`), and one stream's detail below `streams`.
+ * (`POST observe|mask|step|reset|reward|calibrate`), and one stream's detail below `streams`.
  */
 internal class SessionResources {
     /** One resource route: the methods it answers and the procedure running them. */
@@ -33,6 +33,7 @@ internal class SessionResources {
             "observe" to Route(listOf("POST"), ::observe),
             "mask" to Route(listOf("POST"), ::mask),
             "step" to Route(listOf("POST"), ::step),
+            "reset" to Route(listOf("POST"), ::reset),
             "reward" to Route(listOf("POST"), ::reward),
             "calibrate" to Route(listOf("POST"), ::calibrate),
         )
@@ -145,6 +146,14 @@ internal class SessionResources {
             throw ApiException(400, "Action index $index is out of range 0..${session.actionSpace.size - 1}")
         }
         return session.actionSpace[index]
+    }
+
+    private fun reset(
+        request: ApiRequest,
+        session: SimulationSession,
+    ) {
+        session.reset()
+        request.send(session.info())
     }
 
     private fun reward(

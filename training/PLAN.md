@@ -89,8 +89,8 @@ double-DQN target; it leaves out loading and collating the batch.
 
 - **The background traffic is what makes large networks slow:** at 1,049 routers a step takes 0.7 s with it and 34 ms
   without it.
-- **Creating a session is expensive:** 4–5 s at 524 routers, as much as about 40 steps. Episodes shorter than that spend
-  most of their time on it.
+- **Creating a session is expensive:** 4–5 s at 524 routers, as much as about 40 steps. Reuse a session
+  for several episodes with `POST /session/reset`.
 - **One step hardly uses several cores:** turning parallel evaluation off costs only 10–20 %. More sessions, not more
   cores per session, give speed: 8 sessions give about 6 times the steps of one, 16 give 8 times.
 - **Which side limits training depends on size.** With one B=32 update per step (width 64), the GPU does about 36 updates
@@ -106,8 +106,9 @@ double-DQN target; it leaves out loading and collating the batch.
 - **Out of memory looks like a dropped connection**, not a 500: the server catches `Exception`, not `Error`.
 - **Sizes are means.** `clusterCount 1, meanGalaxySize 12, meanClusterSize 1` gave 24 routers. The real count is known
   only after creating the session.
-- **There is no reset endpoint**; going back to the start means creating the session again. Sessions never expire, so
-  the client must delete them.
+- **`POST /session/reset`** takes a session back to its initial state and version 0 without generating it again; a calibrated
+  reward is kept. Repeating it is harmless, so it can be retried.
+- **Sessions never expire**, so the client must delete them.
 - **Observations lack the receivers' locations.** They do not change during a session and can be read once from
   `GET /session/streams/{id}`.
 - **Python 3.15 does not work with PyTorch Geometric.** Its message passing fails there (`typing._eval_type` needs a
@@ -223,8 +224,9 @@ prefix. Each run saves the settings it used. Resuming keeps the saved ones, and 
 - Several sessions are stepped in parallel by a thread pool (setting, start with 8). The simulator parallelises little
   within a step, so sessions are what fills the cores. The measurements used one process per session; if threads fall well
   behind them, JSON parsing under Python's lock is the first suspect.
-- Simulator changes need a measured reason. Candidates: `POST /session/reset`, if creating sessions takes a large share of
-  the time (T5.2; `SimulationSession` already keeps the initial state), and a faster background evaluation (T6.3).
+- A session runs several episodes on its scenario, with `POST /session/reset` in between (setting: episodes per session).
+  More episodes save creation time, fewer give more varied networks.
+- Simulator changes need a measured reason. Candidate: a faster background evaluation (T6.3).
 
 ### D9. Commands, output and metrics
 
@@ -290,12 +292,12 @@ Pyright's `pythonVersion`) and `uv.lock` as in D1. Ignore `training/data/`, `tra
 *Also update:* rule "no hyperparameters in code" in `instructions/training.md`; README settings table.
 
 **T1.1 Simulator client.** Typed calls for every endpoint in D8 and D9, with timeouts and connection reuse. Retry only
-calls that change nothing. A committed `step` is never retried blindly: compare the session's version first. A dropped
+calls that change nothing, and `reset`. A committed `step` is never retried blindly: compare the session's version first. A dropped
 connection during a create is reported as probably out of memory.
 *Done when* unit tests pass against a fake server and an opt-in test passes against the container.
 *Also update:* new skill `run-simulator-container`; "Simulator integration" in `instructions/training.md`.
 
-**T1.2 Session wrapper.** Create, read static data (topology, actions, receivers), observe, mask, step, and always
+**T1.2 Session wrapper.** Create, read static data (topology, actions, receivers), observe, mask, step, reset, and always
 delete the session, also after an error. Ids are kept in a file so that a crashed run's sessions are deleted at the next
 start; sessions of others are never touched.
 *Done when* `GET /sessions` is empty after a normal, a failed and a killed-then-restarted run.
@@ -389,3 +391,6 @@ None.
   matrix is prepared once, while creating the session, and no longer again in the first changing step. That step went from
   1.4 s to 0.1 s at 524 routers and from 12–14 s to 0.7 s at 1,049; creating a session takes as long as before. All API
   responses were identical before and after in five seeded sessions.
+- **2026-12-25** Added `POST /session/reset` to the simulator, so that several episodes can share one created session (D8, T1.1,
+  T1.2). At 524 routers a reset takes 1–2 ms, creating the session 4.4 s; the same episode run three times gave identical
+  responses.

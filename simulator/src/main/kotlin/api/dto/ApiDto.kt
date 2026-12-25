@@ -123,7 +123,7 @@ data class HealthInfo(
 )
 
 /**
- * What [POST /sessions] and `GET /session` return; the session's id is in the
+ * What [POST /sessions], `GET /session` and `POST /session/reset` return; the session's id is in the
  * `Session-Id` header of the response, and the state's evaluation figures are in `GET /session/state`.
  *
  * @property topology name of the session's topology.
@@ -131,7 +131,7 @@ data class HealthInfo(
  * @property links number of links.
  * @property rendezvousPointCandidates number of routers configured as candidate rendezvous points.
  * @property streams number of multicast streams in the current state.
- * @property version number of committed steps so far; 0 on a new session.
+ * @property version number of committed steps since the session was created or last reset.
  * @property calibrated `true` once the reward weights have been calibrated.
  */
 @Serializable
