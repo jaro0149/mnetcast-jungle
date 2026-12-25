@@ -73,6 +73,15 @@ class FakeSimulator:
                 if reply.dropped:
                     self.close_connection = True
                     return
+                try:
+                    self._send(reply)
+                except ConnectionError:
+                    # A client with a shorter timeout than the delay has hung up, which is what such a test is about.
+                    self.close_connection = True
+                    if not reply.delay:
+                        raise
+
+            def _send(self, reply: Reply) -> None:
                 text = reply.body if isinstance(reply.body, str) else json.dumps(reply.body)
                 payload = b"" if reply.status == HTTPStatus.NO_CONTENT else text.encode()
                 self.send_response(reply.status)
