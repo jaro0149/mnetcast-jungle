@@ -50,14 +50,14 @@ Measured on the training machine with the image `mnetcast-simulator`, a 48 GB he
 streams and one session at a time. RPF override actions are off unless stated. Runs lasted seconds per size: treat
 differences of 10–20 % as noise.
 
-| Routers | Links | Background load | Create session | First changing step | Later steps (median) | Observe | Mask | Actions | Live heap |
-|---|---|---|---|---|---|---|---|---|---|
-| 117 | 322 | 0.4 | 0.3 s | 0.1 s | 13 ms | 3 ms | 1 ms | 2,155 | 0.03 GB |
-| 296 | 834 | 0.4 | 1.5 s | 0.4 s | 49 ms | 5 ms | 2 ms | 4,219 | 0.2 GB |
-| 524 | 1,441 | 0.4 | 4.7 s | 1.4 s | 112 ms | 6 ms | 2 ms | 6,267 | 0.5 GB |
-| 764 | 2,123 | 0.4 | 12 s | 6 s | 0.3 s (10 steps) | 8 ms | 2 ms | 9,635 | – |
-| 1,049 | 2,934 | 0.4 | 28 s | 12–14 s | 0.7 s (5 steps) | 10 ms | 2 ms | 14,053 | 4.3 GB |
-| 1,049 | 2,934 | 0 | 8 s | – | 34 ms | 11 ms | 3 ms | 14,053 | – |
+| Routers | Links | Background load | Create session | Step (median) | Observe | Mask | Actions | Live heap |
+|---|---|---|---|---|---|---|---|---|
+| 117 | 322 | 0.4 | 0.3 s | 13 ms | 3 ms | 1 ms | 2,155 | 0.03 GB |
+| 296 | 834 | 0.4 | 1.5 s | 49 ms | 5 ms | 2 ms | 4,219 | 0.2 GB |
+| 524 | 1,441 | 0.4 | 4.7 s | 112 ms | 6 ms | 2 ms | 6,267 | 0.5 GB |
+| 764 | 2,123 | 0.4 | 12 s | 0.3 s (10 steps) | 8 ms | 2 ms | 9,635 | – |
+| 1,049 | 2,934 | 0.4 | 28 s | 0.7 s (12 steps) | 10 ms | 2 ms | 14,053 | 4.3 GB |
+| 1,049 | 2,934 | 0 | 8 s | 34 ms | 11 ms | 3 ms | 14,053 | – |
 
 Create request (clusters, galaxy size, cluster size), topology seed 11, state seed 12: 117 = 4, 12, 2; 296 = 4, 16, 4;
 524 = 8, 20, 3; 764 = 12, 20, 3; 1,049 = 16, 16, 4.
@@ -89,10 +89,8 @@ double-DQN target; it leaves out loading and collating the batch.
 
 - **The background traffic is what makes large networks slow:** at 1,049 routers a step takes 0.7 s with it and 34 ms
   without it.
-- **Starting a session is expensive.** The slow steps are not garbage collection: the first step that changes the state
-  prepares the background matrix again (`prepared` in `simulator/.../routing/TrafficMatrixRouting.kt`), because the
-  environment has its own `Routing` with an empty cache. At 524 routers, creating plus the first step costs about 6 s,
-  as much as 55 later steps. Episodes shorter than that spend most of their time on it.
+- **Creating a session is expensive:** 4–5 s at 524 routers, as much as about 40 steps. Episodes shorter than that spend
+  most of their time on it.
 - **One step hardly uses several cores:** turning parallel evaluation off costs only 10–20 %. More sessions, not more
   cores per session, give speed: 8 sessions give about 6 times the steps of one, 16 give 8 times.
 - **Which side limits training depends on size.** With one B=32 update per step (width 64), the GPU does about 36 updates
@@ -225,9 +223,8 @@ prefix. Each run saves the settings it used. Resuming keeps the saved ones, and 
 - Several sessions are stepped in parallel by a thread pool (setting, start with 8). The simulator parallelises little
   within a step, so sessions are what fills the cores. The measurements used one process per session; if threads fall well
   behind them, JSON parsing under Python's lock is the first suspect.
-- Simulator changes need a measured reason. Candidates: `POST /session/reset`, or preparing the background matrix only once
-  per session, if starting sessions takes a large share of the time (T5.2); and a faster background evaluation (T6.3). `SimulationSession` already
-  keeps the initial state.
+- Simulator changes need a measured reason. Candidates: `POST /session/reset`, if creating sessions takes a large share of
+  the time (T5.2; `SimulationSession` already keeps the initial state), and a faster background evaluation (T6.3).
 
 ### D9. Commands, output and metrics
 
@@ -349,8 +346,7 @@ run exists.
 *Also update:* new skill `plot-training-metrics`; README.
 
 **T5.2 Evaluation and first real run.** `evaluate` on the validation seeds, then training on 12–128 routers. Compare both
-network sizes in D3. Measure the share of time spent creating sessions and in
-their first changing step.
+network sizes in D3. Measure the share of time spent creating sessions.
 *Done when* the model beats `NoOp` and random on validation scenarios, and its result against greedy search is in the
 log, whatever it is. If it does not, find out why before T5.3.
 *Also update:* new agent `.opencode/agents/training-analyst.md`, which reads a run's metrics and explains problems.
@@ -370,7 +366,7 @@ compares it with training from scratch.
 
 **T6.3 Networks up to 1024 routers.** Start only when the owner asks for it. Memory is not the obstacle on the training
 machine: 1,049 loaded routers need 4.3 GB of live heap per session, and four sessions ran in a 48 GB heap. Time is: about
-40 s to start a session and 0.7 s per step. Check first how well the model trained on up to 500 routers does on larger
+28 s to create a session and 0.7 s per step. Check first how well the model trained on up to 500 routers does on larger
 networks. If training on them is needed, make the background evaluation in the simulator faster (needs an identical
 result fingerprint and `run-benchmark` before and after).
 
@@ -389,3 +385,7 @@ None.
   at about 525. Changed: parallel sessions start at 8 instead of 2 (D8), updates per step are a setting (D2), 1,024 routers are
   limited by time, not memory (T6.3). New finding: a session's first changing step prepares the background matrix again. The
   benchmark scripts were temporary; no code was added.
+- **2026-12-25** Simulator fixed: the state generator and the control plane of a session now share one `Routing`, so the background
+  matrix is prepared once, while creating the session, and no longer again in the first changing step. That step went from
+  1.4 s to 0.1 s at 524 routers and from 12–14 s to 0.7 s at 1,049; creating a session takes as long as before. All API
+  responses were identical before and after in five seeded sessions.

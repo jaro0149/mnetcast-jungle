@@ -22,6 +22,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -78,6 +79,21 @@ class SimulationSessionTest {
         assertEquals(2, session.version)
         assertSame(session.state, noOp.after, "a no-op keeps the state")
         assertTrue(noOp.reconfiguration.isEmpty)
+    }
+
+    @Test
+    fun `the background matrix is prepared once, when the session is created`() {
+        val session = store.create(request, settings)
+        val prepared = assertNotNull(session.control.routing.preparedMatrix)
+        assertSame(session.initialState.backgroundMatrix, prepared.first)
+
+        val mask = session.mask()
+        val move =
+            session.actionSpace.actions
+                .filterIndexed { i, action -> mask[i] && action is MoveRendezvousPoint }
+                .first()
+        session.step(move, commit = true)
+        assertSame(prepared, session.control.routing.preparedMatrix, "a step does not prepare the matrix again")
     }
 
     @Test

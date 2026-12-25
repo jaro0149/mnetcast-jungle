@@ -77,6 +77,9 @@ import kotlin.time.DurationUnit
  * @param ecmpTieBreak how a stream's tree picks one of several equal-cost paths
  * ([sk.open.mnetcast.jungle.simulator.routing.Routing.tieBreak]).
  * @param settings spreads and means of stream profiles and background load ([NetworkStateSettings]).
+ * @param routing the routing to place the traffic with, over [topology], without failures and with [ecmpTieBreak];
+ * `null` = a new one per [generate]. Pass the one the state is used with afterwards (for example the control plane's):
+ * it keeps the background matrix prepared, which is expensive on large networks. The generated state is the same.
  */
 class NetworkStateGenerator(
     val topology: Topology,
@@ -88,6 +91,7 @@ class NetworkStateGenerator(
     val seed: Long? = null,
     val ecmpTieBreak: EcmpTieBreak = EcmpTieBreak.HIGHEST_NEIGHBOR,
     val settings: NetworkStateSettings = NetworkStateSettings(),
+    private val routing: Routing? = null,
 ) {
     init {
         require(meanInterfaceLoad in 0.0..1.0) { "Mean interface load must be finite and in 0.0..1.0" }
@@ -98,6 +102,11 @@ class NetworkStateGenerator(
         }
         require(meanReplicationPointsPerStream.isFinite() && meanReplicationPointsPerStream >= 1.0) {
             "Mean replication points per stream must be finite and at least one"
+        }
+        routing?.let {
+            require(it.topology === topology) { "The routing must be over the generator's topology" }
+            require(it.failedLinks.isEmpty() && it.failedRouters.isEmpty()) { "The routing must have no failures" }
+            require(it.tieBreak == ecmpTieBreak) { "The routing breaks ties by ${it.tieBreak}, the generator by $ecmpTieBreak" }
         }
     }
 
@@ -115,7 +124,7 @@ class NetworkStateGenerator(
     fun generate(): NetworkState {
         Logger.debug { "Generating a state: $streamCount streams of $meanStreamBandwidth, edge load $meanInterfaceLoad, seed $seed" }
         val random = seed?.let(::Random) ?: Random()
-        val routing = Routing(topology, tieBreak = ecmpTieBreak)
+        val routing = routing ?: Routing(topology, tieBreak = ecmpTieBreak)
         val planner =
             MulticastTreePlanner(topology, random, routing, settings.sharedTreeProbability, settings.sourceSites, settings.siteAffinity)
         val streams = planStreams(planner, random)

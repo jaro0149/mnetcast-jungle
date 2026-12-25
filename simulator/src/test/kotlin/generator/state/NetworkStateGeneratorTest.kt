@@ -25,6 +25,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -644,6 +645,33 @@ class NetworkStateGeneratorTest {
         )
         val anywhere = generate(NetworkStateSettings(sourceSites = 0)).streams.map { it.intent!!.sourcePort.routerId }.toSet()
         assertTrue(anywhere.size > sourceRouters.size, "without sites, sources spread over many routers")
+    }
+
+    @Test
+    fun `a given routing gives the same state and keeps its matrix prepared`() {
+        val topology = GalaxyTopologyGenerator(clusterCount = 2, meanGalaxySize = 8.0, meanClusterSize = 2.0, seed = 81L).generate()
+        val routing = Routing(topology)
+
+        fun state(routing: Routing?) = NetworkStateGenerator(topology, 0.5, 10, 20.mbps, 4.0, 2.0, seed = 82L, routing = routing).generate()
+        val shared = state(routing)
+        assertEquals(state(null), shared)
+        assertSame(shared.backgroundMatrix, assertNotNull(routing.preparedMatrix).first)
+    }
+
+    @Test
+    fun `a given routing must fit the generator`() {
+        val topology = GalaxyTopologyGenerator(clusterCount = 1, meanGalaxySize = 8.0, meanClusterSize = 1.0, seed = 81L).generate()
+        val other = GalaxyTopologyGenerator(clusterCount = 1, meanGalaxySize = 8.0, meanClusterSize = 1.0, seed = 82L).generate()
+        listOf(
+            Routing(other),
+            Routing(topology, failedLinks = setOf(topology.links.first().id)),
+            Routing(topology, failedRouters = setOf(topology.routers.first().id)),
+            Routing(topology, tieBreak = EcmpTieBreak.FLOW_HASH),
+        ).forEach { routing ->
+            assertFailsWith<IllegalArgumentException> {
+                NetworkStateGenerator(topology, 0.5, 1, 20.mbps, 4.0, 2.0, seed = 82L, routing = routing)
+            }
+        }
     }
 
     private fun generator(

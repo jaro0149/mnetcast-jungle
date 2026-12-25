@@ -162,6 +162,9 @@ class SessionStore {
         request.failureScenarios.forEach { scenario ->
             Routing(topology, scenario.failedLinks, settings.environment.routingTieBreak, scenario.failedRouters)
         }
+        val options = settings.environment
+        // Shared by the generator and the control plane, so that the background matrix is prepared only once.
+        val routing = Routing(topology, tieBreak = options.routingTieBreak)
         val state =
             NetworkStateGenerator(
                 topology,
@@ -171,11 +174,11 @@ class SessionStore {
                 meanSubscribersPerStream = request.state.meanSubscribersPerStream,
                 meanReplicationPointsPerStream = request.state.meanReplicationPointsPerStream,
                 seed = request.state.seed,
-                ecmpTieBreak = settings.environment.routingTieBreak,
+                ecmpTieBreak = options.routingTieBreak,
                 settings = settings.generators.networkState,
+                routing = routing,
             ).generate()
-        val options = settings.environment
-        val control = MulticastControlPlane(Routing(topology, tieBreak = options.routingTieBreak), exact = options.exactControlPlane)
+        val control = MulticastControlPlane(routing, exact = options.exactControlPlane)
         val session =
             SimulationSession(
                 id = id,
