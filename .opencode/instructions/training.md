@@ -12,7 +12,8 @@
 - **No hyperparameters in code.** Every tunable value is a setting: described in `src/mnetcast_training/settings.py`, with its
   default only in `src/mnetcast_training/defaults.toml`, never in a class or a function signature. Environment variables
   override it (`MNETCAST_TRAINING_<SECTION>__<NAME>`). Get the values with `load_settings()`, pass them on as arguments,
-  and add a new setting to the table in `README.md` in the same change. Tests set the values they need themselves.
+  and add a new setting to the table in `training/README.md` in the same
+  change. Tests set the values they need themselves.
 - **Dependencies.** Keep dependencies lean; make dependency and lockfile changes together and only when needed.
 - **Tests.** Use `uv run --group dev pytest` for the training test suite.
 - **Linting and types.** Ruff is configured with every rule enabled, including preview rules; Pyright uses strict mode.

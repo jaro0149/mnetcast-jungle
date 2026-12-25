@@ -26,7 +26,7 @@ import kotlin.reflect.KClass
 /**
  * The REST API of the simulator: generates topologies and states, builds [sk.open.mnetcast.jungle.simulator.env.MulticastEnvironment]s
  * over them as sessions, and runs the RL workflow (observe, mask, apply) over HTTP. See the
- * REST API section of `README.md` for the endpoints; the routes start at [ApiRoutes].
+ * REST API section of `simulator/README.md` for the endpoints; the routes start at [ApiRoutes].
  *
  * Built on the JDK's own HTTP server and the project's `kotlinx-serialization-json`; every body is `application/json`.
  *
@@ -135,7 +135,7 @@ class ApiServer(
  *
  * The host and port default to the [ApiSettings] of the process's `MNETCAST_*` variables (`MNETCAST_API_HOST`,
  * `MNETCAST_API_PORT`, default `127.0.0.1:8080`); the command line overrides them. The environment's components come
- * from the same variables (see the README). The startup message logs the API as an `http://` link for the operator;
+ * from the same variables (see `simulator/README.md`). The startup message logs the API as an `http://` link for the operator;
  * the local API speaks plain HTTP by design.
  */
 @Suppress("HttpUrlsUsage")

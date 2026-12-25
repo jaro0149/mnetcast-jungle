@@ -16,4 +16,4 @@
 - **Done means green.** Before finishing a change, the tests, formatting and coverage checks pass (skills
   `run-simulator-tests`, `format-simulator-code`, `check-simulator-coverage`). For changes on the evaluation path,
   compare `run-benchmark` before and after.
-- **Docs.** Keep `README.md` in step with public API, settings and reward changes.
+- **Docs.** Keep `simulator/README.md` in step with public API, settings and reward changes.

@@ -11,7 +11,7 @@ can continue without the earlier conversation.
 2. Do that task only. It is `done` when its "Done when" holds and the checks pass: skills `run-training-tests`,
    `check-training-code`, `format-training-code`.
 3. In the same change, update the status, the **Now** line above, the [Log](#log), and whatever harness file or README
-   section the task names.
+   section the task names. README means `training/README.md` unless another is named.
 4. If a decision turns out wrong, change it in [Decisions](#decisions) and say why in the log. Do not work around it.
 
 Statuses: `todo`, `doing`, `done`, `blocked` (say on what).
@@ -361,7 +361,7 @@ container with `JAVA_TOOL_OPTIONS=-Xmx48g` and 8 sessions: 16 sessions with 524 
 heap. Then set the batch limits from the measured GPU memory. No simulator change is needed for memory.
 *Done when* validation covers every size group up to 500, reported separately, with the test seeds used once at the end,
 and the chosen heap, session count and peak GPU memory are in the log.
-*Also update:* skill `run-simulator-container` and README with the recommended heap.
+*Also update:* skill `run-simulator-container` and `simulator/README.md` with the recommended heap.
 
 **T6.1 Training on stored data and fine-tuning.** `pretrain` with the CQL penalty, and starting a run from a `model.pt`.
 *Done when* a network of a different width learns from the existing store with the simulator stopped, and the log

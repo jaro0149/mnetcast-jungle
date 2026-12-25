@@ -3,7 +3,8 @@
 A deterministic, steady-state simulator of a multicast delivery network, meant as an environment for
 reinforcement learning: an agent moves multicast replication points and is rewarded by the stream quality
 measured per receiver. There is no time dimension; every state is a converged network or the state right after a
-failure. `README.md` at the repository root covers configuration, the environment layer and the reward.
+failure. `README.md` in this directory covers configuration, the environment layer, the reward and
+the REST API.
 
 ## Layout
 
