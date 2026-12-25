@@ -20,7 +20,8 @@ Statuses: `todo`, `doing`, `done`, `blocked` (say on what).
 
 Train a graph neural network that improves multicast delivery by choosing simulator actions, on topologies of 12 to
 500 routers **with background traffic**, using the simulator's REST API in its Docker container. The original target was
-1024 routers; the owner limited it to 500 for now, because larger loaded networks need far more simulator memory (T6.3).
+1024 routers; the owner limited it to 500 for now. The reason was simulator memory; on the current machine about 1,050
+loaded routers fit, and time is the limit instead (T6.3).
 
 | Requirement | Where |
 |---|---|
@@ -38,29 +39,73 @@ Train a graph neural network that improves multicast delivery by choosing simula
 
 ## Training machine
 
-96 GB RAM and a GPU with 16 GB of memory. A cloud machine with about 512 GB RAM and 128 GB of GPU memory is available if
-needed; the plan does not depend on it. Consider it only if T5.2 or T5.3 shows that memory or GPU speed is the limit. The
-simulator runs on the CPU, so a larger GPU does not make collecting data faster.
+Development and training both happen on this machine: Intel Core Ultra 9 275HX (24 cores, no hyper-threading), 96 GB RAM
+(93 GiB usable), NVIDIA RTX 5080 Laptop with 16 GB of memory. The earlier laptop (8 cores, 7.6 GB RAM, no GPU) is no longer
+used. A cloud machine with about 512 GB RAM and 128 GB of GPU memory is available if needed, but nothing measured so far
+calls for it: neither RAM nor GPU memory is the limit.
 
 ## Facts measured on 2026-12-25
 
-Image `mnetcast-simulator` with `--memory 2g` (1.5 GB heap), on a laptop with 8 cores, 7.6 GB RAM and no GPU. Few
-samples per value: use them as orders of magnitude. RPF override actions are off unless stated.
+Measured on the training machine with the image `mnetcast-simulator`, a 48 GB heap (`JAVA_TOOL_OPTIONS=-Xmx48g`), 100
+streams and one session at a time. RPF override actions are off unless stated. Runs lasted seconds per size: treat
+differences of 10–20 % as noise.
 
-| Routers | Links | Streams | Background load | Create session | Observe | Mask | Step (median / max) | Actions |
-|---|---|---|---|---|---|---|---|---|
-| 24 | 58 | 10 | 0.4 | 0.3 s | 5 ms | 5 ms | 19 / 33 ms | 889 with RPF |
-| 117 | 322 | 100 | 0.4 | 0.7 s | 15 ms | 8 ms | 50 / 148 ms | 2,155 (13,041 with RPF) |
-| 296 | 834 | 100 | 0.4 | 2.2 s | 19 ms | 20 ms | 84 / 790 ms | 56,838 with RPF |
-| 529 | 1,451 | 100 | 0.4 | 7.1 s | 24 ms | 5 ms | 366 / 2,456 ms | 4,819 |
-| 1,054 | 2,894 | 100 | 0 | 12.5 s | 39 ms | not timed | about 100 / 160 ms | 10,523 |
-| 1,054 | – | 100 | 0.4 | **out of memory** | | | | |
+| Routers | Links | Background load | Create session | First changing step | Later steps (median) | Observe | Mask | Actions | Live heap |
+|---|---|---|---|---|---|---|---|---|---|
+| 117 | 322 | 0.4 | 0.3 s | 0.1 s | 13 ms | 3 ms | 1 ms | 2,155 | 0.03 GB |
+| 296 | 834 | 0.4 | 1.5 s | 0.4 s | 49 ms | 5 ms | 2 ms | 4,219 | 0.2 GB |
+| 524 | 1,441 | 0.4 | 4.7 s | 1.4 s | 112 ms | 6 ms | 2 ms | 6,267 | 0.5 GB |
+| 764 | 2,123 | 0.4 | 12 s | 6 s | 0.3 s (10 steps) | 8 ms | 2 ms | 9,635 | – |
+| 1,049 | 2,934 | 0.4 | 28 s | 12–14 s | 0.7 s (5 steps) | 10 ms | 2 ms | 14,053 | 4.3 GB |
+| 1,049 | 2,934 | 0 | 8 s | – | 34 ms | 11 ms | 3 ms | 14,053 | – |
 
-- **Large loaded networks run out of memory.** The background traffic matrix has one demand per pair of edge routers,
-  each with its whole path (`simulator/.../routing/TrafficMatrixRouting.kt`, `prepared`), so it grows faster than the
-  square of the router count. The limit at a 1.5 GB heap is somewhere above 529 routers. See T6.3.
+Create request (clusters, galaxy size, cluster size), topology seed 11, state seed 12: 117 = 4, 12, 2; 296 = 4, 16, 4;
+524 = 8, 20, 3; 764 = 12, 20, 3; 1,049 = 16, 16, 4.
+
+Parallel sessions, one client process each, observe + mask + step including JSON parsing. Actions are drawn as in D2, so
+about one in six is a `NoOp`, which takes only 1 ms:
+
+| Sessions | 117 routers | 524 routers | 524 routers, `MNETCAST_PARALLEL_ENABLED=false` |
+|---|---|---|---|
+| 1 | 48 steps/s | 9.6 steps/s | 8.1 steps/s |
+| 2 | – | 17.5 | – |
+| 4 | 185 | 31 | 30 |
+| 8 | 304 | 55 | 51 |
+| 16 | 383 | 82 | 73 |
+
+Prototype of the network in D3 with random inputs. An update trains on B samples and scores all actions twice for the
+double-DQN target; it leaves out loading and collating the batch.
+
+| Routers | Network | Score all actions, CPU / GPU | Update B=32, GPU | Update B=128, GPU | Peak GPU memory, B=128 |
+|---|---|---|---|---|---|
+| 117 | width 64, 3 layers | 22 / 6 ms | 27 ms | 64 ms | 1.5 GiB |
+| 117 | width 128, 4 layers | 44 / 9 ms | 37 ms | 172 ms | 3.9 GiB |
+| 524 | width 64, 3 layers | 31 / 6 ms | 28 ms | 124 ms | 2.4 GiB |
+| 524 | width 128, 4 layers | 34 / 8 ms | 73 ms | 324 ms | 6.1 GiB |
+| 1,049 | width 64, 3 layers | 20 / 7 ms | 49 ms | 215 ms | 3.7 GiB |
+| 1,049 | width 128, 4 layers | 68 / 10 ms | 121 ms | 582 ms | 9.1 GiB |
+
+### Bottlenecks
+
+- **The background traffic is what makes large networks slow:** at 1,049 routers a step takes 0.7 s with it and 34 ms
+  without it.
+- **Starting a session is expensive.** The slow steps are not garbage collection: the first step that changes the state
+  prepares the background matrix again (`prepared` in `simulator/.../routing/TrafficMatrixRouting.kt`), because the
+  environment has its own `Routing` with an empty cache. At 524 routers, creating plus the first step costs about 6 s,
+  as much as 55 later steps. Episodes shorter than that spend most of their time on it.
+- **One step hardly uses several cores:** turning parallel evaluation off costs only 10–20 %. More sessions, not more
+  cores per session, give speed: 8 sessions give about 6 times the steps of one, 16 give 8 times.
+- **Which side limits training depends on size.** With one B=32 update per step (width 64), the GPU does about 36 updates
+  per second. With 8 sessions the simulator is faster than that on small networks (304 steps/s at 117 routers) and
+  only somewhat faster at 524 (55 steps/s). The number of updates per step therefore has to be a setting.
+- **Memory no longer limits the size.** A 2 GB container still runs out of memory at 1,049 loaded routers, but
+  with a 48 GB heap four such sessions ran at once (container at 42 GiB, 5.8 steps/s in total).
+- **Lookahead masking is expensive:** 101 ms instead of 1 ms per mask at 117 routers. RPF overrides raise the actions there
+  from 2,155 to 13,041 but keep the step time (12 ms).
+
+### Behaviour to know
+
 - **Out of memory looks like a dropped connection**, not a 500: the server catches `Exception`, not `Error`.
-- **Lookahead masking is expensive:** 358 ms instead of 8 ms per mask at 117 routers.
 - **Sizes are means.** `clusterCount 1, meanGalaxySize 12, meanClusterSize 1` gave 24 routers. The real count is known
   only after creating the session.
 - **There is no reset endpoint**; going back to the start means creating the session again. Sessions never expire, so
@@ -70,9 +115,7 @@ samples per value: use them as orders of magnitude. RPF override actions are off
 - **Python 3.15 does not work with PyTorch Geometric.** Its message passing fails there (`typing._eval_type` needs a
   new argument), also on `master`. PyG 2.8.1 also fails with torch 2.16, which removed `torch.jit.script`. Python 3.14
   + torch 2.15 + PyG 2.8.1 ran a heterogeneous GATv2 layer; it prints deprecation warnings.
-- **Prototype of the network in D3 on the CPU**, at 1,054 routers with 10,500 actions and random inputs: 22 ms to score
-  all actions and 36 ms to train on one sample (width 64, 3 layers, 280 k parameters); 58 ms and 109 ms (width 128,
-  4 layers, 1.46 M parameters).
+- torch 2.15.0 (`cu132`) with PyG 2.8.1 on Python 3.14 runs on the GPU of this machine without extra packages.
 
 ## Decisions
 
@@ -90,10 +133,12 @@ The device setting is `auto` (CUDA if available), `cpu` or `cuda`.
 
 ### D2. Double DQN, not PPO
 
-The simulator is the bottleneck, and stored data must be able to train a new network. That needs an off-policy
+Simulator steps are expensive on large networks (see [Bottlenecks](#bottlenecks)), and stored data must be able to
+train a new network. That needs an off-policy
 algorithm. PPO learns only from data its current policy produced, so it would throw stored transitions away.
 
 - Double DQN with a dueling head, n-step returns, a target network and Huber loss.
+- Updates per simulator step are a setting; start with one update of 32 samples.
 - Exploration: with probability ε, pick an action **type** uniformly, then an allowed action of that type. Picking
   uniformly among all actions would choose `MoveRendezvousPoint` most of the time, because most actions are of that type.
 - Training on stored data only (T6.1) adds a conservative (CQL) penalty against overrating actions the data lacks.
@@ -177,10 +222,11 @@ prefix. Each run saves the settings it used. Resuming keeps the saved ones, and 
 - Every scenario has background traffic (`meanInterfaceLoad` above 0; the value is a setting).
 - Three seed sets that never mix: training, validation and test.
 - Curriculum: start small and allow larger networks as training goes on; small ones stay in the mix.
-- Several sessions are stepped in parallel by a thread pool (setting, start with 2); the simulator already
-  parallelises each evaluation.
-- Simulator changes need a measured reason. Two candidates: less memory for the background matrix (T6.3), and
-  `POST /session/reset` if creating sessions takes a large share of the time (T5.2). `SimulationSession` already
+- Several sessions are stepped in parallel by a thread pool (setting, start with 8). The simulator parallelises little
+  within a step, so sessions are what fills the cores. The measurements used one process per session; if threads fall well
+  behind them, JSON parsing under Python's lock is the first suspect.
+- Simulator changes need a measured reason. Candidates: `POST /session/reset`, or preparing the background matrix only once
+  per session, if starting sessions takes a large share of the time (T5.2); and a faster background evaluation (T6.3). `SimulationSession` already
   keeps the initial state.
 
 ### D9. Commands, output and metrics
@@ -303,15 +349,15 @@ run exists.
 *Also update:* new skill `plot-training-metrics`; README.
 
 **T5.2 Evaluation and first real run.** `evaluate` on the validation seeds, then training on 12–128 routers. Compare both
-network sizes in D3. Measure the share of time spent creating sessions.
+network sizes in D3. Measure the share of time spent creating sessions and in
+their first changing step.
 *Done when* the model beats `NoOp` and random on validation scenarios, and its result against greedy search is in the
 log, whatever it is. If it does not, find out why before T5.3.
 *Also update:* new agent `.opencode/agents/training-analyst.md`, which reads a run's metrics and explains problems.
 
-**T5.3 Networks up to 500 routers.** Extend the curriculum from 128 to 500 routers. First, on the training machine, set
-the container's heap (`JAVA_TOOL_OPTIONS=-Xmx…`), the number of parallel sessions and the batch limits: one session with
-529 routers and background load worked in a 1.5 GB heap, but several at once have not been measured. No simulator change
-is expected.
+**T5.3 Networks up to 500 routers.** Extend the curriculum from 128 to 500 routers. Start the
+container with `JAVA_TOOL_OPTIONS=-Xmx48g` and 8 sessions: 16 sessions with 524 routers and background load ran with that
+heap. Then set the batch limits from the measured GPU memory. No simulator change is needed for memory.
 *Done when* validation covers every size group up to 500, reported separately, with the test seeds used once at the end,
 and the chosen heap, session count and peak GPU memory are in the log.
 *Also update:* skill `run-simulator-container` and README with the recommended heap.
@@ -322,10 +368,11 @@ compares it with training from scratch.
 
 **T6.2 RPF overrides and failure scenarios (optional).** Only if T5.3 leaves room for improvement.
 
-**T6.3 Networks up to 1024 routers.** Start only when the owner asks for it. Measure the heap that 700 and 1024 routers
-with background load need on the training machine. If it fits, raise the size limit. If not, choose between the cloud
-machine and a more compact background matrix in the simulator (needs an identical result fingerprint and `run-benchmark`
-before and after). Check first how well the model trained on up to 500 routers does on larger networks.
+**T6.3 Networks up to 1024 routers.** Start only when the owner asks for it. Memory is not the obstacle on the training
+machine: 1,049 loaded routers need 4.3 GB of live heap per session, and four sessions ran in a 48 GB heap. Time is: about
+40 s to start a session and 0.7 s per step. Check first how well the model trained on up to 500 routers does on larger
+networks. If training on them is needed, make the background evaluation in the simulator faster (needs an identical
+result fingerprint and `run-benchmark` before and after).
 
 ## Open questions for the owner
 
@@ -337,3 +384,8 @@ None.
   The prototypes were temporary; no code was added.
 - **2026-12-25** Owner's decisions: background traffic stays on, so networks are limited to 500 routers for now. Training
   machine: 96 GB RAM, 16 GB GPU memory; cloud optional. 1024 routers moved to T6.3.
+- **2026-12-25** Development and training moved to the 96 GB / RTX 5080 machine; everything measured again there and the laptop
+  numbers replaced. With the same 2 GB container, median steps went from 50 to 11 ms at 117 routers and from 366 to 99 ms
+  at about 525. Changed: parallel sessions start at 8 instead of 2 (D8), updates per step are a setting (D2), 1,024 routers are
+  limited by time, not memory (T6.3). New finding: a session's first changing step prepares the background matrix again. The
+  benchmark scripts were temporary; no code was added.
