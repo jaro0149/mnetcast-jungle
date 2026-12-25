@@ -35,6 +35,7 @@ dev = [
     "pytest~=9.2.0",
     "pytest-cov~=7.1.0",
     "ruff~=0.17.8",
+    "testcontainers~=4.16.0",
 ]
 
 [tool.uv]
@@ -48,6 +49,12 @@ torch = [{ index = "pytorch-cpu", extra = "cpu" }]
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
 explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Component tests need Docker; run them with "-m component", which replaces the selection here.
+addopts = ["--strict-markers", "-m", "not component"]
+markers = ["component: runs against the real simulator in a container"]
 
 [tool.ruff]
 line-length = 120

@@ -15,15 +15,18 @@
   and add a new setting to the table in `training/README.md` in the same
   change. Tests set the values they need themselves.
 - **Dependencies.** Keep dependencies lean; make dependency and lockfile changes together and only when needed.
-- **Tests.** Use `uv run --group dev pytest` for the training test suite.
+- **Tests.** Unit tests go to `tests/unit/`; run them with `uv run --group dev pytest`. Tests that need the real simulator go to
+  `tests/component/` with `pytestmark = pytest.mark.component`; they run only with `-m component` and need Docker.
 - **Linting and types.** Ruff is configured with every rule enabled, including preview rules; Pyright uses strict mode.
   Run the dedicated training code-check skill before finishing Python changes; its commands explicitly request
   `--group dev`.
 - **Formatting and coverage.** Use the training-specific Ruff formatting and pytest-cov skills; keep these workflows
   separate from the simulator's Kotlin formatting and JaCoCo coverage checks; these commands also explicitly request
   `--group dev`.
-- **Simulator integration.** Treat the simulator REST API as the intended Python boundary. Do not assume a training
-  loop, API client, or reinforcement-learning algorithm exists until it is implemented and documented.
+- **Simulator integration.** Python talks to the simulator only over its REST API, through `SimulatorClient` in
+  `src/mnetcast_training/simulator/`. Do not make HTTP calls elsewhere. When the API changes, change `models.py` with it and
+  run the component tests. Never repeat a committed step without comparing the session's version, as `step` does. Do not
+  assume a training loop or a reinforcement-learning algorithm exists until it is implemented and documented.
 - **Status.** The current package is a scaffold with a placeholder console command, not a working training pipeline.
 - **Plan.** `training/PLAN.md` is the shared memory of the training work. Read it first, work on its next open task, and
   update its status and log in the same change.

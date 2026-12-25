@@ -2,9 +2,8 @@
 
 This Python package is the starting point for training reinforcement-learning agents using the
 [simulator](../simulator/README.md). It is one component of [mnetcast-jungle](../README.md).
-It is currently only a scaffold: the `training` command prints a placeholder, and no training loop, RL algorithm or
-simulator client is implemented yet. For Python integration, the simulator's
-[REST API](../simulator/README.md#rest-api) is the intended boundary. [PLAN.md](PLAN.md) holds the plan and its status.
+It has settings and a client of the simulator's [REST API](../simulator/README.md#rest-api), but the `training` command still
+prints a placeholder, and no training loop or RL algorithm is implemented yet. [PLAN.md](PLAN.md) holds the plan and its status.
 
 Paths here are relative to this directory, `training/`, and commands are run from it.
 
@@ -16,16 +15,20 @@ Python 3.14 is pinned in `.python-version`, because PyTorch Geometric does not w
 uv sync --locked                                                # install runtime dependencies from the lockfile
 uv run training                                                 # run the placeholder training command
 uv sync --locked --group dev                                    # optionally install development tools
-uv run --group dev pytest                                       # run the tests
+uv run --group dev pytest                                       # run the unit tests
+uv run --group dev pytest -m component                          # run the tests against the real simulator; needs Docker
 uv run --group dev ruff check .                                 # lint the code
 uv run --group dev pyright                                      # check types
 uv run --group dev ruff format .                                # format the code
-uv run --group dev pytest --cov=mnetcast_training --cov-report=term-missing # run tests with coverage and show missing lines
+uv run --group dev pytest --cov=mnetcast_training --cov-report=term-missing # run unit tests with coverage and show missing lines
 ```
 
 The `dev` group (pytest, Ruff, Pyright and pytest-cov) is optional and is excluded from ordinary `uv sync` and `uv run`
 commands. Include it explicitly with `--group dev` for each test or quality-check command; plain uv commands may remove
 the development tools from an environment where they were previously installed.
+
+Unit tests are in `tests/unit/`, component tests in `tests/component/`. The component tests build the simulator's image from the current sources, start it in a container with
+[Testcontainers](https://testcontainers-python.readthedocs.io) and remove it afterwards.
 
 **CPU or GPU.** The default install contains PyTorch with CUDA (about 5.5 GB on Linux); it also runs without a GPU. For the
 much smaller CPU build (about 1 GB), add `--extra cpu` to **every** `uv sync` and `uv run`, because a command without it
@@ -56,6 +59,11 @@ the simulator ignores these variables.
 | `PATHS__RUNS` | `runs` | Directory of the runs: settings, metrics, checkpoints and plots |
 | `SIMULATOR__URL` | `http://127.0.0.1:8080` | Address of the simulator, without the API path |
 | `SIMULATOR__PARALLEL_SESSIONS` | `8` | Sessions stepped at the same time |
+| `SIMULATOR__CONNECT_TIMEOUT_SECONDS` | `5.0` | Longest wait for a connection |
+| `SIMULATOR__REQUEST_TIMEOUT_SECONDS` | `60.0` | Longest wait for an answer |
+| `SIMULATOR__CREATE_TIMEOUT_SECONDS` | `300.0` | Longest wait for creating or calibrating a session |
+| `SIMULATOR__RETRIES` | `3` | How often a call that may be repeated is repeated after a failure |
+| `SIMULATOR__RETRY_DELAY_SECONDS` | `0.5` | Wait before each repetition |
 | `SCENARIOS__MIN_ROUTERS`, `SCENARIOS__MAX_ROUTERS` | `12`, `500` | Network sizes accepted |
 | `SCENARIOS__MEAN_INTERFACE_LOAD` | `0.4` | Mean background load of the edge ports, above 0 and at most 1 |
 | `SCENARIOS__RPF_OVERRIDES` | `false` | Offer the RPF override actions |
@@ -64,6 +72,40 @@ the simulator ignores these variables.
 | `MODEL__LAYERS` | `3` | Number of graph layers |
 | `LEARNING__BATCH_SIZE` | `32` | Samples per update |
 | `LEARNING__UPDATES_PER_STEP` | `1.0` | Updates of the network per action carried out in any session; `0.25` is one update every four actions |
+
+## Simulator client
+
+`SimulatorClient` has a typed method for every call the training needs. It expects a running simulator, see
+[Docker image](../simulator/README.md#docker-image):
+
+```python
+from mnetcast_training.settings import load_settings
+from mnetcast_training.simulator.client import SimulatorClient
+from mnetcast_training.simulator.models import CreateSessionRequest, StateRequest, TopologyRequest
+
+request = CreateSessionRequest(
+    topology=TopologyRequest(cluster_count=4, mean_galaxy_size=12, mean_cluster_size=2, seed=11),
+    state=StateRequest(
+        mean_interface_load=0.4,
+        stream_count=100,
+        mean_stream_bandwidth=20_000_000,
+        mean_subscribers_per_stream=6,
+        mean_replication_points_per_stream=2,
+        seed=12,
+    ),
+)
+with SimulatorClient(load_settings().simulator) as client:
+    session = client.create_session(request)
+    try:
+        allowed = client.mask(session.id).mask
+        transition = client.step(session.id, allowed.index(True), version=session.info.version)
+        print(transition.reward.total)
+    finally:
+        client.delete_session(session.id)  # sessions never expire
+```
+
+Failures are subclasses of `SimulatorError`. After a failure without an answer, the client repeats only calls that change
+nothing, `reset`, and steps that the session's version shows were not carried out.
 
 ## License
 

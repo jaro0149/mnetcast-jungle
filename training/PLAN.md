@@ -3,7 +3,7 @@
 The shared memory of the training work. It says what is decided, what is done and what comes next, so that any agent
 can continue without the earlier conversation.
 
-**Now:** dependencies and settings are in place; nothing uses the settings yet. **Next task:** T1.1.
+**Now:** dependencies, settings and the simulator client are in place. **Next task:** T1.2.
 
 ## How to use this file
 
@@ -264,7 +264,7 @@ console), `plot.py`.
 |---|---|---|---|
 | T0.1 | Python 3.14 and dependencies | – | done |
 | T0.2 | Settings | T0.1 | done |
-| T1.1 | Simulator client | T0.2 | todo |
+| T1.1 | Simulator client | T0.2 | done |
 | T1.2 | Session wrapper | T1.1 | todo |
 | T1.3 | Scenario sampler | T1.2 | todo |
 | T1.4 | Reward weights | T1.3 | todo |
@@ -397,7 +397,7 @@ None.
 - **2026-12-25** Added `POST /session/reset` to the simulator, so that several episodes can share one created session (D8, T1.1,
   T1.2). At 524 routers a reset takes 1–2 ms, creating the session 4.4 s; the same episode run three times gave identical
   responses.
-- **2026-12-25** T0.1 done. Locked torch 2.15.0, PyG 2.8.1 and Python 3.14 as in D1. `tests/test_graph_stack.py` passes with the
+- **2026-12-25** T0.1 done. Locked torch 2.15.0, PyG 2.8.1 and Python 3.14 as in D1. `tests/unit/test_graph_stack.py` passes with the
   CUDA build and with the CPU build; the installed CUDA build sees the GPU. The test itself runs on the CPU. PyG has no type
   stubs, so its imports need `# pyright: ignore[reportMissingTypeStubs]` in strict mode. PyG prints a deprecation warning on
   Python 3.14, which is expected.
@@ -406,3 +406,9 @@ None.
   pydantic-settings ignores a variable whose section is misspelled, so `load_settings()` refuses those itself.
 - **2026-12-25** `updates_per_step` accepts fractions (D2), because with 8 sessions the GPU, not the simulator, limits training at
   one update per step, most of all on small networks.
+- **2026-12-25** T1.1 done, with component tests against the real simulator (`tests/component/`, `pytest -m component`), as
+  the owner asked. Testcontainers 4.16 runs the container; it cannot build our image, because the Dockerfile needs
+  BuildKit, so the tests build it with `docker build`. They also confirm that running out of memory looks like a dropped
+  connection. A create, delete or calibration that broke off is not repeated, and neither is a step that timed out, because
+  the simulator may still be working on it. After a create that timed out, a session with an unknown id may be left over
+  (for T1.2).

@@ -11,6 +11,11 @@ runs = "runs"
 [simulator]
 url = "http://127.0.0.1:8080"
 parallel_sessions = 8
+connect_timeout_seconds = 5.0
+request_timeout_seconds = 60.0
+create_timeout_seconds = 300.0
+retries = 3
+retry_delay_seconds = 0.5
 
 [scenarios]
 min_routers = 12

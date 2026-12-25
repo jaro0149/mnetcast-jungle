@@ -10,4 +10,4 @@ component is described in full in its own `README.md`. Put component details the
 
 The OpenCode harness lives in `.opencode/`: `opencode.json` (config), `instructions/` (rules loaded into every
 session) and `skills/` (component workflows for building, testing, benchmarking, formatting, measuring coverage and
-building the Docker image).
+building and running the Docker image).

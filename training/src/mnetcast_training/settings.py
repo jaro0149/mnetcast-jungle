@@ -12,7 +12,17 @@ import os
 from pathlib import Path
 from typing import Annotated, Literal, Self, override
 
-from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, PositiveInt, model_validator
+from pydantic import (
+    AnyHttpUrl,
+    BaseModel,
+    ConfigDict,
+    Field,
+    NonNegativeFloat,
+    NonNegativeInt,
+    PositiveFloat,
+    PositiveInt,
+    model_validator,
+)
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -43,6 +53,11 @@ class SimulatorSettings(Section):
 
     url: AnyHttpUrl = Field(description="Address of the simulator, without the API path")
     parallel_sessions: PositiveInt = Field(description="Sessions stepped at the same time")
+    connect_timeout_seconds: PositiveFloat = Field(description="Longest wait for a connection")
+    request_timeout_seconds: PositiveFloat = Field(description="Longest wait for an answer")
+    create_timeout_seconds: PositiveFloat = Field(description="Longest wait for creating or calibrating a session")
+    retries: NonNegativeInt = Field(description="How often a call that may be repeated is repeated after a failure")
+    retry_delay_seconds: NonNegativeFloat = Field(description="Wait before each repetition")
 
 
 class ScenarioSettings(Section):

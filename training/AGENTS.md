@@ -4,8 +4,8 @@ Python component for developing reinforcement-learning agents against the multic
 
 ## Current status
 
-The package is an initial scaffold: its console command prints a placeholder and there is no learning algorithm or simulator client yet.
-The simulator's REST API is the intended integration boundary for Python, but that integration has not been implemented.
+The package has settings and a client of the simulator's REST API (`src/mnetcast_training/simulator/`). Its console command
+still prints a placeholder, and there is no learning algorithm yet.
 
 `README.md` covers setup, the CPU and GPU builds and the settings.
 

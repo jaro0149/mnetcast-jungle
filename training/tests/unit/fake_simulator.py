@@ -1,0 +1,104 @@
+# Copyright (c) 2026 Jaroslav Tóth
+"""A server on a local port that answers as a test tells it to."""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+from typing import TYPE_CHECKING, Self, override
+
+if TYPE_CHECKING:
+    from types import TracebackType
+
+
+@dataclass(frozen=True)
+class Reply:
+    """One answer; ``dropped`` breaks the connection instead, as the simulator does when it runs out of memory."""
+
+    body: object = None
+    status: int = 200
+    headers: dict[str, str] = field(default_factory=dict[str, str])
+    delay: float = 0
+    dropped: bool = False
+
+
+@dataclass(frozen=True)
+class Request:
+    """One request the server got; ``connection`` is the client's port."""
+
+    call: str
+    session_id: str | None
+    body: object
+    connection: int
+
+
+class FakeSimulator:
+    """Answers the calls in order with the given replies, and records them."""
+
+    def __init__(self, *replies: Reply) -> None:
+        """Start listening on a free port."""
+        remaining = list(replies)
+        requests: list[Request] = []
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def _answer(self) -> None:
+                content = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                requests.append(
+                    Request(
+                        call=f"{self.command} {self.path}",
+                        session_id=self.headers.get("Session-Id"),
+                        body=json.loads(content) if content else None,
+                        connection=self.client_address[1],
+                    )
+                )
+                reply = remaining.pop(0)
+                time.sleep(reply.delay)
+                if reply.dropped:
+                    self.close_connection = True
+                    return
+                payload = reply.body.encode() if isinstance(reply.body, str) else json.dumps(reply.body).encode()
+                self.send_response(reply.status)
+                for name, value in reply.headers.items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            do_GET = do_POST = do_DELETE = _answer  # ruff: ignore[mixed-case-variable-in-class-scope]
+
+            @override
+            def log_message(self, format: str, *args: object) -> None:
+                """Keep the test output clean."""
+
+        self.requests = requests
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_port}"
+        self._thread = Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        self._server.daemon_threads = True
+
+    @property
+    def calls(self) -> list[str]:
+        """The method and path of each request."""
+        return [request.call for request in self.requests]
+
+    def __enter__(self) -> Self:
+        """Start answering.
+
+        Returns:
+            The server.
+
+        """
+        self._thread.start()
+        return self
+
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
+    ) -> None:
+        """Stop the server."""
+        self._server.shutdown()
+        self._server.socket.close()
