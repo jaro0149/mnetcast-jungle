@@ -3,7 +3,7 @@
 The shared memory of the training work. It says what is decided, what is done and what comes next, so that any agent
 can continue without the earlier conversation.
 
-**Now:** planning finished, nothing implemented. **Next task:** T0.1.
+**Now:** Python 3.14 and the dependencies are set up; no training code yet. **Next task:** T0.2.
 
 ## How to use this file
 
@@ -260,7 +260,7 @@ console), `plot.py`.
 
 | Id | Task | Needs | Status |
 |---|---|---|---|
-| T0.1 | Python 3.14 and dependencies | – | todo |
+| T0.1 | Python 3.14 and dependencies | – | done |
 | T0.2 | Settings | T0.1 | todo |
 | T1.1 | Simulator client | T0.2 | todo |
 | T1.2 | Session wrapper | T1.1 | todo |
@@ -394,3 +394,7 @@ None.
 - **2026-12-25** Added `POST /session/reset` to the simulator, so that several episodes can share one created session (D8, T1.1,
   T1.2). At 524 routers a reset takes 1–2 ms, creating the session 4.4 s; the same episode run three times gave identical
   responses.
+- **2026-12-25** T0.1 done. Locked torch 2.15.0, PyG 2.8.1 and Python 3.14 as in D1. `tests/test_graph_stack.py` passes with the
+  CUDA build and with the CPU build; the installed CUDA build sees the GPU. The test itself runs on the CPU. PyG has no type
+  stubs, so its imports need `# pyright: ignore[reportMissingTypeStubs]` in strict mode. PyG prints a deprecation warning on
+  Python 3.14, which is expected.

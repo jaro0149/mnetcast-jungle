@@ -381,7 +381,8 @@ The `training/` Python package is the starting point for training reinforcement-
 It is currently only a scaffold: the `training` command prints a placeholder, and no training loop, RL algorithm or
 simulator client is implemented yet. For Python integration, the simulator's REST API is the intended boundary.
 
-Python 3.15 is pinned in `training/.python-version`. Install `uv`, then run from `training/`:
+Python 3.14 is pinned in `training/.python-version`, because PyTorch Geometric does not work with 3.15 yet. Install `uv`, then
+run from `training/`:
 
 ```shell
 uv sync --locked                                                # install runtime dependencies from the lockfile
@@ -397,6 +398,15 @@ uv run --group dev pytest --cov=mnetcast_training --cov-report=term-missing # ru
 The `dev` group (pytest, Ruff, Pyright and pytest-cov) is optional and is excluded from ordinary `uv sync` and `uv run`
 commands. Include it explicitly with `--group dev` for each test or quality-check command; plain uv commands may remove
 the development tools from an environment where they were previously installed.
+
+**CPU or GPU.** The default install contains PyTorch with CUDA (about 5.5 GB on Linux); it also runs without a GPU. For the
+much smaller CPU build (about 1 GB), add `--extra cpu` to **every** `uv sync` and `uv run`, because a command without it
+switches the environment back to the default build:
+
+```shell
+uv sync --locked --extra cpu
+uv run --extra cpu training
+```
 
 ## License
 

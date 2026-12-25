@@ -11,6 +11,11 @@ __pycache__/
 /simulator/.venv/
 /training/.venv/
 
+# Training settings, stored simulator data and runs
+/training/.env
+/training/data/
+/training/runs/
+
 # Training build artifacts
 /training/*.egg-info/
 /training/dist/

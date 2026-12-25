@@ -4,7 +4,11 @@
   reproduce the runtime environment and `uv run` for commands. The `dev` dependency group is optional and is excluded
   by default; explicitly include it with `--group dev` for tests and development tools. Plain sync/run commands may
   remove previously installed development dependencies.
-- **Python version.** Respect the version in `.python-version` and the `requires-python` constraint in `pyproject.toml`.
+- **Python version.** Respect the version in `.python-version` and the `requires-python` constraint in `pyproject.toml`: 3.14,
+  because PyTorch Geometric does not work with 3.15 yet.
+- **PyTorch build.** The default install is the CUDA build, which also runs on a CPU. `--extra cpu` selects the small CPU build
+  and must be passed to every `uv sync` and `uv run`. Keep both extras, `cpu` and `cuda`, in `[tool.uv] conflicts`: without
+  `cuda`, uv gives every install the CPU build. Do not add compiled PyG extensions (`pyg-lib`, `torch-scatter`).
 - **Dependencies.** Keep dependencies lean; make dependency and lockfile changes together and only when needed.
 - **Tests.** Use `uv run --group dev pytest` for the training test suite.
 - **Linting and types.** Ruff is configured with every rule enabled, including preview rules; Pyright uses strict mode.
