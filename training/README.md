@@ -64,6 +64,7 @@ the simulator ignores these variables.
 | `SIMULATOR__CREATE_TIMEOUT_SECONDS` | `300.0` | Longest wait for creating or calibrating a session |
 | `SIMULATOR__RETRIES` | `3` | How often a call that may be repeated is repeated after a failure |
 | `SIMULATOR__RETRY_DELAY_SECONDS` | `0.5` | Wait before each repetition |
+| `SIMULATOR__FORGET_SESSION_AFTER_SECONDS` | `86400.0` | How long later runs look for a session that was asked for and never seen; keep it much longer than a create takes |
 | `SCENARIOS__MIN_ROUTERS`, `SCENARIOS__MAX_ROUTERS` | `12`, `500` | Network sizes accepted |
 | `SCENARIOS__MEAN_INTERFACE_LOAD` | `0.4` | Mean background load of the edge ports, above 0 and at most 1 |
 | `SCENARIOS__RPF_OVERRIDES` | `false` | Offer the RPF override actions |
@@ -75,13 +76,15 @@ the simulator ignores these variables.
 
 ## Simulator client
 
-`SimulatorClient` has a typed method for every call the training needs. It expects a running simulator, see
+`SimulatorClient` has a typed method for every call the training needs, and `SimulatorSessions` opens sessions and deletes
+them afterwards. They expect a running simulator, see
 [Docker image](../simulator/README.md#docker-image):
 
 ```python
 from mnetcast_training.settings import load_settings
 from mnetcast_training.simulator.client import SimulatorClient
 from mnetcast_training.simulator.models import CreateSessionRequest, StateRequest, TopologyRequest
+from mnetcast_training.simulator.session import SimulatorSessions
 
 request = CreateSessionRequest(
     topology=TopologyRequest(cluster_count=4, mean_galaxy_size=12, mean_cluster_size=2, seed=11),
@@ -94,15 +97,20 @@ request = CreateSessionRequest(
         seed=12,
     ),
 )
-with SimulatorClient(load_settings().simulator) as client:
-    session = client.create_session(request)
-    try:
-        allowed = client.mask(session.id).mask
-        transition = client.step(session.id, allowed.index(True), version=session.info.version)
-        print(transition.reward.total)
-    finally:
-        client.delete_session(session.id)  # sessions never expire
+settings = load_settings()
+with SimulatorClient(settings.simulator) as client, SimulatorSessions(client, settings.paths.runs) as sessions:
+    with sessions.open(request) as session:  # reads the topology, the actions and the receivers once
+        for _ in range(2):  # episodes
+            allowed = session.mask().mask
+            print(session.step(allowed.index(True)).reward.total)
+            session.reset()
 ```
+
+**No session is left behind.** Sessions never expire in the simulator, so each run writes the unique names of its sessions
+to a file in `runs/.sessions/` before it creates them. A session is deleted at the end of its block, also after an error.
+If the run is killed, the next run finds its file and deletes the sessions, even one that was still being created. Sessions
+of runs that are still working, and of other programs, are not touched. This needs Linux or macOS, because it uses file
+locks.
 
 Failures are subclasses of `SimulatorError`. After a failure without an answer, the client repeats only calls that change
 nothing, `reset`, and steps that the session's version shows were not carried out.

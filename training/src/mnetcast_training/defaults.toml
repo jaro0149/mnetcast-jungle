@@ -16,6 +16,7 @@ request_timeout_seconds = 60.0
 create_timeout_seconds = 300.0
 retries = 3
 retry_delay_seconds = 0.5
+forget_session_after_seconds = 86400.0
 
 [scenarios]
 min_routers = 12

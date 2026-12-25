@@ -26,6 +26,25 @@ SIMULATOR_DIRECTORY = Path(__file__).parents[3] / "simulator"
 PORT = 8080
 
 
+def settings_for(address: str) -> SimulatorSettings:
+    """Choose short limits for the small networks of the tests.
+
+    Returns:
+        The settings of a client.
+
+    """
+    return SimulatorSettings(
+        url=AnyHttpUrl(address),
+        parallel_sessions=2,
+        connect_timeout_seconds=5,
+        request_timeout_seconds=30,
+        create_timeout_seconds=60,
+        retries=1,
+        retry_delay_seconds=0.1,
+        forget_session_after_seconds=600,
+    )
+
+
 @pytest.fixture(scope="session")
 def simulator_image() -> str:
     """Build the image from the current sources, which is quick when they did not change.
@@ -64,16 +83,7 @@ def start_simulator(simulator_image: str) -> Callable[[str], AbstractContextMana
         )
         with container:
             url = f"http://{container.get_container_host_ip()}:{container.get_exposed_port(PORT)}"
-            settings = SimulatorSettings(
-                url=AnyHttpUrl(url),
-                parallel_sessions=2,
-                connect_timeout_seconds=5,
-                request_timeout_seconds=30,
-                create_timeout_seconds=60,
-                retries=1,
-                retry_delay_seconds=0.1,
-            )
-            with SimulatorClient(settings) as client:
+            with SimulatorClient(settings_for(url)) as client:
                 yield client
 
     return start

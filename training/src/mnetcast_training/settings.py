@@ -58,6 +58,9 @@ class SimulatorSettings(Section):
     create_timeout_seconds: PositiveFloat = Field(description="Longest wait for creating or calibrating a session")
     retries: NonNegativeInt = Field(description="How often a call that may be repeated is repeated after a failure")
     retry_delay_seconds: NonNegativeFloat = Field(description="Wait before each repetition")
+    forget_session_after_seconds: PositiveFloat = Field(
+        description="How long later runs look for a session that was asked for and never seen"
+    )
 
 
 class ScenarioSettings(Section):

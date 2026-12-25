@@ -9,13 +9,8 @@ from typing import TYPE_CHECKING
 import pytest
 
 from mnetcast_training.simulator.errors import SimulatorOutOfMemoryError, SimulatorResponseError
-from mnetcast_training.simulator.models import (
-    CalibrateRequest,
-    CreateSessionRequest,
-    FailureScenario,
-    StateRequest,
-    TopologyRequest,
-)
+from mnetcast_training.simulator.models import CalibrateRequest, FailureScenario
+from tests.component.requests import STREAMS, small_request
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -26,25 +21,8 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.component
 
-STREAMS = 10
 NOT_FOUND = 404
 BAD_REQUEST = 400
-
-
-def _request(cluster_count: int = 1, failure_scenarios: tuple[FailureScenario, ...] = ()) -> CreateSessionRequest:
-    return CreateSessionRequest(
-        topology=TopologyRequest(cluster_count=cluster_count, mean_galaxy_size=12, mean_cluster_size=1, seed=11),
-        state=StateRequest(
-            mean_interface_load=0.4,
-            stream_count=STREAMS,
-            mean_stream_bandwidth=20_000_000,
-            mean_subscribers_per_stream=6,
-            mean_replication_points_per_stream=2,
-            seed=12,
-        ),
-        failure_scenarios=failure_scenarios,
-        settings={"environment": {"actionSpace": {"rpfOverrides": False}}},
-    )
 
 
 @pytest.fixture
@@ -55,7 +33,7 @@ def session(client: SimulatorClient) -> Iterator[Session]:
         The session.
 
     """
-    created = client.create_session(_request())
+    created = client.create_session(small_request())
     yield created
     client.delete_session(created.id)
 
@@ -140,7 +118,7 @@ def test_a_failure_scenario_is_accepted(client: SimulatorClient, session: Sessio
     link = client.topology(session.id).links[0].id
     scenario = FailureScenario(failed_links=(link,), weight=0.5)
 
-    created = client.create_session(_request(failure_scenarios=(scenario,)))
+    created = client.create_session(small_request(failure_scenarios=(scenario,)))
     try:
         assert client.reward(created.id).total <= client.reward(session.id).total
     finally:
@@ -151,7 +129,7 @@ def test_sessions_are_listed_until_deleted(client: SimulatorClient) -> None:
     """Use two sessions from two threads, and delete them."""
 
     def run(_: int) -> str:
-        created = client.create_session(_request())
+        created = client.create_session(small_request())
         client.step(created.id, _allowed(client, created.id, "SetMofrr"), version=0)
         return created.id
 
@@ -171,7 +149,7 @@ def test_refusals_carry_the_simulators_status(client: SimulatorClient, session: 
     with pytest.raises(SimulatorResponseError, match="out of range") as out_of_range:
         client.step(session.id, 1_000_000, version=0)
     with pytest.raises(SimulatorResponseError) as invalid:
-        client.create_session(_request(cluster_count=0))
+        client.create_session(small_request(cluster_count=0))
 
     assert unknown.value.status == NOT_FOUND
     assert out_of_range.value.status == invalid.value.status == BAD_REQUEST
@@ -182,4 +160,4 @@ def test_running_out_of_memory_is_recognised(
 ) -> None:
     """Ask a simulator with a tiny heap for a network that does not fit."""
     with start_simulator("48m") as small, pytest.raises(SimulatorOutOfMemoryError, match="out of memory"):
-        small.create_session(_request(cluster_count=40))
+        small.create_session(small_request(cluster_count=40))

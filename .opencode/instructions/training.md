@@ -24,7 +24,8 @@
   separate from the simulator's Kotlin formatting and JaCoCo coverage checks; these commands also explicitly request
   `--group dev`.
 - **Simulator integration.** Python talks to the simulator only over its REST API, through `SimulatorClient` in
-  `src/mnetcast_training/simulator/`. Do not make HTTP calls elsewhere. When the API changes, change `models.py` with it and
+  `src/mnetcast_training/simulator/`. Do not make HTTP calls elsewhere, and create sessions only with
+  `SimulatorSessions.open`, which deletes them whatever happens. When the API changes, change `models.py` with it and
   run the component tests. Never repeat a committed step without comparing the session's version, as `step` does. Do not
   assume a training loop or a reinforcement-learning algorithm exists until it is implemented and documented.
 - **Status.** The current package is a scaffold with a placeholder console command, not a working training pipeline.

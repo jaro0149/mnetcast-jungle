@@ -3,7 +3,7 @@
 The shared memory of the training work. It says what is decided, what is done and what comes next, so that any agent
 can continue without the earlier conversation.
 
-**Now:** dependencies, settings and the simulator client are in place. **Next task:** T1.2.
+**Now:** dependencies, settings and the simulator client with its sessions are in place. **Next task:** T1.3.
 
 ## How to use this file
 
@@ -265,7 +265,7 @@ console), `plot.py`.
 | T0.1 | Python 3.14 and dependencies | – | done |
 | T0.2 | Settings | T0.1 | done |
 | T1.1 | Simulator client | T0.2 | done |
-| T1.2 | Session wrapper | T1.1 | todo |
+| T1.2 | Session wrapper | T1.1 | done |
 | T1.3 | Scenario sampler | T1.2 | todo |
 | T1.4 | Reward weights | T1.3 | todo |
 | T2.1 | Data store | T1.2 | todo |
@@ -300,7 +300,7 @@ connection during a create is reported as probably out of memory.
 *Also update:* new skill `run-simulator-container`; "Simulator integration" in `instructions/training.md`.
 
 **T1.2 Session wrapper.** Create, read static data (topology, actions, receivers), observe, mask, step, reset, and always
-delete the session, also after an error. Ids are kept in a file so that a crashed run's sessions are deleted at the next
+delete the session, also after an error. Names are kept in a file so that a crashed run's sessions are deleted at the next
 start; sessions of others are never touched.
 *Done when* `GET /sessions` is empty after a normal, a failed and a killed-then-restarted run.
 
@@ -412,3 +412,8 @@ None.
   connection. A create, delete or calibration that broke off is not repeated, and neither is a step that timed out, because
   the simulator may still be working on it. After a create that timed out, a session with an unknown id may be left over
   (for T1.2).
+- **2026-12-25** T1.2 done: `SimulatorSessions` and `NetworkSession`. Changed: the file holds names, not ids. An id is known
+  only after a create that takes seconds, so a run killed or timed out in between could not have cleaned up. The unique
+  name is the topology's name, which `GET /sessions` lists; it does not change the generated network, so leave it out of
+  the scenario id (T2.1). Each run has its own file in `runs/.sessions/` and holds a lock on it, which tells crashed runs
+  from working ones. Component tests kill a run with an open session and during a create.

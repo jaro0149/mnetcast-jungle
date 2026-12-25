@@ -6,12 +6,21 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass, field
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from typing import TYPE_CHECKING, Self, override
 
+from pydantic import AnyHttpUrl
+
+from mnetcast_training.settings import SimulatorSettings
+from mnetcast_training.simulator.client import SimulatorClient
+
 if TYPE_CHECKING:
     from types import TracebackType
+
+RETRIES = 2
+FORGET_AFTER_SECONDS = 1000
 
 
 @dataclass(frozen=True)
@@ -23,6 +32,9 @@ class Reply:
     headers: dict[str, str] = field(default_factory=dict[str, str])
     delay: float = 0
     dropped: bool = False
+
+
+DROPPED = Reply(dropped=True)
 
 
 @dataclass(frozen=True)
@@ -61,7 +73,8 @@ class FakeSimulator:
                 if reply.dropped:
                     self.close_connection = True
                     return
-                payload = reply.body.encode() if isinstance(reply.body, str) else json.dumps(reply.body).encode()
+                text = reply.body if isinstance(reply.body, str) else json.dumps(reply.body)
+                payload = b"" if reply.status == HTTPStatus.NO_CONTENT else text.encode()
                 self.send_response(reply.status)
                 for name, value in reply.headers.items():
                     self.send_header(name, value)
@@ -102,3 +115,42 @@ class FakeSimulator:
         """Stop the server."""
         self._server.shutdown()
         self._server.socket.close()
+
+
+def client_of(url: str, *, timeout: float = 5) -> SimulatorClient:
+    """Make a client that does not wait between repetitions.
+
+    Returns:
+        The client.
+
+    """
+    return SimulatorClient(
+        SimulatorSettings(
+            url=AnyHttpUrl(url),
+            parallel_sessions=1,
+            connect_timeout_seconds=5,
+            request_timeout_seconds=timeout,
+            create_timeout_seconds=timeout,
+            retries=RETRIES,
+            retry_delay_seconds=0,
+            forget_session_after_seconds=FORGET_AFTER_SECONDS,
+        )
+    )
+
+
+def session_info(version: int = 0, name: str = "net") -> dict[str, object]:
+    """Describe a session.
+
+    Returns:
+        The JSON of a ``SessionInfo``.
+
+    """
+    return {
+        "topology": name,
+        "routers": 24,
+        "links": 58,
+        "rendezvousPointCandidates": 4,
+        "streams": 10,
+        "version": version,
+        "calibrated": False,
+    }

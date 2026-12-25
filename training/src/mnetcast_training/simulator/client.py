@@ -61,11 +61,15 @@ class SimulatorClient:  # ruff: ignore[too-many-public-methods]
 
     Every method can raise a `SimulatorError`: `SimulatorResponseError` if the simulator refuses the call, and otherwise
     the class that says what is known about the call.
+
+    Attributes:
+        settings: where the simulator is, and how long and often to try.
+
     """
 
     def __init__(self, settings: SimulatorSettings) -> None:
         """Prepare the client; the first call opens a connection."""
-        self._settings = settings
+        self.settings = settings
         self._timeout = httpx.Timeout(settings.request_timeout_seconds, connect=settings.connect_timeout_seconds)
         self._create_timeout = httpx.Timeout(settings.create_timeout_seconds, connect=settings.connect_timeout_seconds)
         self._http = httpx.Client(
@@ -106,8 +110,12 @@ class SimulatorClient:  # ruff: ignore[too-many-public-methods]
         """
         return _parse(_SESSIONS.validate_json, self._read("GET", "/sessions"))
 
-    def create_session(self, request: CreateSessionRequest) -> Session:
+    def create_session(self, request: CreateSessionRequest, *, name: str | None = None) -> Session:
         """Generate a network and create a session on it, which lives until it is deleted.
+
+        Args:
+            request: what to generate.
+            name: a name for the topology, which `sessions` lists; it does not change what is generated.
 
         Returns:
             The session with its id.
@@ -117,8 +125,11 @@ class SimulatorClient:  # ruff: ignore[too-many-public-methods]
             SimulatorError: if the answer names no session.
 
         """
+        body = request.model_dump(mode="json", by_alias=True)
+        if name is not None:
+            body["topology"]["name"] = name
         try:
-            response = self._send("POST", "/sessions", body=request, timeout=self._create_timeout)
+            response = self._send("POST", "/sessions", body=body, timeout=self._create_timeout)
         except SimulatorConnectionLostError as error:
             message = f"{error}. The simulator probably ran out of memory; give it a larger heap or ask for less"
             raise SimulatorOutOfMemoryError(message) from error
@@ -254,7 +265,7 @@ class SimulatorClient:  # ruff: ignore[too-many-public-methods]
 
         """
         body: dict[str, JsonValue] = {"actionIndex": action_index, "commit": True}
-        attempts_left = self._settings.retries
+        attempts_left = self.settings.retries
         while True:
             try:
                 return _parse(
@@ -268,7 +279,7 @@ class SimulatorClient:  # ruff: ignore[too-many-public-methods]
                 if attempts_left == 0:
                     raise
             attempts_left -= 1
-            time.sleep(self._settings.retry_delay_seconds)
+            time.sleep(self.settings.retry_delay_seconds)
 
     def reset(self, session_id: str) -> SessionInfo:
         """Take the session back to its initial state and version 0; a calibrated reward is kept.
@@ -318,7 +329,7 @@ class SimulatorClient:  # ruff: ignore[too-many-public-methods]
         """
         json = body.model_dump(mode="json", by_alias=True) if isinstance(body, ApiModel) else body
         headers = {} if session_id is None else {SESSION_ID_HEADER: session_id}
-        attempts_left = self._settings.retries
+        attempts_left = self.settings.retries
         while True:
             try:
                 response = self._http.request(
@@ -335,7 +346,7 @@ class SimulatorClient:  # ruff: ignore[too-many-public-methods]
                     raise refusal
                 return response
             attempts_left -= 1
-            time.sleep(self._settings.retry_delay_seconds)
+            time.sleep(self.settings.retry_delay_seconds)
 
 
 def _failure(call: str, error: httpx.TransportError) -> SimulatorError:
