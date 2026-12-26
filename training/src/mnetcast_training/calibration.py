@@ -151,6 +151,45 @@ def calibrate_rewards(settings: Settings, report: Callable[[Measurement], None] 
     The networks depend only on the settings, not on which session is ready first. They are not added to the catalogue
     of training scenarios.
 
+         ┌─────────────────────────────────────────────┐
+    ┌───►│ Create a network from the next seed         │
+    │    │ (`parallel_sessions` at the same time)      │
+    │    └──────────────────────┬──────────────────────┘
+    │                           ▼
+    │                 ┌───────────────────┐ yes
+    │                 │ Size group full?  ├──────► skip it ──┐
+    │                 └─────────┬─────────┘                  │
+    │                           ▼ no                         │
+    │    ┌─────────────────────────────────────────────┐     │
+    │    │ The simulator tries random actions and      │     │
+    │    │ measures the typical change of each term    │     │
+    │    └──────────────────────┬──────────────────────┘     │
+    │                           ▼                            │
+    │ no              ┌───────────────────┐                  │
+    └─────────────────┤ All groups full?  │◄─────────────────┘
+                      └─────────┬─────────┘
+                                ▼ yes
+         ┌─────────────────────────────────────────────┐
+         │ Pool the changes of all networks:           │
+         │ one typical change per term                 │
+         └──────┬───────────────┬───────────────┬──────┘
+                ▼               ▼               ▼
+         ┌─────────────┐ ┌─────────────┐ ┌─────────────┐
+         │ delay       │ │ other terms │ │ switchover, │
+         │             │ │             │ │ or change   │
+         │             │ │             │ │ below       │
+         │             │ │             │ │ `min_change`│
+         ├─────────────┤ ├─────────────┤ ├─────────────┤
+         │ loss weight │ │ share /     │ │ keep the    │
+         │ * its share │ │ typical     │ │ configured  │
+         │ / loss share│ │ change      │ │ weight      │
+         └──────┬──────┘ └──────┬──────┘ └──────┬──────┘
+                └───────────────┼───────────────┘
+                                ▼
+                       `CalibratedRewards`
+
+    If `max_networks` networks do not fill every group, it fails with a `CalibrationError`.
+
     Args:
         settings: the simulator, the scenarios and how to calibrate.
         report: called with each network that counts, as soon as it does.
