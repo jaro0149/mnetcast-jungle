@@ -9,6 +9,7 @@ its value, and a ``.env`` file in the working directory may hold them. The envir
 from __future__ import annotations
 
 import os
+from itertools import pairwise
 from pathlib import Path
 from typing import Annotated, Literal, Self, override
 
@@ -93,6 +94,78 @@ class ScenarioSettings(Section):
         return self
 
 
+class RewardSettings(Section):
+    """Weights of the reward's terms, the same for every session.
+
+    The names are those of the simulator's reward weights. Each must be above 0, because the simulator reports weighted
+    terms: a term with weight 0 could not be recovered from stored data.
+    """
+
+    loss: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(
+        description="Per unit of the viewer-weighted loss rate"
+    )
+    delay: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(
+        description="Per delay budget of delay above the budget"
+    )
+    jitter: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(description="Per delay budget of jitter")
+    efficiency: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(
+        description="Per Gbit/s of multicast traffic on links"
+    )
+    headroom: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(
+        description="Per unit of the highest utilization above the simulator's threshold"
+    )
+    reconfiguration: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(
+        description="Per router that an action changes"
+    )
+    protection: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(
+        description="Per share of viewers that a single failure would cut off"
+    )
+    switchover: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(
+        description="Factor of the loss, delay and jitter right after a failure; unused without failure scenarios"
+    )
+
+
+class RewardShareSettings(Section):
+    """How much a typical action should change the reward through each term; a larger share gives a larger weight.
+
+    The names are those of the reward's terms. `switchover` is missing, because scenarios have no failures to measure.
+    """
+
+    loss: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(description="Share of the loss term")
+    delay: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(description="Share of the delay term")
+    jitter: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(description="Share of the jitter term")
+    efficiency: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(description="Share of the efficiency term")
+    headroom: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(description="Share of the headroom term")
+    reconfiguration: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(
+        description="Share of the reconfiguration term"
+    )
+    protection: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(description="Share of the protection term")
+
+
+class CalibrationSettings(Section):
+    """How `training calibrate` measures networks to derive the reward weights."""
+
+    networks_per_group: PositiveInt = Field(description="Networks measured in each size group")
+    group_boundaries: tuple[PositiveInt, ...] = Field(
+        description="Router counts at which a new size group starts, ascending; the smallest network starts the first"
+    )
+    max_networks: PositiveInt = Field(description="Most networks sampled to fill the groups")
+    walks: PositiveInt = Field(description="Random walks per network")
+    walk_length: PositiveInt = Field(description="States visited per walk")
+    actions_per_state: PositiveInt = Field(description="Actions sampled in every state")
+    min_change: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(
+        description="Smallest typical change, at weight 1, that a term is calibrated on"
+    )
+    shares: RewardShareSettings
+
+    @model_validator(mode="after")
+    def _check_boundaries(self) -> Self:
+        if any(following <= boundary for boundary, following in pairwise(self.group_boundaries)):
+            message = f"group_boundaries must ascend, got {self.group_boundaries}"
+            raise ValueError(message)
+        return self
+
+
 class ModelSettings(Section):
     """Architecture of the network; changing it needs a new run."""
 
@@ -126,6 +199,8 @@ class Settings(BaseSettings):
     paths: PathSettings
     simulator: SimulatorSettings
     scenarios: ScenarioSettings
+    reward: RewardSettings
+    calibration: CalibrationSettings
     model: ModelSettings
     learning: LearningSettings
 

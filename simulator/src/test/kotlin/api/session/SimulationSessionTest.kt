@@ -253,8 +253,9 @@ class SimulationSessionTest {
         val overrides =
             calibrationOf(
                 CalibrateRequest(target = 2.5, walks = 3, walkLength = 4, actionsPerState = 7, seed = 9),
-                settings.environment.calibration,
+                settings.environment.calibration.copy(minChange = 0.25),
             )
+        assertEquals(0.25, overrides.minChange, "kept from the settings")
         assertEquals(2.5, overrides.target)
         assertEquals(3, overrides.walks)
         assertEquals(4, overrides.walkLength)

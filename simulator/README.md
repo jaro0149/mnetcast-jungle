@@ -215,8 +215,8 @@ S = θ · Σ_k weight_k · (L_k + D_k + J_k without / W)                  / W   
 **Calibration.** The terms have different units, so the defaults are only a starting point.
 `RewardCalibration` takes random walks from the start state, measures how much a typical
 allowed action changes each term, and sets each weight to `share × target / rms` (target 1).
-A share of 0 turns a term off; a term no sampled action changed keeps its weight and is listed in
-`uncalibrated`. On the benchmark network this takes about 3 s. Calibrate on states like the ones
+A share of 0 turns a term off. A term that the sampled actions did not change, or by less than `minChange` (rms, default 1e-6,
+the precision of the evaluation), keeps its weight and is listed in `uncalibrated`; its measured change is still reported. On the benchmark network this takes about 3 s. Calibrate on states like the ones
 training will see.
 
 ## REST API

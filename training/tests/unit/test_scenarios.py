@@ -65,10 +65,11 @@ def _sampler(
     max_attempts: int = 4,
     catalogue_path: Path | None = None,
 ) -> tuple[ScenarioSampler, _Sessions, ScenarioCatalogue]:
-    settings = load_settings().scenarios.model_copy(update={"max_attempts": max_attempts})
+    defaults = load_settings()
+    settings = defaults.scenarios.model_copy(update={"max_attempts": max_attempts})
     sessions = _Sessions(outcomes)
     catalogue = ScenarioCatalogue(catalogue_path or path / "scenario-catalogue.jsonl")
-    return ScenarioSampler(settings, cast("Any", sessions), catalogue), sessions, catalogue
+    return ScenarioSampler(settings, defaults.reward, cast("Any", sessions), catalogue), sessions, catalogue
 
 
 def _sample_entry(sampler: ScenarioSampler, seed: int, split: ScenarioSplit = ScenarioSplit.TRAINING) -> CatalogueEntry:
@@ -146,6 +147,7 @@ def test_traffic_scales_with_target_and_simulator_settings_are_explicit(tmp_path
         "environment": {
             "actionSpace": {"rpfOverrides": sampler.settings.rpf_overrides},
             "actionMaskLookahead": sampler.settings.mask_lookahead,
+            "rewardWeights": sampler.reward.model_dump(),
         }
     }
 

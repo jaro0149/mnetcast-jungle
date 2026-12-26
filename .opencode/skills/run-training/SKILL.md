@@ -19,4 +19,5 @@ environment back to the default build.
 The `dev` group is not installed by default. Plain sync/run commands can remove it from an existing environment; use
 `uv run --group dev ...` for each test or quality-check command that needs those tools.
 
-The current command only prints a placeholder; no training algorithm or simulator client is implemented yet.
+Without arguments, the command only prints a placeholder; no training algorithm is implemented yet. `uv run training calibrate`
+derives the reward weights, see the skill `calibrate-reward-weights`.

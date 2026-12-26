@@ -30,6 +30,5 @@
   `SimulatorSessions.open`, which deletes them whatever happens. When the API changes, change `models.py` with it and
   run the component tests. Never repeat a committed step without comparing the session's version, as `step` does. Do not
   assume a training loop or a reinforcement-learning algorithm exists until it is implemented and documented.
-- **Status.** The current package is a scaffold with a placeholder console command, not a working training pipeline.
-- **Plan.** `training/PLAN.md` is the shared memory of the training work. Read it first, work on its next open task, and
-  update its status and log in the same change.
+- **Status.** The current package is a scaffold, not a working training pipeline: apart from `training calibrate`, the
+  console command is a placeholder.

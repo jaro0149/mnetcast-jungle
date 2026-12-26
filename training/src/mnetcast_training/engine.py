@@ -50,7 +50,7 @@ class TrainingEngine:
             client = stack.enter_context(SimulatorClient(self.settings.simulator))
             sessions = stack.enter_context(SimulatorSessions(client, self.settings.paths.runs))
             catalogue = ScenarioCatalogue(self.settings.paths.data / CATALOGUE_FILENAME)
-            sampler = ScenarioSampler(self.settings.scenarios, sessions, catalogue)
+            sampler = ScenarioSampler(self.settings.scenarios, self.settings.reward, sessions, catalogue)
         except BaseException:
             with suppress(BaseException):
                 stack.close()

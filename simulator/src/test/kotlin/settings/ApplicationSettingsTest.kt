@@ -57,6 +57,7 @@ class ApplicationSettingsTest {
                     "MNETCAST_ENV_REWARD_SHARES_DELAY" to "0.2",
                     "MNETCAST_ENV_REWARD_CALIBRATION_WALKS" to "4",
                     "MNETCAST_ENV_REWARD_CALIBRATION_SEED" to "42",
+                    "MNETCAST_ENV_REWARD_CALIBRATION_MIN_CHANGE" to "0.001",
                     "MNETCAST_ENV_ROUTING_TIE_BREAK" to "flow_hash",
                     "MNETCAST_ENV_CONTROL_PLANE_EXACT" to "true",
                     "MNETCAST_ENV_ACTION_MASK_LOOKAHEAD" to "true",
@@ -98,6 +99,7 @@ class ApplicationSettingsTest {
         assertEquals(0.2, settings.environment.calibration.shares.delay)
         assertEquals(4, settings.environment.calibration.walks)
         assertEquals(42, settings.environment.calibration.seed)
+        assertEquals(0.001, settings.environment.calibration.minChange)
         assertEquals(EcmpTieBreak.FLOW_HASH, settings.environment.routingTieBreak)
         assertTrue(settings.environment.exactControlPlane)
         assertTrue(settings.environment.actionMaskLookahead)

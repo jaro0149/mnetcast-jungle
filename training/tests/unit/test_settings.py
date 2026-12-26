@@ -14,8 +14,10 @@ from pydantic_settings import SettingsConfigDict
 from mnetcast_training.settings import (
     DEFAULTS_FILE,
     ENV_PREFIX,
+    CalibrationSettings,
     LearningSettings,
     ModelSettings,
+    RewardSettings,
     ScenarioSettings,
     Settings,
     load_settings,
@@ -43,6 +45,8 @@ def test_defaults_file_is_complete() -> None:
 
     assert settings.device == defaults["device"]
     assert settings.scenarios == ScenarioSettings(**defaults["scenarios"])
+    assert settings.reward == RewardSettings(**defaults["reward"])
+    assert settings.calibration == CalibrationSettings(**defaults["calibration"])
     assert settings.model == ModelSettings(**defaults["model"])
     assert settings.learning == LearningSettings(**defaults["learning"])
 
@@ -85,6 +89,10 @@ def test_environment_wins_over_env_file_and_defaults(monkeypatch: pytest.MonkeyP
         ("SCENARIOS__MAX_ATTEMPTS", "0", "scenarios.max_attempts"),
         ("SCENARIOS__MEAN_REPLICATION_POINTS_PER_STREAM", "0.5", "scenarios.mean_replication_points_per_stream"),
         ("SCENARIOS__MIN_ROUTERS", "501", "min_routers"),
+        ("REWARD__EFFICIENCY", "0", "reward.efficiency"),
+        ("REWARD__LOSS", "inf", "reward.loss"),
+        ("CALIBRATION__SHARES__LOSS", "0", "calibration.shares.loss"),
+        ("CALIBRATION__GROUP_BOUNDARIES", "[64, 32]", "group_boundaries must ascend"),
         ("MODEL__HIDEN_SIZE", "128", "model.hiden_size"),
         ("MODLE__HIDDEN_SIZE", "128", "MNETCAST_TRAINING_MODLE__HIDDEN_SIZE"),
     ],

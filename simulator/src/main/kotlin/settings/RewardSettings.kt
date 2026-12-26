@@ -90,7 +90,12 @@ data class RewardShares(
         }
 }
 
-/** Sampling policy for reward calibration, distinct from the topology-specific calibrated result. */
+/**
+ * Sampling policy for reward calibration, distinct from the topology-specific calibrated result.
+ *
+ * @property minChange the smallest typical change of a term, at weight 1, that counts as measured. The default is the relative
+ * precision of the delivery and background evaluations: a smaller change cannot be told from noise.
+ */
 @Serializable
 data class RewardCalibrationSettings(
     val shares: RewardShares = RewardShares(),
@@ -99,15 +104,17 @@ data class RewardCalibrationSettings(
     val walkLength: Int = 5,
     val actionsPerState: Int = 6,
     val seed: Long = 1,
+    val minChange: Double = 1e-6,
 ) {
     init {
         require(target > 0 && target.isFinite()) { "Target must be positive" }
         require(walks > 0 && walkLength > 0 && actionsPerState > 0) {
             "Walks, their length and the actions per state must be positive"
         }
+        require(minChange >= 0 && minChange.isFinite()) { "The smallest change must be finite and not negative" }
     }
 
-    fun create(): RewardCalibration = RewardCalibration(shares, target, walks, walkLength, actionsPerState, seed)
+    fun create(): RewardCalibration = RewardCalibration(shares, target, walks, walkLength, actionsPerState, seed, minChange)
 }
 
 /**

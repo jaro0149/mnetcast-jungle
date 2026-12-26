@@ -62,9 +62,30 @@ class RewardCalibrationTest {
     }
 
     @Test
+    fun `a term that changes by less than the smallest change keeps its weight`() {
+        val env = MulticastEnvironment(topology, initial)
+
+        fun calibrate(minChange: Double) =
+            RewardCalibration(walks = 1, walkLength = 3, actionsPerState = 4, seed = 5, minChange = minChange).calibrate(env, initial)
+        val all = calibrate(0.0)
+        val efficiency = all.change.getValue(RewardTerm.EFFICIENCY)
+        assertTrue(RewardTerm.EFFICIENCY !in all.uncalibrated)
+
+        val above = calibrate(efficiency * 1.01)
+        assertTrue(RewardTerm.EFFICIENCY in above.uncalibrated)
+        assertEquals(env.reward.weights.efficiency, above.weights.efficiency)
+        assertEquals(all.change, above.change, "the measured changes are reported all the same")
+        assertTrue(RewardTerm.RECONFIGURATION !in above.uncalibrated, "larger changes are calibrated")
+
+        assertEquals(all.weights.efficiency, calibrate(efficiency).weights.efficiency, "the smallest change itself counts")
+        assertTrue(RewardTerm.HEADROOM in all.uncalibrated || all.change.getValue(RewardTerm.HEADROOM) > 0, "no change is never scaled")
+    }
+
+    @Test
     fun `shares and sampling must be valid`() {
         assertFailsWith<IllegalArgumentException> { RewardShares(loss = -1.0) }
         assertFailsWith<IllegalArgumentException> { RewardCalibration(target = 0.0) }
         assertFailsWith<IllegalArgumentException> { RewardCalibration(walks = 0) }
+        assertFailsWith<IllegalArgumentException> { RewardCalibration(minChange = -1.0) }
     }
 }

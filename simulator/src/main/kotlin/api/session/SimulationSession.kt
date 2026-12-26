@@ -237,4 +237,5 @@ internal fun calibrationOf(
         walkLength = overrides.walkLength ?: base.walkLength,
         actionsPerState = overrides.actionsPerState ?: base.actionsPerState,
         seed = overrides.seed ?: base.seed,
+        minChange = base.minChange,
     )

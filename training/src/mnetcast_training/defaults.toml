@@ -23,12 +23,44 @@ min_routers = 12
 max_routers = 500
 max_attempts = 64
 mean_interface_load = 0.4
-streams_per_router = 0.2
+streams_per_router = 0.4
 mean_stream_bandwidth_bps = 20000000
 mean_subscribers_per_stream = 6.0
 mean_replication_points_per_stream = 2.0
 rpf_overrides = false
 mask_lookahead = false
+
+# The output of "training calibrate" for the scenarios above. Run it again after changing their traffic.
+# The delay weight is not the calibrated one: it is 0.375 of the loss weight, so that causing loss to cut delay rarely pays.
+[reward]
+loss = 1080.0
+delay = 405.0
+jitter = 824.0
+efficiency = 0.684
+headroom = 21.5
+reconfiguration = 0.0024
+protection = 7.26
+switchover = 1.0
+
+# How "training calibrate" derives the weights above. The shares are the simulator's defaults; min_change is the precision of
+# its evaluation.
+[calibration]
+networks_per_group = 48
+group_boundaries = [32, 64, 128, 256]
+max_networks = 1000
+walks = 4
+walk_length = 5
+actions_per_state = 6
+min_change = 1e-6
+
+[calibration.shares]
+loss = 0.4
+delay = 0.15
+jitter = 0.05
+efficiency = 0.1
+headroom = 0.1
+reconfiguration = 0.05
+protection = 0.1
 
 [model]
 hidden_size = 64

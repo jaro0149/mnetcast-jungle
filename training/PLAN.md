@@ -3,7 +3,7 @@
 The shared memory of the training work. It says what is decided, what is done and what comes next, so that any agent
 can continue without the earlier conversation.
 
-**Now:** dependencies, settings, the simulator client, the scenario sampler and the `TrainingEngine` resource facade are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T1.4.
+**Now:** dependencies, settings, the simulator client, the scenario sampler, calibrated reward weights with the `training calibrate` command, and the `TrainingEngine` resource facade are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T2.1.
 
 ## How to use this file
 
@@ -147,7 +147,13 @@ algorithm. PPO learns only from data its current policy produced, so it would th
   An action then earns what it improved and `NoOp` earns 0, so the agent can learn to stop. The simulator's raw terms
   are stored, so this formula can change later without simulating again.
 - **Reward weights** are the same for every session. Calibrating per session would change the meaning of the reward
-  between topologies without the network seeing it. T1.4 calibrates a sample of sessions and takes the median. Every
+  between topologies without the network seeing it. T1.4 calibrated a sample of sessions, with as many from each size
+  group, and set each weight to `share / rms`, with the simulator's shares and the root mean square over the sampled actions
+  of **all** sessions together. Actions without an effect count as zero. A median of the weights per session does not
+  work: it leaves out the sessions where a term never changed and follows those where it changed by almost nothing.
+  The weights fit the traffic of the scenarios (D8), so run `training calibrate` after changing it.
+  The delay weight is the exception: it is the loss weight times the ratio of the simulator's shares (1,080 × 0.15 / 0.4 = 405),
+  because the calibrated one rewarded some actions that cause loss to cut delay (log of T1.4). Every
   weight must be above 0 (the `efficiency` default is 0), or that term cannot be recovered from the stored data.
 - Failure scenarios (switchover term) start off: each costs one more evaluation per step.
 
@@ -221,6 +227,8 @@ prefix. A task adds the settings its code needs, to both files and the README ta
 - A scenario is a create request with explicit seeds. The sampler draws the size log-uniformly, creates the session and
   rejects results outside 12–500 routers (both limits are settings). Real sizes are kept in a catalogue, so nothing is sampled twice.
 - Every scenario has background traffic (`meanInterfaceLoad` above 0; the value is a setting).
+- 0.4 streams per router. With 0.2 almost no network was congested, so there was hardly any loss to improve; with 1.0 half of
+  the traffic was lost above 255 routers. Changing the background load does not help: 0.4, 0.6 and 0.8 gave nearly the same.
 - Three seed sets that never mix: training, validation and test.
 - Curriculum: start small and allow larger networks as training goes on; small ones stay in the mix.
 - Several sessions are stepped in parallel by a thread pool (setting, start with 8). The simulator parallelises little
@@ -233,6 +241,7 @@ prefix. A task adds the settings its code needs, to both files and the README ta
 ### D9. Commands, output and metrics
 
 ```shell
+uv run training calibrate             # derive the reward weights (done, T1.5)
 uv run training train                 # start a run
 uv run training resume [RUN]          # continue the last run, or the named one
 uv run training collect               # only fill the data store
@@ -253,7 +262,7 @@ uv run training-plot [RUN]            # draw the metrics (separate script)
 
 ## Module layout
 
-`training/src/mnetcast_training/`: `cli.py`, `settings.py`, `defaults.toml`, `simulator/` (client, response models,
+`training/src/mnetcast_training/`: `cli.py`, `settings.py`, `defaults.toml`, `calibration.py`, `simulator/` (client, response models,
 scenarios), `store/` (writer, reader, replay buffer), `graph/` (observation to `HeteroData`, action table), `model/`
 (network, action heads), `rl/` (agent, loss, exploration, baselines), `run/` (trainer, checkpoint, signals, metrics,
 console), `plot.py`.
@@ -267,7 +276,8 @@ console), `plot.py`.
 | T1.1 | Simulator client | T0.2 | done |
 | T1.2 | Session wrapper | T1.1 | done |
 | T1.3 | Scenario sampler | T1.2 | done |
-| T1.4 | Reward weights | T1.3 | todo |
+| T1.4 | Reward weights | T1.3 | done |
+| T1.5 | `calibrate` command | T1.4 | done |
 | T2.1 | Data store | T1.2 | todo |
 | T2.2 | `collect` command and baselines | T1.3, T1.4, T2.1 | todo |
 | T3.1 | Graph building | T2.1 | todo |
@@ -307,9 +317,14 @@ start; sessions of others are never touched.
 **T1.3 Scenario sampler.** Sizes, seed sets and catalogue as in D8. Stream count grows with size (setting).
 *Done when* a sample of scenarios covers every size group within 12–500, all with background traffic, and the same seed gives the same scenario.
 
-**T1.4 Reward weights.** Calibrate a sample of sessions per size group, compare the weights and put the medians in
+**T1.4 Reward weights.** Calibrate a sample of sessions per size group, compare the weights and put the pooled values (D2) in
 `defaults.toml`.
 *Done when* the values and their spread between sizes are in the log. If the spread is large, reconsider D2.
+
+**T1.5 `calibrate` command.** The calculation of T1.4 as `training calibrate`, with the shares as settings and delay relative to
+loss (D2). In the simulator, do not calibrate a term on a change that is only noise.
+*Done when* the result does not depend on the number of parallel sessions, and a component test calibrates small networks.
+*Also update:* new skill `calibrate-reward-weights`; README.
 
 **T2.1 Data store.** Writer and reader as in D5.
 *Done when* tests cover a round trip, an interrupted write, an added feature and a missing feature.
@@ -437,3 +452,35 @@ None.
   Added a training OpenCode rule requiring diagnostics to be fixed rather than silenced with inline comments.
 - **2026-12-26** Refactored session reads into a shared client base and grouped request body, timeout, and retry policy;
   removed the client Ruff ignores, verified create/calibration timeouts and documented suppressions as a last resort.
+- **2026-12-26** T1.4 done, with two changed decisions, both approved by the owner: 0.4 instead of 0.2 streams per router (D8), and
+  weights pooled over all sampled actions instead of medians per session (D2). At 0.2, loss changed in only 2 of 120
+  sessions and the delay weights ranged from 5 to 1e9. The final calibration used 240 training scenarios, 48 per size group,
+  with 4 walks of 5 states and 6 actions each. The calibration script was temporary; no code was added for it.
+  Pooled weights per size group (–: no sampled action changed the term):
+
+  | Term | 12–31 | 32–63 | 64–127 | 128–255 | 256+ | All | Two halves of the sample | Sessions where it changed |
+  |---|---|---|---|---|---|---|---|---|
+  | loss | – | – | 1.33e6 | 10,300 | 660 | 1,460 | 1,290 / 1,730 | 47 |
+  | delay | 29,200 | 197,000 | 32,200 | 12,900 | 1,950 | 4,260 | 4,000 / 4,570 | 81 |
+  | jitter | 326 | 1,240 | 2,660 | 2,310 | 692 | 639 | 518 / 926 | 240 |
+  | efficiency | 1.09 | 0.567 | 0.671 | 0.622 | 0.754 | 0.688 | 0.670 / 0.708 | 240 |
+  | headroom | 23.4 | 19.4 | 45.0 | 10.9 | 10.9 | 15.1 | 17.4 / 13.5 | 19 |
+  | reconfiguration | 0.00616 | 0.00440 | 0.00281 | 0.00210 | 0.00148 | 0.00236 | 0.00240 / 0.00232 | 240 |
+  | protection | 2.69 | 5.94 | 20.3 | 114 | 380 | 5.51 | 5.20 / 5.89 | 152 |
+
+  Switchover keeps the simulator's 1.0, because there are no failure scenarios. The spread between sizes stays large for loss,
+  delay and protection: loss and delay matter mostly above 255 routers, where the median loss at the start is 9 %, and
+  protection mostly in small networks. Rewards therefore differ in scale between sizes, from below 1 to hundreds; T4.1 has
+  to cope with that. **Delay weight lowered:** at the calibrated 4,260, one budget of extra delay cost more than losing the viewer (1,460),
+  so actions could earn reward by trading loss for delay. Checked by trying 11,150 allowed actions in 61 networks of 64 routers and
+  more: no action left a receiver unreached (0 of 33,069 after the walks), but 13 in 5 networks above 255 routers raised the loss
+  by more than 0.01 percentage points and were still rewarded, all `SetBidirectional` and all because of the delay term. The
+  worst raised the loss by 4.9 points. Walks that took the best action found ended with more loss in 3 networks, by up to 5.8
+  points. Scoring the same actions again gave 10 such actions at 1,460 (worst still 4.9 points), 6 at 547 (worst 0.13 points) and
+  4 at 146; all 23 actions that cut delay without adding loss stay rewarded at 547. The owner chose 547 (D2).
+- **2026-12-26** T1.5 done, asked for by the owner. `training calibrate` replaces the temporary script of T1.4. It takes the first
+  networks of each size group by seed, so the result does not depend on timing: 3 and 6 parallel sessions gave the same output.
+  With the default settings (240 networks) it gave loss 1,080, delay 405, jitter 824, efficiency 0.684, headroom 21.5,
+  reconfiguration 0.0024 and protection 7.26. The owner chose these as the new defaults, so that the command reproduces them; every weight is
+  within a factor of 1.5 of those of T1.4. In the simulator, a term is calibrated only if its typical change
+  is at least `minChange` (new setting, 1e-6, the precision of its evaluation); before, a change of 1e-10 gave a weight of 1e9.

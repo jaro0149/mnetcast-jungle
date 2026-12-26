@@ -68,8 +68,8 @@ fun RewardWeights.withWeight(
  * @property reward a reward function with [weights] and the environment's failure scenarios.
  * @property change per term, the root mean square of the change an action made to it at weight 1 (the switchover
  * term at the calibrated α, β and γ): the scale the weight divides by.
- * @property uncalibrated terms no sampled action changed (or without failure scenarios, the switchover term): they
- * keep the environment's weight.
+ * @property uncalibrated terms the sampled actions changed by less than [RewardCalibration.minChange], or not at all (without
+ * failure scenarios, the switchover term): they keep the environment's weight.
  * @property transitions the number of actions sampled.
  */
 class RewardCalibrationResult(
@@ -93,8 +93,9 @@ class RewardCalibrationResult(
  * 3. sets each term's weight to `share × target / rms(change)`, so that a typical action changes the term by its
  *    [RewardShares] part of [target]. The switchover term is measured last, with the calibrated α, β and γ.
  *
- * A term that no sampled action changed (e.g. headroom in a lightly loaded network) cannot be scaled; it keeps the
- * environment's weight and is listed in [RewardCalibrationResult.uncalibrated]. Calibrate on states like those
+ * A term that the sampled actions did not change (e.g. headroom in a lightly loaded network), or by less than [minChange],
+ * cannot be scaled: dividing by numerical noise would give it a huge weight. It keeps the environment's weight and is listed
+ * in [RewardCalibrationResult.uncalibrated]. Calibrate on states like those
  * training will see: the weights fit the traffic and failures they were measured on.
  *
  * Every sampled action costs an evaluation (and, for router actions, the rebuild of every stream; see
@@ -113,6 +114,7 @@ class RewardCalibrationResult(
  * @property walkLength the states visited per walk.
  * @property actionsPerState the actions sampled in every state.
  * @property seed the seed of the walks.
+ * @property minChange the smallest typical change, at weight 1, that a term is calibrated on.
  */
 class RewardCalibration(
     val shares: RewardShares = RewardShares(),
@@ -121,10 +123,12 @@ class RewardCalibration(
     val walkLength: Int = 5,
     val actionsPerState: Int = 6,
     val seed: Long = 1,
+    val minChange: Double = 1e-6,
 ) {
     init {
         require(target > 0 && target.isFinite()) { "Target must be positive" }
         require(walks > 0 && walkLength > 0 && actionsPerState > 0) { "Walks, their length and the actions per state must be positive" }
+        require(minChange >= 0 && minChange.isFinite()) { "The smallest change must be finite and not negative" }
     }
 
     /** Weights for [environment]'s topology and traffic, measured from [start]. */
@@ -195,7 +199,7 @@ class RewardCalibration(
             change[term] = rms
             when {
                 shares[term] == 0.0 -> weights = weights.withWeight(term, 0.0)
-                rms > 0 && rms.isFinite() -> weights = weights.withWeight(term, shares[term] * target / rms)
+                rms > 0 && rms >= minChange && rms.isFinite() -> weights = weights.withWeight(term, shares[term] * target / rms)
                 else -> uncalibrated += term
             }
         }

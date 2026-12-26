@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from pathlib import Path
     from typing import BinaryIO
 
-    from mnetcast_training.settings import ScenarioSettings
+    from mnetcast_training.settings import RewardSettings, ScenarioSettings
     from mnetcast_training.simulator.session import NetworkSession, SimulatorSessions
 
 CATALOGUE_FILENAME = "scenario-catalogue.jsonl"
@@ -165,9 +165,16 @@ class ScenarioCatalogue:
 class ScenarioSampler:
     """Generate bounded scenarios, open them, and retain every measured candidate."""
 
-    def __init__(self, settings: ScenarioSettings, sessions: SimulatorSessions, catalogue: ScenarioCatalogue) -> None:
-        """Prepare a sampler for one set of validated scenario settings."""
+    def __init__(
+        self,
+        settings: ScenarioSettings,
+        reward: RewardSettings,
+        sessions: SimulatorSessions,
+        catalogue: ScenarioCatalogue,
+    ) -> None:
+        """Prepare a sampler for one set of validated scenario settings and reward weights."""
         self.settings = settings
+        self.reward = reward
         self.sessions = sessions
         self.catalogue = catalogue
 
@@ -223,6 +230,7 @@ class ScenarioSampler:
                 "environment": {
                     "actionSpace": {"rpfOverrides": self.settings.rpf_overrides},
                     "actionMaskLookahead": self.settings.mask_lookahead,
+                    "rewardWeights": self.reward.model_dump(),
                 }
             },
         )

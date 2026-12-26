@@ -2,8 +2,8 @@
 
 This Python package is the starting point for training reinforcement-learning agents using the
 [simulator](../simulator/README.md). It is one component of [mnetcast-jungle](../README.md).
-It has settings and a client of the simulator's [REST API](../simulator/README.md#rest-api), but the `training` command still
-prints a placeholder, and no training loop or RL algorithm is implemented yet. [PLAN.md](PLAN.md) holds the plan and its status.
+It has settings and a client of the simulator's [REST API](../simulator/README.md#rest-api), but the `training` command without
+arguments still prints a placeholder, and no training loop or RL algorithm is implemented yet.
 
 Paths here are relative to this directory, `training/`, and commands are run from it.
 
@@ -49,8 +49,8 @@ underscores separate a section from its value:
 MNETCAST_TRAINING_MODEL__HIDDEN_SIZE=128 uv run training
 ```
 
-A missing or invalid value and a misspelled name are errors that name the setting. The commands do not read the settings yet;
-the simulator ignores these variables.
+A missing or invalid value and a misspelled name are errors that name the setting. `training calibrate` reads the settings; the placeholder does not.
+The simulator ignores these variables.
 
 | Variable, after `MNETCAST_TRAINING_` | Default | What it sets |
 |---|---|---|
@@ -68,12 +68,27 @@ the simulator ignores these variables.
 | `SCENARIOS__MIN_ROUTERS`, `SCENARIOS__MAX_ROUTERS` | `12`, `500` | Network sizes accepted |
 | `SCENARIOS__MAX_ATTEMPTS` | `64` | Maximum candidate requests per sampled scenario |
 | `SCENARIOS__MEAN_INTERFACE_LOAD` | `0.4` | Mean background load of the edge ports, above 0 and at most 1 |
-| `SCENARIOS__STREAMS_PER_ROUTER` | `0.2` | Multicast streams per target router, rounded with a minimum of one |
+| `SCENARIOS__STREAMS_PER_ROUTER` | `0.4` | Multicast streams per target router, rounded with a minimum of one |
 | `SCENARIOS__MEAN_STREAM_BANDWIDTH_BPS` | `20000000` | Mean multicast stream bandwidth in bit/s |
 | `SCENARIOS__MEAN_SUBSCRIBERS_PER_STREAM` | `6.0` | Mean receiver count target per stream |
 | `SCENARIOS__MEAN_REPLICATION_POINTS_PER_STREAM` | `2.0` | Mean replication-point target per stream |
 | `SCENARIOS__RPF_OVERRIDES` | `false` | Offer the RPF override actions |
 | `SCENARIOS__MASK_LOOKAHEAD` | `false` | Mask actions by trying them, which is slow |
+| `REWARD__LOSS` | `1080.0` | Reward weight per unit of the viewer-weighted loss rate |
+| `REWARD__DELAY` | `405.0` | Reward weight per delay budget of delay above the budget |
+| `REWARD__JITTER` | `824.0` | Reward weight per delay budget of jitter |
+| `REWARD__EFFICIENCY` | `0.684` | Reward weight per Gbit/s of multicast traffic on links |
+| `REWARD__HEADROOM` | `21.5` | Reward weight per unit of the highest utilization above the simulator's threshold |
+| `REWARD__RECONFIGURATION` | `0.0024` | Reward weight per router that an action changes |
+| `REWARD__PROTECTION` | `7.26` | Reward weight per share of viewers that a single failure would cut off |
+| `REWARD__SWITCHOVER` | `1.0` | Reward weight of the time right after a failure; unused without failure scenarios |
+| `CALIBRATION__NETWORKS_PER_GROUP` | `48` | Networks that `training calibrate` measures in each size group |
+| `CALIBRATION__GROUP_BOUNDARIES` | `[32, 64, 128, 256]` | Router counts at which a new size group starts |
+| `CALIBRATION__MAX_NETWORKS` | `1000` | Most networks sampled to fill the groups |
+| `CALIBRATION__WALKS`, `CALIBRATION__WALK_LENGTH`, `CALIBRATION__ACTIONS_PER_STATE` | `4`, `5`, `6` | Random walks per network, states per walk and actions sampled per state |
+| `CALIBRATION__MIN_CHANGE` | `1e-6` | Smallest typical change, at weight 1, that a term is calibrated on |
+| `CALIBRATION__SHARES__LOSS`, `…__DELAY`, `…__JITTER`, `…__EFFICIENCY` | `0.4`, `0.15`, `0.05`, `0.1` | How much a typical action should change the reward through each term |
+| `CALIBRATION__SHARES__HEADROOM`, `…__RECONFIGURATION`, `…__PROTECTION` | `0.1`, `0.05`, `0.1` | The same for the other terms |
 | `MODEL__HIDDEN_SIZE` | `64` | Width of the embeddings |
 | `MODEL__LAYERS` | `3` | Number of graph layers |
 | `LEARNING__BATCH_SIZE` | `32` | Samples per update |
@@ -127,6 +142,9 @@ background traffic. The simulator samples the actual size; the sampler records i
 range. `max_routers` optionally narrows the target range and accepted sizes for a curriculum, without removing small networks.
 Attempts are bounded by `SCENARIOS__MAX_ATTEMPTS`.
 
+Every request also carries the reward weights of the `REWARD__*` settings, all above 0, so that a reward means the same in
+every session. They were calibrated for the default traffic, except delay, which is set relative to loss; after changing the `SCENARIOS__*` traffic, [calibrate them again](#reward-weights). They are part of the request's identity.
+
 Pass a `ScenarioSplit` member for `split`, such as `ScenarioSplit.TRAINING`; strings are not accepted by the sampler. In
 `open(seed, split, *, max_routers=None)`, the `*` makes `max_routers` keyword-only: spelling out `max_routers=128`
 avoids an ambiguous positional argument and leaves future options from silently changing the meaning of existing calls.
@@ -157,6 +175,29 @@ so sampling never repeats it, even after a restart. Interrupted or failed reques
 inspect the catalogue before intentionally retrying one. `catalogue.entries` exposes accepted and rejected requests for
 reuse; the session's unique temporary name is not part of the request identity. Catalogue records are frozen Pydantic
 models, validated when loaded and serialized to JSON when appended; the persisted field names remain snake_case.
+
+## Reward weights
+
+`training calibrate` derives the `REWARD__*` weights from networks of every size. It needs a running simulator and takes
+a few minutes with the default settings:
+
+```shell
+uv run training calibrate
+```
+
+It measures how much random allowed actions change each term of the reward, pools the changes of all networks (an action
+without an effect counts as zero), and sets each weight to `share / typical change`. So a term's share says how much a
+typical action should move the reward through it. There are two exceptions:
+
+- **Delay** is the loss weight times the ratio of their shares. With its own calibrated weight, some actions that lose
+  traffic in order to cut delay would be rewarded.
+- **Switchover** keeps its configured weight, because the scenarios have no failures. So does a term that changes by less than
+  `CALIBRATION__MIN_CHANGE`.
+
+The command prints the weights that each size group alone would give, and a `[reward]` section for
+[defaults.toml](src/mnetcast_training/defaults.toml); it changes no file. The same settings and simulator give the same
+result. Expect weights to move by up to a factor of about 2 with other networks, because loss and headroom rarely change. The
+measured networks are not added to the scenario catalogue.
 
 ## License
 
