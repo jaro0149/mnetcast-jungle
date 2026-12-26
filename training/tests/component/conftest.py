@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import shutil
-import subprocess  # ruff: ignore[suspicious-subprocess-import]
+import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -57,7 +57,7 @@ def simulator_image() -> str:
     """
     docker = shutil.which("docker")
     assert docker is not None, "The component tests need the docker command"
-    build = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
+    build = subprocess.run(
         [docker, "build", "--tag", IMAGE, str(SIMULATOR_DIRECTORY)], capture_output=True, text=True, check=False
     )
     assert build.returncode == 0, build.stderr

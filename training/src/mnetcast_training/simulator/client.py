@@ -53,7 +53,7 @@ _STREAMS = TypeAdapter(tuple[Stream, ...])
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 
 
-class SimulatorClient:  # ruff: ignore[too-many-public-methods]
+class SimulatorClient:
     """Typed calls to the simulator, which keep connections open and may be made from several threads.
 
     A call that never reached the simulator is repeated. One that may have reached it is repeated only if that cannot do
@@ -311,7 +311,7 @@ class SimulatorClient:  # ruff: ignore[too-many-public-methods]
         """
         return self._send(method, path, session_id, repeatable=True)
 
-    def _send(  # ruff: ignore[too-many-parameters]
+    def _send(
         self,
         method: str,
         path: str,

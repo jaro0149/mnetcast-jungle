@@ -66,7 +66,12 @@ the simulator ignores these variables.
 | `SIMULATOR__RETRY_DELAY_SECONDS` | `0.5` | Wait before each repetition |
 | `SIMULATOR__FORGET_SESSION_AFTER_SECONDS` | `86400.0` | How long later runs look for a session that was asked for and never seen; keep it much longer than a create takes |
 | `SCENARIOS__MIN_ROUTERS`, `SCENARIOS__MAX_ROUTERS` | `12`, `500` | Network sizes accepted |
+| `SCENARIOS__MAX_ATTEMPTS` | `64` | Maximum candidate requests per sampled scenario |
 | `SCENARIOS__MEAN_INTERFACE_LOAD` | `0.4` | Mean background load of the edge ports, above 0 and at most 1 |
+| `SCENARIOS__STREAMS_PER_ROUTER` | `0.2` | Multicast streams per target router, rounded with a minimum of one |
+| `SCENARIOS__MEAN_STREAM_BANDWIDTH_BPS` | `20000000` | Mean multicast stream bandwidth in bit/s |
+| `SCENARIOS__MEAN_SUBSCRIBERS_PER_STREAM` | `6.0` | Mean receiver count target per stream |
+| `SCENARIOS__MEAN_REPLICATION_POINTS_PER_STREAM` | `2.0` | Mean replication-point target per stream |
 | `SCENARIOS__RPF_OVERRIDES` | `false` | Offer the RPF override actions |
 | `SCENARIOS__MASK_LOOKAHEAD` | `false` | Mask actions by trying them, which is slow |
 | `MODEL__HIDDEN_SIZE` | `64` | Width of the embeddings |
@@ -114,6 +119,44 @@ locks.
 
 Failures are subclasses of `SimulatorError`. After a failure without an answer, the client repeats only calls that change
 nothing, `reset`, and steps that the session's version shows were not carried out.
+
+## Scenario sampler
+
+`ScenarioSampler` draws a target size log-uniformly, scales streams with that target, and creates a session with
+background traffic. The simulator samples the actual size; the sampler records it and rejects sizes outside the configured
+range. `max_routers` optionally narrows the target range and accepted sizes for a curriculum, without removing small networks.
+Attempts are bounded by `SCENARIOS__MAX_ATTEMPTS`.
+
+Pass a `ScenarioSplit` member for `split`, such as `ScenarioSplit.TRAINING`; strings are not accepted by the sampler. In
+`open(seed, split, *, max_routers=None)`, the `*` makes `max_routers` keyword-only: spelling out `max_routers=128`
+avoids an ambiguous positional argument and leaves future options from silently changing the meaning of existing calls.
+
+`TrainingEngine` brings together the configured simulator client, session manager, scenario catalogue and sampler. Its
+resources are available only inside the context; leaving it closes sessions before the client. The catalogue is stored at
+`PATHS__DATA/scenario-catalogue.jsonl`. The lower-level `SimulatorClient`, `SimulatorSessions` and `ScenarioSampler` APIs
+remain available when a run needs different resource ownership.
+
+```python
+from mnetcast_training.engine import TrainingEngine
+from mnetcast_training.settings import load_settings
+from mnetcast_training.simulator.scenarios import ScenarioSplit
+
+with TrainingEngine(load_settings()) as engine:
+    with engine.sampler.open(42, ScenarioSplit.TRAINING, max_routers=128) as sampled:
+        print(sampled.entry.actual_routers, sampled.session.info.streams)
+    # Explicitly reuse a measured request; this is not a new sample.
+    with engine.sessions.open(sampled.entry.request) as session:
+        print(session.info.routers)
+```
+
+`training`, `validation` and `test` use disjoint partitions of the 48 seed bits used by the simulator's Java random
+generator. The same caller seed, split, settings, curriculum ceiling and attempt produce the same request; a fresh
+catalogue and identical simulator produce the same scenario. Sampled requests, their split, target, status and measured
+router count are persisted in the lock-protected JSONL catalogue. Concurrent runs reserve a request before creating it,
+so sampling never repeats it, even after a restart. Interrupted or failed requests remain recorded as pending or failed;
+inspect the catalogue before intentionally retrying one. `catalogue.entries` exposes accepted and rejected requests for
+reuse; the session's unique temporary name is not part of the request identity. Catalogue records are frozen Pydantic
+models, validated when loaded and serialized to JSON when appended; the persisted field names remain snake_case.
 
 ## License
 

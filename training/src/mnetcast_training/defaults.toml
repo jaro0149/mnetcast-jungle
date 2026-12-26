@@ -21,7 +21,12 @@ forget_session_after_seconds = 86400.0
 [scenarios]
 min_routers = 12
 max_routers = 500
+max_attempts = 64
 mean_interface_load = 0.4
+streams_per_router = 0.2
+mean_stream_bandwidth_bps = 20000000
+mean_subscribers_per_stream = 6.0
+mean_replication_points_per_stream = 2.0
 rpf_overrides = false
 mask_lookahead = false
 

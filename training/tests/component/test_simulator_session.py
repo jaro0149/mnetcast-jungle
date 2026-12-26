@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-import subprocess  # ruff: ignore[suspicious-subprocess-import]
+import subprocess
 import sys
 import time
 from contextlib import contextmanager
@@ -24,12 +24,13 @@ pytestmark = pytest.mark.component
 
 SLOW_CLUSTERS = 20  # takes a second or more to create
 CREATE_LIMIT_SECONDS = 30
+OTHER_AND_CURRENT_RUNS = 2
 
 
 @contextmanager
 def _run_to_kill(client: SimulatorClient, runs: Path, *, clusters: int, until: str) -> Generator[None]:
     """Start another run, wait for its message, and kill it at the end of the block."""
-    process = subprocess.Popen(  # ruff: ignore[subprocess-without-shell-equals-true]
+    process = subprocess.Popen(
         [sys.executable, "-m", "tests.component.crashing_run", str(client.settings.url), str(runs), str(clusters)],
         cwd=Path(__file__).parents[2],
         stdout=subprocess.PIPE,
@@ -100,8 +101,8 @@ def test_a_killed_run_is_cleaned_up_by_the_next(client: SimulatorClient, tmp_pat
     other = client.create_session(small_request())
     try:
         with _run_to_kill(client, tmp_path, clusters=1, until="open"), SimulatorSessions(client, tmp_path):
-            assert len(client.sessions()) == 2  # ruff: ignore[magic-value-comparison]
-        assert len(client.sessions()) == 2, "the killed run could not delete its session"  # ruff: ignore[magic-value-comparison]
+            assert len(client.sessions()) == OTHER_AND_CURRENT_RUNS
+        assert len(client.sessions()) == OTHER_AND_CURRENT_RUNS, "the killed run could not delete its session"
 
         with SimulatorSessions(client, tmp_path):
             assert [session.id for session in client.sessions()] == [other.id]

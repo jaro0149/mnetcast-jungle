@@ -16,6 +16,7 @@ from mnetcast_training.settings import (
     ENV_PREFIX,
     LearningSettings,
     ModelSettings,
+    ScenarioSettings,
     Settings,
     load_settings,
 )
@@ -41,6 +42,7 @@ def test_defaults_file_is_complete() -> None:
     settings = load_settings()
 
     assert settings.device == defaults["device"]
+    assert settings.scenarios == ScenarioSettings(**defaults["scenarios"])
     assert settings.model == ModelSettings(**defaults["model"])
     assert settings.learning == LearningSettings(**defaults["learning"])
 
@@ -79,6 +81,9 @@ def test_environment_wins_over_env_file_and_defaults(monkeypatch: pytest.MonkeyP
         ("DEVICE", "tpu", "device"),
         ("SIMULATOR__URL", "localhost", "simulator.url"),
         ("SCENARIOS__MEAN_INTERFACE_LOAD", "0", "scenarios.mean_interface_load"),
+        ("SCENARIOS__STREAMS_PER_ROUTER", "0", "scenarios.streams_per_router"),
+        ("SCENARIOS__MAX_ATTEMPTS", "0", "scenarios.max_attempts"),
+        ("SCENARIOS__MEAN_REPLICATION_POINTS_PER_STREAM", "0.5", "scenarios.mean_replication_points_per_stream"),
         ("SCENARIOS__MIN_ROUTERS", "501", "min_routers"),
         ("MODEL__HIDEN_SIZE", "128", "model.hiden_size"),
         ("MODLE__HIDDEN_SIZE", "128", "MNETCAST_TRAINING_MODLE__HIDDEN_SIZE"),

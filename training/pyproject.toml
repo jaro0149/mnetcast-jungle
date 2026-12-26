@@ -72,6 +72,11 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["assert"]
+# Keep narrow exceptions for deliberate API size, deterministic PRNG, and shell-free subprocess use.
+"src/mnetcast_training/simulator/client.py" = ["too-many-public-methods", "too-many-parameters"]
+"src/mnetcast_training/simulator/scenarios.py" = ["suspicious-non-cryptographic-random-usage"]
+"tests/component/conftest.py" = ["suspicious-subprocess-import", "subprocess-without-shell-equals-true"]
+"tests/component/test_simulator_session.py" = ["suspicious-subprocess-import", "subprocess-without-shell-equals-true"]
 
 [tool.pyright]
 include = ["src", "tests"]

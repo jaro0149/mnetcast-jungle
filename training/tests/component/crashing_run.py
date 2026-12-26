@@ -19,7 +19,9 @@ from tests.component.requests import small_request
 if __name__ == "__main__":
     address, runs, clusters = sys.argv[1:]
     with SimulatorClient(settings_for(address)) as client, SimulatorSessions(client, Path(runs)) as sessions:
-        print("creating", flush=True)  # ruff: ignore[print]
+        sys.stdout.write("creating\n")
+        sys.stdout.flush()
         with sessions.open(small_request(cluster_count=int(clusters))):
-            print("open", flush=True)  # ruff: ignore[print]
+            sys.stdout.write("open\n")
+            sys.stdout.flush()
             time.sleep(600)

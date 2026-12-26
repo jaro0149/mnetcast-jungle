@@ -47,58 +47,59 @@ class Request:
     connection: int
 
 
+def _handler_type(requests: list[Request], remaining: list[Reply]) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def answer(self) -> None:
+            content = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            requests.append(
+                Request(
+                    call=f"{self.command} {self.path}",
+                    session_id=self.headers.get("Session-Id"),
+                    body=json.loads(content) if content else None,
+                    connection=self.client_address[1],
+                )
+            )
+            reply = remaining.pop(0)
+            time.sleep(reply.delay)
+            if reply.dropped:
+                self.close_connection = True
+                return
+            try:
+                self.send(reply)
+            except ConnectionError:
+                # A client with a shorter timeout than the delay has hung up, which is what such a test is about.
+                self.close_connection = True
+                if not reply.delay:
+                    raise
+
+        def send(self, reply: Reply) -> None:
+            text = reply.body if isinstance(reply.body, str) else json.dumps(reply.body)
+            payload = b"" if reply.status == HTTPStatus.NO_CONTENT else text.encode()
+            self.send_response(reply.status)
+            for name, value in reply.headers.items():
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        @override
+        def log_message(self, format: str, *args: object) -> None:
+            """Keep the test output clean."""
+
+    for method in ("do_GET", "do_POST", "do_DELETE"):
+        setattr(Handler, method, Handler.answer)
+    return Handler
+
+
 class FakeSimulator:
     """Answers the calls in order with the given replies, and records them."""
 
     def __init__(self, *replies: Reply) -> None:
         """Start listening on a free port."""
-        remaining = list(replies)
-        requests: list[Request] = []
-
-        class Handler(BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
-
-            def _answer(self) -> None:
-                content = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-                requests.append(
-                    Request(
-                        call=f"{self.command} {self.path}",
-                        session_id=self.headers.get("Session-Id"),
-                        body=json.loads(content) if content else None,
-                        connection=self.client_address[1],
-                    )
-                )
-                reply = remaining.pop(0)
-                time.sleep(reply.delay)
-                if reply.dropped:
-                    self.close_connection = True
-                    return
-                try:
-                    self._send(reply)
-                except ConnectionError:
-                    # A client with a shorter timeout than the delay has hung up, which is what such a test is about.
-                    self.close_connection = True
-                    if not reply.delay:
-                        raise
-
-            def _send(self, reply: Reply) -> None:
-                text = reply.body if isinstance(reply.body, str) else json.dumps(reply.body)
-                payload = b"" if reply.status == HTTPStatus.NO_CONTENT else text.encode()
-                self.send_response(reply.status)
-                for name, value in reply.headers.items():
-                    self.send_header(name, value)
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-
-            do_GET = do_POST = do_DELETE = _answer  # ruff: ignore[mixed-case-variable-in-class-scope]
-
-            @override
-            def log_message(self, format: str, *args: object) -> None:
-                """Keep the test output clean."""
-
-        self.requests = requests
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.requests: list[Request] = []
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), _handler_type(self.requests, list(replies)))
         self.url = f"http://127.0.0.1:{self._server.server_port}"
         self._thread = Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self._server.daemon_threads = True

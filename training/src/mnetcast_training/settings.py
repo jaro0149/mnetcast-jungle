@@ -68,8 +68,19 @@ class ScenarioSettings(Section):
 
     min_routers: PositiveInt = Field(description="Smallest network accepted")
     max_routers: PositiveInt = Field(description="Largest network accepted")
+    max_attempts: PositiveInt = Field(description="Maximum generated candidates per sampled scenario")
     mean_interface_load: Annotated[float, Field(gt=0, le=1)] = Field(
         description="Mean background load of the edge ports, above 0 and at most 1"
+    )
+    streams_per_router: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(
+        description="Target number of multicast streams per target router"
+    )
+    mean_stream_bandwidth_bps: PositiveInt = Field(description="Mean bandwidth of a multicast stream, in bit/s")
+    mean_subscribers_per_stream: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(
+        description="Mean receiver count target of a multicast stream"
+    )
+    mean_replication_points_per_stream: Annotated[float, Field(ge=1, allow_inf_nan=False)] = Field(
+        description="Mean replication-point target of a multicast stream"
     )
     rpf_overrides: bool = Field(description="Offer the RPF override actions")
     mask_lookahead: bool = Field(description="Mask actions by trying them, which is slow")

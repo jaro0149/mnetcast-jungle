@@ -3,7 +3,7 @@
 The shared memory of the training work. It says what is decided, what is done and what comes next, so that any agent
 can continue without the earlier conversation.
 
-**Now:** dependencies, settings and the simulator client with its sessions are in place. **Next task:** T1.3.
+**Now:** dependencies, settings, the simulator client, the scenario sampler and the `TrainingEngine` resource facade are in place. **Next task:** T1.4.
 
 ## How to use this file
 
@@ -266,7 +266,7 @@ console), `plot.py`.
 | T0.2 | Settings | T0.1 | done |
 | T1.1 | Simulator client | T0.2 | done |
 | T1.2 | Session wrapper | T1.1 | done |
-| T1.3 | Scenario sampler | T1.2 | todo |
+| T1.3 | Scenario sampler | T1.2 | done |
 | T1.4 | Reward weights | T1.3 | todo |
 | T2.1 | Data store | T1.2 | todo |
 | T2.2 | `collect` command and baselines | T1.3, T1.4, T2.1 | todo |
@@ -399,8 +399,8 @@ None.
   responses.
 - **2026-12-25** T0.1 done. Locked torch 2.15.0, PyG 2.8.1 and Python 3.14 as in D1. `tests/unit/test_graph_stack.py` passes with the
   CUDA build and with the CPU build; the installed CUDA build sees the GPU. The test itself runs on the CPU. PyG has no type
-  stubs, so its imports need `# pyright: ignore[reportMissingTypeStubs]` in strict mode. PyG prints a deprecation warning on
-  Python 3.14, which is expected.
+  stubs, so its test imports the modules dynamically at the third-party boundary. PyG prints a deprecation warning on Python
+  3.14, which is expected.
 - **2026-12-25** T0.2 done. `load_settings()` reads `defaults.toml`, `.env` and the environment. It holds the settings this plan
   already gives a value for; later tasks add theirs (for example ε, learning rate, timeouts, episodes per session).
   pydantic-settings ignores a variable whose section is misspelled, so `load_settings()` refuses those itself.
@@ -417,3 +417,21 @@ None.
   name is the topology's name, which `GET /sessions` lists; it does not change the generated network, so leave it out of
   the scenario id (T2.1). Each run has its own file in `runs/.sessions/` and holds a lock on it, which tells crashed runs
   from working ones. Component tests kill a run with an open session and during a create.
+- **2026-12-26** T1.3 done: `ScenarioSampler` targets sizes log-uniformly, scales streams with size, and records actual
+  sizes in a concurrent, persistent catalogue. Rejected, failed and interrupted creates remain recorded, so sampling does
+  not repeat them; measured requests can be reused explicitly. Training, validation and test seeds occupy disjoint bits
+  within Java's 48-bit random seed. The real-simulator test covers all five size groups, background traffic and repeated
+  seeds.
+- **2026-12-26** Added `TrainingEngine` as a context-managed facade for the configured simulator client, sessions,
+  scenario catalogue and sampler. It closes resources in order and preserves session-startup errors if client cleanup
+  also fails; callers can continue using the lower-level APIs directly.
+- **2026-12-26** Changed `ScenarioRequest` and `CatalogueEntry` to frozen Pydantic models. The JSONL catalogue now
+  validates entries with model JSON parsing and appends model-serialized records while preserving existing snake_case
+  fields, request IDs, and partial-tail recovery.
+- **2026-12-26** Kept router size grouping in the test suite only and made sampler request generation and catalogue
+  reservation/update helpers private; supported sampler and catalogue reads remain public.
+- **2026-12-26** Restricted sampler split arguments to `ScenarioSplit` members and documented why the curriculum ceiling
+  is keyword-only.
+- **2026-12-26** Removed inline Ruff/Pyright suppression comments, fixed the related test and implementation issues, and
+  kept only narrow file-scoped Ruff exceptions for intentional API shape, deterministic sampling, and safe subprocess use.
+  Added a training OpenCode rule requiring diagnostics to be fixed rather than silenced with inline comments.
