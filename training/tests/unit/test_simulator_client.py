@@ -103,6 +103,41 @@ def test_create_sends_the_request_and_returns_the_id() -> None:
     }
 
 
+def test_create_and_calibration_use_the_create_timeout() -> None:
+    """Use the longer timeout and preserve the calibration request body."""
+    calibration: dict[str, object] = {
+        "weights": {
+            "loss": 1,
+            "delay": 1,
+            "jitter": 1,
+            "efficiency": 1,
+            "headroom": 1,
+            "headroomThreshold": 0,
+            "reconfiguration": 1,
+            "protection": 1,
+            "switchover": 1,
+            "perViewer": False,
+            "maxDelayExcess": 1,
+        },
+        "change": {},
+        "uncalibrated": [],
+        "transitions": 1,
+    }
+    with (
+        FakeSimulator(
+            Reply(session_info(), headers={"Session-Id": "abc"}, delay=0.15),
+            Reply(calibration, delay=0.15),
+        ) as server,
+        client_of(server.url, timeout=0.05, create_timeout=0.5) as client,
+    ):
+        session = client.create_session(REQUEST)
+        result = client.calibrate(session.id, CalibrateRequest(walks=1))
+
+    assert result.transitions == 1
+    assert server.calls == ["POST /api/v1/sessions", "POST /api/v1/session/calibrate"]
+    assert server.requests[-1].body == CalibrateRequest(walks=1).model_dump(mode="json", by_alias=True)
+
+
 def test_calls_name_their_session_and_share_a_connection() -> None:
     """Send the session id in the header, and keep the connection open between calls."""
     table = {"names": ["load"], "rows": 1, "columns": 1, "values": [0.5]}

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Self
 from urllib.parse import quote
@@ -53,19 +54,15 @@ _STREAMS = TypeAdapter(tuple[Stream, ...])
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 
 
-class SimulatorClient:
-    """Typed calls to the simulator, which keep connections open and may be made from several threads.
+@dataclass(frozen=True)
+class _RequestOptions:
+    body: ApiModel | dict[str, JsonValue] | None = None
+    timeout: httpx.Timeout | None = None
+    repeatable: bool = False
 
-    A call that never reached the simulator is repeated. One that may have reached it is repeated only if that cannot do
-    harm: calls that change nothing, `reset`, and a `step` that the session's version shows was not carried out.
 
-    Every method can raise a `SimulatorError`: `SimulatorResponseError` if the simulator refuses the call, and otherwise
-    the class that says what is known about the call.
-
-    Attributes:
-        settings: where the simulator is, and how long and often to try.
-
-    """
+class _SimulatorClientBase:
+    """Shared connection setup and request handling."""
 
     def __init__(self, settings: SimulatorSettings) -> None:
         """Prepare the client; the first call opens a connection."""
@@ -97,47 +94,55 @@ class SimulatorClient:
         """Close the connections; sessions stay alive in the simulator."""
         self._http.close()
 
-    def check_health(self) -> None:
-        """Return if the simulator answers."""
-        self._read("GET", "/health")
-
-    def sessions(self) -> tuple[Session, ...]:
-        """List every live session, also those of other clients.
+    def _read(self, method: str, path: str, session_id: str | None = None) -> httpx.Response:
+        """Make a call that changes nothing.
 
         Returns:
-            The sessions.
+            The successful response.
 
         """
-        return _parse(_SESSIONS.validate_json, self._read("GET", "/sessions"))
+        return self._send(method, path, session_id, options=_RequestOptions(repeatable=True))
 
-    def create_session(self, request: CreateSessionRequest, *, name: str | None = None) -> Session:
-        """Generate a network and create a session on it, which lives until it is deleted.
-
-        Args:
-            request: what to generate.
-            name: a name for the topology, which `sessions` lists; it does not change what is generated.
+    def _send(
+        self,
+        method: str,
+        path: str,
+        session_id: str | None = None,
+        *,
+        options: _RequestOptions | None = None,
+    ) -> httpx.Response:
+        """Make a call, and repeat it if it failed without an answer and that is safe.
 
         Returns:
-            The session with its id.
-
-        Raises:
-            SimulatorOutOfMemoryError: if the connection broke, most likely because the network needs too much memory.
-            SimulatorError: if the answer names no session.
+            The successful response.
 
         """
-        body = request.model_dump(mode="json", by_alias=True)
-        if name is not None:
-            body["topology"]["name"] = name
-        try:
-            response = self._send("POST", "/sessions", body=body, timeout=self._create_timeout)
-        except SimulatorConnectionLostError as error:
-            message = f"{error}. The simulator probably ran out of memory; give it a larger heap or ask for less"
-            raise SimulatorOutOfMemoryError(message) from error
-        session_id = response.headers.get(SESSION_ID_HEADER)
-        if session_id is None:
-            message = f"The simulator created a session without a {SESSION_ID_HEADER} header"
-            raise SimulatorError(message)
-        return Session(id=session_id, info=_parse(SessionInfo.model_validate_json, response))
+        request_options = options or _RequestOptions()
+        body = request_options.body
+        json = body.model_dump(mode="json", by_alias=True) if isinstance(body, ApiModel) else body
+        headers = {} if session_id is None else {SESSION_ID_HEADER: session_id}
+        attempts_left = self.settings.retries
+        while True:
+            try:
+                response = self._http.request(
+                    method, path, headers=headers, json=json, timeout=request_options.timeout or self._timeout
+                )
+            except httpx.TransportError as error:
+                failure = _failure(f"{method} {path}", error)
+                harmless = request_options.repeatable or isinstance(failure, SimulatorUnavailableError)
+                if attempts_left == 0 or not harmless:
+                    raise failure from error
+            else:
+                if not response.is_success:
+                    refusal = _refusal(response)
+                    raise refusal
+                return response
+            attempts_left -= 1
+            time.sleep(self.settings.retry_delay_seconds)
+
+
+class _SessionReadClient(_SimulatorClientBase):
+    """Read endpoints for data belonging to a session."""
 
     def session(self, session_id: str) -> SessionInfo:
         """Read the size and version of a session.
@@ -147,10 +152,6 @@ class SimulatorClient:
 
         """
         return _parse(SessionInfo.model_validate_json, self._read("GET", "/session", session_id))
-
-    def delete_session(self, session_id: str) -> None:
-        """Delete a session and free its memory."""
-        self._send("DELETE", "/session", session_id)
 
     def session_settings(self, session_id: str) -> dict[str, JsonValue]:
         """Read the simulator settings the session was built from.
@@ -236,6 +237,67 @@ class SimulatorClient:
         """
         return _parse(Reward.model_validate_json, self._read("POST", "/session/reward", session_id))
 
+
+class SimulatorClient(_SessionReadClient):
+    """Typed calls to the simulator, which keep connections open and may be made from several threads.
+
+    A call that never reached the simulator is repeated. One that may have reached it is repeated only if that cannot do
+    harm: calls that change nothing, `reset`, and a `step` that the session's version shows was not carried out.
+
+    Every method can raise a `SimulatorError`: `SimulatorResponseError` if the simulator refuses the call, and otherwise
+    the class that says what is known about the call.
+
+    Attributes:
+        settings: where the simulator is, and how long and often to try.
+
+    """
+
+    def check_health(self) -> None:
+        """Return if the simulator answers."""
+        self._read("GET", "/health")
+
+    def sessions(self) -> tuple[Session, ...]:
+        """List every live session, also those of other clients.
+
+        Returns:
+            The sessions.
+
+        """
+        return _parse(_SESSIONS.validate_json, self._read("GET", "/sessions"))
+
+    def create_session(self, request: CreateSessionRequest, *, name: str | None = None) -> Session:
+        """Generate a network and create a session on it, which lives until it is deleted.
+
+        Args:
+            request: what to generate.
+            name: a name for the topology, which `sessions` lists; it does not change what is generated.
+
+        Returns:
+            The session with its id.
+
+        Raises:
+            SimulatorOutOfMemoryError: if the connection broke, most likely because the network needs too much memory.
+            SimulatorError: if the answer names no session.
+
+        """
+        body = request.model_dump(mode="json", by_alias=True)
+        if name is not None:
+            body["topology"]["name"] = name
+        try:
+            response = self._send("POST", "/sessions", options=_RequestOptions(body=body, timeout=self._create_timeout))
+        except SimulatorConnectionLostError as error:
+            message = f"{error}. The simulator probably ran out of memory; give it a larger heap or ask for less"
+            raise SimulatorOutOfMemoryError(message) from error
+        session_id = response.headers.get(SESSION_ID_HEADER)
+        if session_id is None:
+            message = f"The simulator created a session without a {SESSION_ID_HEADER} header"
+            raise SimulatorError(message)
+        return Session(id=session_id, info=_parse(SessionInfo.model_validate_json, response))
+
+    def delete_session(self, session_id: str) -> None:
+        """Delete a session and free its memory."""
+        self._send("DELETE", "/session", session_id)
+
     def try_action(self, session_id: str, action_index: int) -> Transition:
         """Evaluate an action without changing the session.
 
@@ -245,7 +307,8 @@ class SimulatorClient:
         """
         body: dict[str, JsonValue] = {"actionIndex": action_index, "commit": False}
         return _parse(
-            Transition.model_validate_json, self._send("POST", "/session/step", session_id, body=body, repeatable=True)
+            Transition.model_validate_json,
+            self._send("POST", "/session/step", session_id, options=_RequestOptions(body=body, repeatable=True)),
         )
 
     def step(self, session_id: str, action_index: int, *, version: int) -> Transition:
@@ -269,7 +332,8 @@ class SimulatorClient:
         while True:
             try:
                 return _parse(
-                    Transition.model_validate_json, self._send("POST", "/session/step", session_id, body=body)
+                    Transition.model_validate_json,
+                    self._send("POST", "/session/step", session_id, options=_RequestOptions(body=body)),
                 )
             except SimulatorConnectionLostError as error:
                 current = self.session(session_id).version
@@ -289,7 +353,8 @@ class SimulatorClient:
 
         """
         return _parse(
-            SessionInfo.model_validate_json, self._send("POST", "/session/reset", session_id, repeatable=True)
+            SessionInfo.model_validate_json,
+            self._send("POST", "/session/reset", session_id, options=_RequestOptions(repeatable=True)),
         )
 
     def calibrate(self, session_id: str, request: CalibrateRequest) -> Calibration:
@@ -299,54 +364,13 @@ class SimulatorClient:
             The weights.
 
         """
-        response = self._send("POST", "/session/calibrate", session_id, body=request, timeout=self._create_timeout)
+        response = self._send(
+            "POST",
+            "/session/calibrate",
+            session_id,
+            options=_RequestOptions(body=request, timeout=self._create_timeout),
+        )
         return _parse(Calibration.model_validate_json, response)
-
-    def _read(self, method: str, path: str, session_id: str | None = None) -> httpx.Response:
-        """Make a call that changes nothing.
-
-        Returns:
-            The successful response.
-
-        """
-        return self._send(method, path, session_id, repeatable=True)
-
-    def _send(
-        self,
-        method: str,
-        path: str,
-        session_id: str | None = None,
-        *,
-        body: ApiModel | dict[str, JsonValue] | None = None,
-        timeout: httpx.Timeout | None = None,
-        repeatable: bool = False,
-    ) -> httpx.Response:
-        """Make a call, and repeat it if it failed without an answer and that is safe.
-
-        Returns:
-            The successful response.
-
-        """
-        json = body.model_dump(mode="json", by_alias=True) if isinstance(body, ApiModel) else body
-        headers = {} if session_id is None else {SESSION_ID_HEADER: session_id}
-        attempts_left = self.settings.retries
-        while True:
-            try:
-                response = self._http.request(
-                    method, path, headers=headers, json=json, timeout=timeout or self._timeout
-                )
-            except httpx.TransportError as error:
-                failure = _failure(f"{method} {path}", error)
-                harmless = repeatable or isinstance(failure, SimulatorUnavailableError)
-                if attempts_left == 0 or not harmless:
-                    raise failure from error
-            else:
-                if not response.is_success:
-                    refusal = _refusal(response)
-                    raise refusal
-                return response
-            attempts_left -= 1
-            time.sleep(self.settings.retry_delay_seconds)
 
 
 def _failure(call: str, error: httpx.TransportError) -> SimulatorError:

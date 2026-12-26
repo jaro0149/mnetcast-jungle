@@ -127,7 +127,7 @@ class FakeSimulator:
         self._server.socket.close()
 
 
-def client_of(url: str, *, timeout: float = 5) -> SimulatorClient:
+def client_of(url: str, *, timeout: float = 5, create_timeout: float | None = None) -> SimulatorClient:
     """Make a client that does not wait between repetitions.
 
     Returns:
@@ -140,7 +140,7 @@ def client_of(url: str, *, timeout: float = 5) -> SimulatorClient:
             parallel_sessions=1,
             connect_timeout_seconds=5,
             request_timeout_seconds=timeout,
-            create_timeout_seconds=timeout,
+            create_timeout_seconds=timeout if create_timeout is None else create_timeout,
             retries=RETRIES,
             retry_delay_seconds=0,
             forget_session_after_seconds=FORGET_AFTER_SECONDS,

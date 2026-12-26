@@ -18,10 +18,10 @@
 - **Tests.** Unit tests go to `tests/unit/`; run them with `uv run --group dev pytest`. Tests that need the real simulator go to
   `tests/component/` with `pytestmark = pytest.mark.component`; they run only with `-m component` and need Docker.
 - **Linting and types.** Ruff is configured with every rule enabled, including preview rules; Pyright uses strict mode.
-  Do not add inline suppression comments to silence Ruff or Pyright diagnostics: fix the code or typing issue. Use only a
-  narrowly scoped tool configuration for a documented false positive or intentional pattern that cannot reasonably be
-  rewritten. Run the dedicated training code-check skill before finishing Python changes; its commands explicitly request
-  `--group dev`.
+  Fix diagnostics in code first; do not add inline directives or Ruff/Pyright ignore entries just to get a clean check.
+  A new suppression is a last resort only when no reasonable behavior-preserving fix exists; keep it diagnostic-specific,
+  narrowly scoped, and document the reason. Run the dedicated training code-check skill before finishing Python changes;
+  its commands explicitly request `--group dev`.
 - **Formatting and coverage.** Use the training-specific Ruff formatting and pytest-cov skills; keep these workflows
   separate from the simulator's Kotlin formatting and JaCoCo coverage checks; these commands also explicitly request
   `--group dev`.

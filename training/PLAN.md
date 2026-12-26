@@ -3,7 +3,7 @@
 The shared memory of the training work. It says what is decided, what is done and what comes next, so that any agent
 can continue without the earlier conversation.
 
-**Now:** dependencies, settings, the simulator client, the scenario sampler and the `TrainingEngine` resource facade are in place. **Next task:** T1.4.
+**Now:** dependencies, settings, the simulator client, the scenario sampler and the `TrainingEngine` resource facade are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T1.4.
 
 ## How to use this file
 
@@ -435,3 +435,5 @@ None.
 - **2026-12-26** Removed inline Ruff/Pyright suppression comments, fixed the related test and implementation issues, and
   kept only narrow file-scoped Ruff exceptions for intentional API shape, deterministic sampling, and safe subprocess use.
   Added a training OpenCode rule requiring diagnostics to be fixed rather than silenced with inline comments.
+- **2026-12-26** Refactored session reads into a shared client base and grouped request body, timeout, and retry policy;
+  removed the client Ruff ignores, verified create/calibration timeouts and documented suppressions as a last resort.
