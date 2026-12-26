@@ -189,14 +189,19 @@ thresholds. T6.2 revisits this.
 ```
 training/data/                         (ignored by Git)
   scenarios/<scenario-id>/
-    scenario.json                      request, sizes, reward weights, simulator settings, schema version
+    scenario.json                      request without reward weights, sizes, simulator settings, schema version
     static.npz                         links, static features, receivers, action table
   episodes/<scenario-id>/<episode-id>/
     episode.json                       policy, model version, seed, length, truncated or not, feature names
-    steps.npz                          observations, packed masks, actions, all reward terms, metrics
+    steps.npz                          observations, packed masks, actions, all reward terms at weight 1, metrics
 ```
 
-- The scenario id is a hash of the create request, so static data is stored once per scenario.
+- A scenario is a network with its traffic and actions; an episode is one sequence of actions on it, from its initial state.
+- The scenario id is a hash of the create request **without the reward weights**, so static data is stored once per scenario, also
+  after the weights change. The request id of the scenario catalogue leaves them out too.
+- Reward terms are stored at weight 1: the simulator's terms divided by the session's weights when the episode is written. The
+  weights come from the settings when training reads the data, so a change applies to old and new episodes alike. The
+  switchover term still contains the loss, delay and jitter weights after that; settle this before failure scenarios are used.
 - **Raw** observations are stored, not model inputs. A new architecture can derive other inputs from them.
 - Arrays are `.npz` because one observation is up to 0.47 MB of JSON and is read many times during training. Everything
   a person wants to read is JSON.
@@ -326,8 +331,10 @@ loss (D2). In the simulator, do not calibrate a term on a change that is only no
 *Done when* the result does not depend on the number of parallel sessions, and a component test calibrates small networks.
 *Also update:* new skill `calibrate-reward-weights`; README.
 
-**T2.1 Data store.** Writer and reader as in D5.
-*Done when* tests cover a round trip, an interrupted write, an added feature and a missing feature.
+**T2.1 Data store.** Writer and reader as in D5. Take the reward weights out of the catalogue's request id.
+*Done when* tests cover a round trip, an interrupted write, an added feature and a missing feature, and show that other reward
+weights give the same scenario id and the same stored terms.
+*Also update:* README, which says that the weights are part of the request's identity.
 
 **T2.2 `collect` command and baselines.** Run the baseline policies and store their episodes.
 *Done when* a small mixed-size data set is collected, and its size on disk per step and size group is in the log.
@@ -484,3 +491,6 @@ None.
   reconfiguration 0.0024 and protection 7.26. The owner chose these as the new defaults, so that the command reproduces them; every weight is
   within a factor of 1.5 of those of T1.4. In the simulator, a term is calibrated only if its typical change
   is at least `minChange` (new setting, 1e-6, the precision of its evaluation); before, a change of 1e-10 gave a weight of 1e9.
+- **2026-12-26** D5 changed, approved by the owner: reward terms are stored at weight 1, and the weights are left out of the
+  scenario id and the catalogue's request id. Since T1.4 the create request contains the weights, so every change of them would
+  have made known networks look new and stored their static data again. To be implemented in T2.1.
