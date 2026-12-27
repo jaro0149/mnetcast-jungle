@@ -368,3 +368,16 @@ def test_invalid_seed_and_curriculum_bounds_are_rejected(tmp_path: Path, seed: i
     else:
         with pytest.raises(ValueError, match="max_routers"), sampler.open(seed, max_routers=max_routers):
             pytest.fail("An invalid curriculum ceiling must fail before creating a session")
+
+
+def test_other_reward_weights_are_the_same_scenario(tmp_path: Path) -> None:
+    """Know a network again after the weights changed, so that it is not sampled twice."""
+    sampler, sessions, catalogue = _sampler(tmp_path, [40], max_attempts=1)
+    entry = _sample_entry(sampler, 77)
+    reward = sampler.reward.model_copy(update={"loss": 2 * sampler.reward.loss})
+    reweighted = ScenarioSampler(sampler.settings, reward, cast("Any", sessions), catalogue)
+
+    with pytest.raises(ScenarioSamplingError), reweighted.open(77):
+        pytest.fail("The network is in the catalogue already")
+
+    assert [known.request_id for known in catalogue.entries] == [entry.request_id]

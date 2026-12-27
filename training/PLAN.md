@@ -3,7 +3,7 @@
 The shared memory of the training work. It says what is decided, what is done and what comes next, so that any agent
 can continue without the earlier conversation.
 
-**Now:** dependencies, settings, the simulator client, the scenario sampler, calibrated reward weights with the `training calibrate` command, and the `TrainingEngine` resource facade are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T2.1.
+**Now:** dependencies, settings, the simulator client, the scenario sampler, calibrated reward weights with the `training calibrate` command, the data store, and the `TrainingEngine` resource facade are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T2.2.
 
 ## How to use this file
 
@@ -206,7 +206,11 @@ training/data/                         (ignored by Git)
 - Arrays are `.npz` because one observation is up to 0.47 MB of JSON and is read many times during training. Everything
   a person wants to read is JSON.
 - Columns are matched by feature name, so added simulator features do not break old data; a missing one is an error.
-- An episode is written to a temporary directory and renamed, so an interrupted write never leaves a broken episode.
+- Scenarios and episodes are written to `.incomplete/` and renamed, so an interrupted write never leaves a broken one.
+- An episode has one state more than actions. Row 0 of the reward terms and metrics is the initial state.
+- The simulator's own settings shape a network without being in the request. `scenario.json` keeps them, and storing a
+  known scenario again fails if the network or a stored setting differs.
+- Link delays are not in `static.npz`: they are a feature of every observation, divided by `observationDelayScale`.
 - Do not create `.csv` or `.bin` files or `testdata/` directories: some agents may not read them.
 
 ### D6. Suspend and resume
@@ -283,7 +287,7 @@ console), `plot.py`.
 | T1.3 | Scenario sampler | T1.2 | done |
 | T1.4 | Reward weights | T1.3 | done |
 | T1.5 | `calibrate` command | T1.4 | done |
-| T2.1 | Data store | T1.2 | todo |
+| T2.1 | Data store | T1.2 | done |
 | T2.2 | `collect` command and baselines | T1.3, T1.4, T2.1 | todo |
 | T3.1 | Graph building | T2.1 | todo |
 | T3.2 | Network | T3.1 | todo |
@@ -494,3 +498,7 @@ None.
 - **2026-12-26** D5 changed, approved by the owner: reward terms are stored at weight 1, and the weights are left out of the
   scenario id and the catalogue's request id. Since T1.4 the create request contains the weights, so every change of them would
   have made known networks look new and stored their static data again. To be implemented in T2.1.
+- **2026-12-27** T2.1 done: `store/` with `DataStore` and `EpisodeRecorder`. Changed: the recorder carries out the steps itself, so
+  that observation, mask, terms and metrics always belong together; a calibrated session is refused, because its weights are not
+  in its settings. Against the real simulator, the same actions with weights 1 and 3 times the defaults gave one scenario and
+  equal stored terms. Whether a scenario is for training, validation or test is only in the catalogue, under the same id.

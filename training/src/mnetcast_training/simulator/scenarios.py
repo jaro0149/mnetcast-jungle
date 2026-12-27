@@ -14,8 +14,9 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, JsonValue
 
+from mnetcast_training.settings import RewardSettings
 from mnetcast_training.simulator.models import CreateSessionRequest, StateRequest, TopologyRequest
 
 if TYPE_CHECKING:
@@ -23,10 +24,11 @@ if TYPE_CHECKING:
     from pathlib import Path
     from typing import BinaryIO
 
-    from mnetcast_training.settings import RewardSettings, ScenarioSettings
+    from mnetcast_training.settings import ScenarioSettings
     from mnetcast_training.simulator.session import NetworkSession, SimulatorSessions
 
 CATALOGUE_FILENAME = "scenario-catalogue.jsonl"
+_REWARD_WEIGHTS = "rewardWeights"
 _SEED_BITS = 46
 _SEED_MASK = (1 << _SEED_BITS) - 1
 _SIGNED_64 = 1 << 63
@@ -230,12 +232,12 @@ class ScenarioSampler:
                 "environment": {
                     "actionSpace": {"rpfOverrides": self.settings.rpf_overrides},
                     "actionMaskLookahead": self.settings.mask_lookahead,
-                    "rewardWeights": self.reward.model_dump(),
+                    _REWARD_WEIGHTS: self.reward.model_dump(),
                 }
             },
         )
         return ScenarioRequest(
-            request_id=_request_id(request),
+            request_id=scenario_id_of(request),
             target_routers=target,
             split=split,
             seed=seed,
@@ -322,6 +324,57 @@ class ScenarioSampler:
         return ceiling
 
 
+def scenario_id_of(request: CreateSessionRequest) -> str:
+    """Identify what a request generates; the reward weights do not count, because they only score it.
+
+    Returns:
+        A hash of the request.
+
+    """
+    content = request.model_copy(update={"settings": without_reward_weights(request.settings)})
+    serialized = json.dumps(content.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(serialized.encode()).hexdigest()
+
+
+def without_reward_weights(settings: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """Leave the weights of the reward's terms out of simulator settings.
+
+    What else is set with them stays, because it changes the terms themselves, such as the headroom threshold.
+
+    Returns:
+        The other settings.
+
+    """
+    weights = _reward_weights(settings)
+    environment = settings.get("environment")
+    if not weights or not isinstance(environment, dict):
+        return dict(settings)
+    others = {name: value for name, value in weights.items() if name not in RewardSettings.model_fields}
+    remaining = {name: value for name, value in environment.items() if name != _REWARD_WEIGHTS}
+    return {**settings, "environment": {**remaining, _REWARD_WEIGHTS: others} if others else remaining}
+
+
+def session_reward_weights(settings: dict[str, JsonValue]) -> RewardSettings:
+    """Read the weights of the reward's terms from the simulator settings of a session.
+
+    A weight that is missing or 0 fails the validation, because its term could not be recovered from the reward.
+
+    Returns:
+        The weights.
+
+    """
+    weights = _reward_weights(settings)
+    return RewardSettings.model_validate({
+        name: value for name, value in weights.items() if name in RewardSettings.model_fields
+    })
+
+
+def _reward_weights(settings: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    environment = settings.get("environment")
+    weights = environment.get(_REWARD_WEIGHTS) if isinstance(environment, dict) else None
+    return weights if isinstance(weights, dict) else {}
+
+
 def _check_seed(seed: int) -> None:
     if isinstance(seed, bool) or not -(1 << 63) <= seed < _SIGNED_64:
         message = "seed must be a signed 64-bit integer"
@@ -341,11 +394,6 @@ def _partitioned_seed(seed: int, split: ScenarioSplit, purpose: str) -> int:
         & _SEED_MASK
     )
     return value | (partition << _SEED_BITS)
-
-
-def _request_id(request: CreateSessionRequest) -> str:
-    serialized = json.dumps(request.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(serialized.encode()).hexdigest()
 
 
 def _read_entries(handle: BinaryIO) -> dict[str, CatalogueEntry]:

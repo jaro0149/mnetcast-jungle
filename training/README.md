@@ -143,7 +143,9 @@ range. `max_routers` optionally narrows the target range and accepted sizes for 
 Attempts are bounded by `SCENARIOS__MAX_ATTEMPTS`.
 
 Every request also carries the reward weights of the `REWARD__*` settings, all above 0, so that a reward means the same in
-every session. They were calibrated for the default traffic, except delay, which is set relative to loss; after changing the `SCENARIOS__*` traffic, [calibrate them again](#reward-weights). They are part of the request's identity.
+every session. They were calibrated for the default traffic, except delay, which is set relative to loss; after changing
+the `SCENARIOS__*` traffic, [calibrate them again](#reward-weights).
+They are not part of the request's identity: a network stays the same scenario when they change.
 
 Pass a `ScenarioSplit` member for `split`, such as `ScenarioSplit.TRAINING`; strings are not accepted by the sampler. In
 `open(seed, split, *, max_routers=None)`, the `*` makes `max_routers` keyword-only: spelling out `max_routers=128`
@@ -173,8 +175,50 @@ catalogue and identical simulator produce the same scenario. Sampled requests, t
 router count are persisted in the lock-protected JSONL catalogue. Concurrent runs reserve a request before creating it,
 so sampling never repeats it, even after a restart. Interrupted or failed requests remain recorded as pending or failed;
 inspect the catalogue before intentionally retrying one. `catalogue.entries` exposes accepted and rejected requests for
-reuse; the session's unique temporary name is not part of the request identity. Catalogue records are frozen Pydantic
-models, validated when loaded and serialized to JSON when appended; the persisted field names remain snake_case.
+reuse; neither the session's unique temporary name nor the reward weights are part of the request identity.
+Catalogue records are frozen Pydantic models, validated when loaded and serialized to JSON when appended;
+the persisted field names remain snake_case.
+
+## Data store
+
+`DataStore` keeps what the simulator answered, so that any later network can be trained on it without simulating again. A
+**scenario** is a network with its traffic and actions; an **episode** is one sequence of actions on it, from its initial
+state. `EpisodeRecorder` carries out the actions and keeps everything seen on the way:
+
+```python
+from mnetcast_training.engine import TrainingEngine
+from mnetcast_training.settings import load_settings
+from mnetcast_training.store.episode import EpisodeRecorder
+from mnetcast_training.store.store import DataStore
+
+settings = load_settings()
+store = DataStore(settings.paths.data)
+with TrainingEngine(settings) as engine, engine.sampler.open(42, max_routers=64) as sampled:
+    scenario_id = store.add_scenario(sampled.entry.request, sampled.session)
+    recorder = EpisodeRecorder(sampled.session)
+    for _ in range(3):
+        recorder.step(recorder.mask.mask.index(True))  # recorder.observation is what a policy sees
+    episode_id = store.add_episode(scenario_id, recorder.episode(policy="first", seed=0, truncated=True))
+
+episode = store.episode(scenario_id, episode_id)
+print(episode.routers.names, episode.rewards.select(["loss", "delay"]))
+```
+
+```
+data/
+  scenarios/<scenario-id>/scenario.json, static.npz              request, simulator settings; network, receivers, actions
+  episodes/<scenario-id>/<episode-id>/episode.json, steps.npz    policy, length, column names; states, actions, penalties
+```
+
+- An episode has one state more than actions: action `i` leads from state `i` to state `i + 1`.
+- **Penalties are stored without their weights**: the measured value, such as 0.02 for 2 % loss, not 0.02 × 1080 = 21.6.
+  `DataStore` returns them unweighted; multiply by the current `REWARD__*` weights and negate the sum to get the reward. So
+  a changed weight applies to old episodes too. The scenario id leaves the weights out for the same reason.
+- **Columns are read by name** with `select`. Features that the simulator adds do not matter; a missing one is an error.
+- Scenarios and episodes appear only when they are complete. A killed process can leave files in `data/.incomplete/`, which are
+  never read; delete them while nothing is being written.
+- The simulator's own `MNETCAST_*` settings also shape a network, but are not part of the request. If a stored scenario
+  comes out differently after they changed, `add_scenario` refuses it; use another data directory then.
 
 ## Reward weights
 

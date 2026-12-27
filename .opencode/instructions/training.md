@@ -30,5 +30,8 @@
   `SimulatorSessions.open`, which deletes them whatever happens. When the API changes, change `models.py` with it and
   run the component tests. Never repeat a committed step without comparing the session's version, as `step` does. Do not
   assume a training loop or a reinforcement-learning algorithm exists until it is implemented and documented.
+- **Stored data.** Write and read simulator data only through `DataStore` and `EpisodeRecorder` in
+  `src/mnetcast_training/store/`. Penalties are stored at weight 1, and columns are read by name. When the meaning or the
+  layout of stored files changes, raise `SCHEMA_VERSION`; added features do not need it.
 - **Status.** The current package is a scaffold, not a working training pipeline: apart from `training calibrate`, the
   console command is a placeholder.

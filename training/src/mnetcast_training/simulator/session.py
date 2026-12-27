@@ -22,6 +22,8 @@ if TYPE_CHECKING:
     from pathlib import Path
     from types import TracebackType
 
+    from pydantic import JsonValue
+
     from mnetcast_training.simulator.client import SimulatorClient
     from mnetcast_training.simulator.models import (
         ActionMask,
@@ -33,6 +35,8 @@ if TYPE_CHECKING:
         Reward,
         Session,
         SessionInfo,
+        State,
+        Stream,
         StreamDetail,
         Topology,
         Transition,
@@ -63,6 +67,7 @@ class NetworkSession:
         info: the session's size when it was created.
         topology: the network.
         actions: the numbered actions.
+        streams: the streams as they were when the session was created, in the order of the observation's rows.
         receivers: the receivers of each stream, in the order of the observation's stream rows.
 
     """
@@ -73,14 +78,39 @@ class NetworkSession:
         self.info: SessionInfo = session.info
         self.topology: Topology = client.topology(self.id)
         self.actions: ActionSpace = client.actions(self.id)
-        self.receivers = tuple(_receivers(client.stream(self.id, stream.id)) for stream in client.streams(self.id))
+        self.streams: tuple[Stream, ...] = client.streams(self.id)
+        self.receivers = tuple(_receivers(client.stream(self.id, stream.id)) for stream in self.streams)
         self._client = client
         self._version = session.info.version
+        self._calibrated = session.info.calibrated
 
     @property
     def version(self) -> int:
         """The number of steps since the session was created or reset."""
         return self._version
+
+    @property
+    def calibrated(self) -> bool:
+        """Whether the reward weights in use were calibrated, and differ from those in the settings."""
+        return self._calibrated
+
+    def settings(self) -> dict[str, JsonValue]:
+        """Read the simulator settings the session was built from, with the reward weights it started with.
+
+        Returns:
+            The settings as the simulator names them.
+
+        """
+        return self._client.session_settings(self.id)
+
+    def state(self) -> State:
+        """Read the figures of the current state.
+
+        Returns:
+            The figures.
+
+        """
+        return self._client.state(self.id)
 
     def observe(self) -> Observation:
         """Read what an agent sees of the current state.
@@ -148,6 +178,7 @@ class NetworkSession:
             The weights.
 
         """
+        self._calibrated = True  # Also if the answer is lost.
         return self._client.calibrate(self.id, request)
 
 
