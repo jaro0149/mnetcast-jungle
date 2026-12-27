@@ -12,7 +12,7 @@ from rich.table import Table
 
 from mnetcast_training.calibration import TERMS, CalibrationError, calibrate_rewards, pooled_change
 from mnetcast_training.settings import load_settings
-from mnetcast_training.simulator.errors import SimulatorError
+from mnetcast_training.simulator import SimulatorError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

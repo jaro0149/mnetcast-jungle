@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
-SUFFIX = ".jsonl"
+_SUFFIX = ".jsonl"
 
 
 class SessionLedger:
@@ -46,7 +46,7 @@ class SessionLedger:
 
         """
         directory.mkdir(parents=True, exist_ok=True)
-        path = directory / f"{uuid.uuid4()}{SUFFIX}"
+        path = directory / f"{uuid.uuid4()}{_SUFFIX}"
         # Locked under another name first, so that no other run finds it unlocked.
         hidden = path.with_suffix(".new")
         descriptor = os.open(hidden, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_APPEND, 0o600)
@@ -64,7 +64,7 @@ class SessionLedger:
             Each ledger; the caller closes it.
 
         """
-        for path in sorted(directory.glob(f"*{SUFFIX}")):
+        for path in sorted(directory.glob(f"*{_SUFFIX}")):
             try:
                 descriptor = os.open(path, os.O_RDWR | os.O_APPEND)
             except FileNotFoundError:

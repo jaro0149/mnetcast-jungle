@@ -13,16 +13,14 @@ import pytest
 from pydantic import ValidationError
 
 from mnetcast_training.settings import load_settings
-from mnetcast_training.simulator.models import CreateSessionRequest
-from mnetcast_training.simulator.scenarios import (
+from mnetcast_training.simulator import (
     CatalogueEntry,
     CatalogueStatus,
-    ScenarioCatalogue,
-    ScenarioRequest,
-    ScenarioSampler,
+    CreateSessionRequest,
     ScenarioSamplingError,
     ScenarioSplit,
 )
+from mnetcast_training.simulator.scenarios import ScenarioCatalogue, ScenarioRequest, ScenarioSampler
 from tests.scenario_groups import size_group
 
 if TYPE_CHECKING:
@@ -135,19 +133,20 @@ def test_max_routers_is_keyword_only(tmp_path: Path) -> None:
 
 def test_traffic_scales_with_target_and_simulator_settings_are_explicit(tmp_path: Path) -> None:
     """Keep background load enabled and scale multicast streams by the sampled target size."""
+    settings = load_settings()
     sampler, _, _ = _sampler(tmp_path, [40])
     candidate = _sample_entry(sampler, 51)
     state = candidate.request.state
 
     assert candidate.request.topology.seed != state.seed
-    assert state.mean_interface_load == sampler.settings.mean_interface_load > 0
-    assert state.stream_count == max(1, round(candidate.target_routers * sampler.settings.streams_per_router))
-    assert state.mean_stream_bandwidth == sampler.settings.mean_stream_bandwidth_bps
+    assert state.mean_interface_load == settings.scenarios.mean_interface_load > 0
+    assert state.stream_count == max(1, round(candidate.target_routers * settings.scenarios.streams_per_router))
+    assert state.mean_stream_bandwidth == settings.scenarios.mean_stream_bandwidth_bps
     assert candidate.request.settings == {
         "environment": {
-            "actionSpace": {"rpfOverrides": sampler.settings.rpf_overrides},
-            "actionMaskLookahead": sampler.settings.mask_lookahead,
-            "rewardWeights": sampler.reward.model_dump(),
+            "actionSpace": {"rpfOverrides": settings.scenarios.rpf_overrides},
+            "actionMaskLookahead": settings.scenarios.mask_lookahead,
+            "rewardWeights": settings.reward.model_dump(),
         }
     }
 
@@ -227,7 +226,7 @@ def test_scenario_models_round_trip_nested_requests_and_enums(tmp_path: Path) ->
 
 def test_legacy_catalogue_record_loads_and_pydantic_appends_same_schema(tmp_path: Path) -> None:
     """Load the previous JSONL representation and append model-serialized records compatibly."""
-    sampler, _, catalogue = _sampler(tmp_path, [40])
+    sampler, _, _ = _sampler(tmp_path, [40])
     candidate = _scenario_request(_sample_entry(sampler, 98))
     legacy_payload = {
         "request_id": candidate.request_id,
@@ -239,26 +238,27 @@ def test_legacy_catalogue_record_loads_and_pydantic_appends_same_schema(tmp_path
         "status": CatalogueStatus.PENDING.value,
         "actual_routers": None,
     }
-    catalogue.path.parent.mkdir(parents=True, exist_ok=True)
-    catalogue.path.write_text(json.dumps(legacy_payload, sort_keys=True, separators=(",", ":")) + "\n")
+    path = tmp_path / "legacy.jsonl"
+    catalogue = ScenarioCatalogue(path)
+    path.write_text(json.dumps(legacy_payload, sort_keys=True, separators=(",", ":")) + "\n")
 
     (legacy_entry,) = catalogue.entries
     measured_entry = legacy_entry.model_copy(update={"status": CatalogueStatus.ACCEPTED, "actual_routers": 40})
     assert catalogue.update(measured_entry) == measured_entry
-    written_records = [json.loads(line) for line in catalogue.path.read_text().splitlines()]
+    written_records = [json.loads(line) for line in path.read_text().splitlines()]
 
     assert written_records[0] == legacy_payload
     assert set(written_records[1]) == set(legacy_payload)
     assert "cluster_count" in written_records[1]["request"]["topology"]
     assert "clusterCount" not in written_records[1]["request"]["topology"]
-    assert ScenarioCatalogue(catalogue.path).entries == (measured_entry,)
+    assert ScenarioCatalogue(path).entries == (measured_entry,)
 
 
 def test_malformed_complete_catalogue_record_fails_validation(tmp_path: Path) -> None:
     """Do not silently discard a complete but invalid catalogue record."""
-    _, _, catalogue = _sampler(tmp_path, [])
-    catalogue.path.parent.mkdir(parents=True, exist_ok=True)
-    catalogue.path.write_text('{"request_id":"incomplete"}\n')
+    path = tmp_path / "malformed.jsonl"
+    catalogue = ScenarioCatalogue(path)
+    path.write_text('{"request_id":"incomplete"}\n')
 
     with pytest.raises(ValidationError):
         assert len(catalogue.entries) == 0
@@ -320,9 +320,10 @@ def test_catalogue_reservation_is_safe_for_concurrent_samplers(tmp_path: Path) -
 
 def test_partial_catalogue_tail_is_repaired_before_the_next_reservation(tmp_path: Path) -> None:
     """Repair the interrupted final line while preserving complete entries before it."""
-    sampler, _, catalogue = _sampler(tmp_path, [40, 40])
+    path = tmp_path / "interrupted.jsonl"
+    sampler, _, catalogue = _sampler(tmp_path, [40, 40], catalogue_path=path)
     previous = _sample_entry(sampler, 94)
-    with catalogue.path.open("ab") as handle:
+    with path.open("ab") as handle:
         handle.write(b'{"interrupted":')
 
     candidate = _sample_entry(sampler, 95)
@@ -374,8 +375,11 @@ def test_other_reward_weights_are_the_same_scenario(tmp_path: Path) -> None:
     """Know a network again after the weights changed, so that it is not sampled twice."""
     sampler, sessions, catalogue = _sampler(tmp_path, [40], max_attempts=1)
     entry = _sample_entry(sampler, 77)
-    reward = sampler.reward.model_copy(update={"loss": 2 * sampler.reward.loss})
-    reweighted = ScenarioSampler(sampler.settings, reward, cast("Any", sessions), catalogue)
+    settings = load_settings()
+    reward = settings.reward.model_copy(update={"loss": 2 * settings.reward.loss})
+    reweighted = ScenarioSampler(
+        settings.scenarios.model_copy(update={"max_attempts": 1}), reward, cast("Any", sessions), catalogue
+    )
 
     with pytest.raises(ScenarioSamplingError), reweighted.open(77):
         pytest.fail("The network is in the catalogue already")

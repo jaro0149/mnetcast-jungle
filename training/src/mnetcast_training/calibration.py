@@ -17,8 +17,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from mnetcast_training.settings import RewardSettings, RewardShareSettings
+from mnetcast_training.simulator import CalibrateRequest
 from mnetcast_training.simulator.client import SimulatorClient
-from mnetcast_training.simulator.models import CalibrateRequest
 from mnetcast_training.simulator.scenarios import CATALOGUE_FILENAME, ScenarioCatalogue, ScenarioSampler
 from mnetcast_training.simulator.session import SimulatorSessions
 
@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
 
     from mnetcast_training.settings import CalibrationSettings, Settings
+    from mnetcast_training.simulator import ScenarioProvider
 
 TERMS = tuple(RewardShareSettings.model_fields)
 _SIGNIFICANT_DIGITS = 3
@@ -214,7 +215,7 @@ def calibrate_rewards(settings: Settings, report: Callable[[Measurement], None] 
 
 
 def _measure(
-    sampler: ScenarioSampler,
+    sampler: ScenarioProvider,
     groups: tuple[SizeGroup, ...],
     settings: Settings,
     report: Callable[[Measurement], None],

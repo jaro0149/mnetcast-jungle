@@ -42,3 +42,7 @@ class SimulatorResponseError(SimulatorError):
         super().__init__(f"The simulator answered {status}: {message}")
         self.status = status
         self.message = message
+
+
+class ScenarioSamplingError(RuntimeError):
+    """No new candidate in the bounded sampling attempts fit the requested size range."""

@@ -9,16 +9,16 @@ from typing import TYPE_CHECKING, Any, Self
 import numpy as np
 from pydantic import BaseModel, ConfigDict, JsonValue
 
-from mnetcast_training.simulator.models import CreateSessionRequest
+from mnetcast_training.simulator import CreateSessionRequest
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
     from numpy.typing import NDArray
 
-    from mnetcast_training.simulator.session import NetworkSession
+    from mnetcast_training.simulator import NetworkSession
 
-NONE = -1
+_NONE = -1
 
 
 class ScenarioInfo(BaseModel):
@@ -52,7 +52,7 @@ class ScenarioInfo(BaseModel):
 class StaticNetwork:
     """The network, its receivers and its actions as arrays.
 
-    Routers, streams and link directions are named by their row, in the order of the observation's rows; `NONE` stands
+    Routers, streams and link directions are named by their row, in the order of the observation's rows; -1 stands
     for no router or stream. Link delays are left out, because they are a feature of every observation.
 
     Attributes:
@@ -75,7 +75,7 @@ class StaticNetwork:
         action_upstream: per action, the upstream router of an RPF override.
         action_neighbor: per action, the neighbor of an RPF override.
         action_enabled: per action, whether it turns something on (1) or off (0).
-        action_threshold_bps: per action, the SPT threshold; `NONE` in a ``SetSptThreshold`` means "never switch".
+        action_threshold_bps: per action, the SPT threshold; -1 in a ``SetSptThreshold`` means "never switch".
 
     """
 
@@ -122,7 +122,7 @@ class StaticNetwork:
         type_names = sorted({action.type for action in actions})
 
         def router_rows(names: Iterable[str | None]) -> NDArray[np.int32]:
-            return np.array([NONE if name is None else router_row[name] for name in names], np.int32)
+            return np.array([_NONE if name is None else router_row[name] for name in names], np.int32)
 
         return cls(
             router_names=np.array([router.id for router in routers], np.str_),
@@ -143,17 +143,17 @@ class StaticNetwork:
             action_type_names=np.array(type_names, np.str_),
             action_type=np.array([type_names.index(action.type) for action in actions], np.int32),
             action_stream=np.array(
-                [NONE if action.stream_id is None else stream_row[action.stream_id] for action in actions], np.int32
+                [_NONE if action.stream_id is None else stream_row[action.stream_id] for action in actions], np.int32
             ),
             action_router=router_rows(action.router for action in actions),
             action_rendezvous_point=router_rows(action.rendezvous_point for action in actions),
             action_upstream=router_rows(action.upstream for action in actions),
             action_neighbor=router_rows(action.neighbor for action in actions),
             action_enabled=np.array(
-                [NONE if action.enabled is None else int(action.enabled) for action in actions], np.int8
+                [_NONE if action.enabled is None else int(action.enabled) for action in actions], np.int8
             ),
             action_threshold_bps=np.array(
-                [NONE if action.threshold is None else action.threshold for action in actions], np.int64
+                [_NONE if action.threshold is None else action.threshold for action in actions], np.int64
             ),
         )
 

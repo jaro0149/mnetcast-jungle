@@ -7,6 +7,7 @@ import socket
 
 import pytest
 
+from mnetcast_training.simulator import CalibrateRequest, CreateSessionRequest, StateRequest, TopologyRequest
 from mnetcast_training.simulator.errors import (
     SimulatorConnectionLostError,
     SimulatorError,
@@ -16,7 +17,6 @@ from mnetcast_training.simulator.errors import (
     SimulatorUnavailableError,
     StepResultLostError,
 )
-from mnetcast_training.simulator.models import CalibrateRequest, CreateSessionRequest, StateRequest, TopologyRequest
 from tests.unit.fake_simulator import DROPPED, RETRIES, FakeSimulator, Reply, client_of, session_info
 
 HEALTHY = Reply({"status": "ok"})

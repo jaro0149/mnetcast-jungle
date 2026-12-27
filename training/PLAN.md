@@ -502,3 +502,6 @@ None.
   that observation, mask, terms and metrics always belong together; a calibrated session is refused, because its weights are not
   in its settings. Against the real simulator, the same actions with weights 1 and 3 times the defaults gave one scenario and
   equal stored terms. Whether a scenario is for training, validation or test is only in the catalogue, under the same id.
+- **2026-12-27** `simulator` and `store` have explicit interfaces, requested by the owner: `api.py` with `NetworkSession`,
+  `SessionProvider`, `ScenarioProvider` and `DataStore`, exported from the package root. `open_store` chooses the store, today
+  `DirectoryStore` (before: `DataStore` in `store/store.py`). Names that only one module uses are private now.

@@ -12,7 +12,8 @@ from pydantic import AnyHttpUrl
 import mnetcast_training.engine as engine_module
 from mnetcast_training.engine import TrainingEngine
 from mnetcast_training.settings import load_settings
-from mnetcast_training.simulator.scenarios import CATALOGUE_FILENAME, CatalogueStatus, ScenarioCatalogue
+from mnetcast_training.simulator import CatalogueStatus
+from mnetcast_training.simulator.scenarios import CATALOGUE_FILENAME, ScenarioCatalogue
 from tests.unit.fake_simulator import FakeSimulator, Reply, session_info
 
 if TYPE_CHECKING:
@@ -78,8 +79,6 @@ def test_engine_samples_and_reuses_catalogued_request(tmp_path: Path) -> None:
         settings = _settings(server.url, tmp_path)
         with TrainingEngine(settings) as engine:
             assert engine.client.settings == settings.simulator
-            assert engine.catalogue.path == settings.paths.data / CATALOGUE_FILENAME
-            assert engine.sampler.sessions is engine.sessions
             assert (settings.paths.runs / ".sessions").is_dir()
 
             with engine.sampler.open(42) as sampled:
@@ -130,10 +129,10 @@ def test_resources_are_only_available_while_active(tmp_path: Path) -> None:
     with engine:
         with pytest.raises(RuntimeError, match="already active"):
             ExitStack().enter_context(engine)
-        assert engine.sampler.settings == settings.scenarios
+        assert engine.catalogue.entries == ()
 
     with pytest.raises(RuntimeError, match="only inside"):
-        assert engine.sampler.settings == settings.scenarios
+        _ = engine.sampler
 
 
 def test_session_startup_error_is_not_hidden_by_client_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:

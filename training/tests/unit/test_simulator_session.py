@@ -9,10 +9,10 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from mnetcast_training.simulator import CreateSessionRequest, Receiver, StateRequest, TopologyRequest
 from mnetcast_training.simulator.errors import SimulatorError, SimulatorResponseError, SimulatorTimeoutError
 from mnetcast_training.simulator.ledger import SessionLedger
-from mnetcast_training.simulator.models import CreateSessionRequest, StateRequest, TopologyRequest
-from mnetcast_training.simulator.session import LEDGER_DIRECTORY, NAME_PREFIX, Receiver, SimulatorSessions
+from mnetcast_training.simulator.session import SimulatorSessions
 from tests.unit.fake_simulator import DROPPED, FORGET_AFTER_SECONDS, FakeSimulator, Reply, client_of, session_info
 
 if TYPE_CHECKING:
@@ -71,11 +71,11 @@ def _listing(*names: str) -> Reply:
 
 
 def _files(runs: Path) -> list[Path]:
-    return sorted((runs / LEDGER_DIRECTORY).iterdir())
+    return sorted((runs / ".sessions").iterdir())
 
 
 def _crashed_run(runs: Path, simulator: str, *names: str) -> None:
-    ledger = SessionLedger.create(runs / LEDGER_DIRECTORY, simulator)
+    ledger = SessionLedger.create(runs / ".sessions", simulator)
     for name in names:
         ledger.add(name)
     ledger.close(keep=True)
@@ -90,12 +90,12 @@ def test_a_session_is_read_once_and_deleted(tmp_path: Path) -> None:
     ):
         for _ in range(2):
             with sessions.open(REQUEST) as session:
-                assert session.id == "abc"
                 assert session.receivers == ((Receiver("r2", "eth0/1", 5), Receiver("r3", "eth1/0:7", 1)),)
             assert server.calls[-1] == DELETE
 
+    assert {request.session_id for request in server.requests if "/session/" in request.call} == {"abc"}
     creates = [str(request.body) for request in server.requests if request.call == "POST /api/v1/sessions"]
-    assert all(NAME_PREFIX in body for body in creates)
+    assert all("mnetcast-training-" in body for body in creates)
     assert creates[0] != creates[1]
     assert _files(tmp_path) == []
 
@@ -206,7 +206,7 @@ def test_only_sessions_of_crashed_runs_are_deleted(tmp_path: Path) -> None:
         address = str(client.settings.url)
         _crashed_run(tmp_path, address, "crashed")
         _crashed_run(tmp_path, "http://elsewhere/", "working")
-        working = SessionLedger.create(tmp_path / LEDGER_DIRECTORY, address)
+        working = SessionLedger.create(tmp_path / ".sessions", address)
         working.add("working")
         with SimulatorSessions(client, tmp_path):
             pass

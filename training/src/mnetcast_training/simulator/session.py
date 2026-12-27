@@ -6,10 +6,10 @@ from __future__ import annotations
 import logging
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass
 from http import HTTPStatus
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Self, override
 
+from mnetcast_training.simulator.api import NetworkSession, Receiver, SessionProvider
 from mnetcast_training.simulator.errors import (
     SimulatorError,
     SimulatorResponseError,
@@ -42,147 +42,107 @@ if TYPE_CHECKING:
         Transition,
     )
 
-NAME_PREFIX = "mnetcast-training-"
-LEDGER_DIRECTORY = ".sessions"
+_NAME_PREFIX = "mnetcast-training-"
+_LEDGER_DIRECTORY = ".sessions"
 
 _LOGGER = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True)
-class Receiver:
-    """A port where a stream leaves the network, and how many viewers are behind it."""
-
-    router: str
-    interface: str
-    viewers: int
-
-
-class NetworkSession:
-    """One session: what does not change about its network, and the calls of an episode.
-
-    One thread uses a session at a time. After a `SimulatorError` from `step`, call `reset` before going on.
-
-    Attributes:
-        id: the session's id in the simulator.
-        info: the session's size when it was created.
-        topology: the network.
-        actions: the numbered actions.
-        streams: the streams as they were when the session was created, in the order of the observation's rows.
-        receivers: the receivers of each stream, in the order of the observation's stream rows.
-
-    """
+class _RestSession(NetworkSession):
+    """A session behind the REST API; what does not change is read once."""
 
     def __init__(self, client: SimulatorClient, session: Session) -> None:
         """Read what does not change."""
-        self.id = session.id
-        self.info: SessionInfo = session.info
-        self.topology: Topology = client.topology(self.id)
-        self.actions: ActionSpace = client.actions(self.id)
-        self.streams: tuple[Stream, ...] = client.streams(self.id)
-        self.receivers = tuple(_receivers(client.stream(self.id, stream.id)) for stream in self.streams)
+        self._id = session.id
+        self._info = session.info
+        self._topology = client.topology(self._id)
+        self._actions = client.actions(self._id)
+        self._streams = client.streams(self._id)
+        self._receivers = tuple(_receivers(client.stream(self._id, stream.id)) for stream in self._streams)
         self._client = client
         self._version = session.info.version
         self._calibrated = session.info.calibrated
 
     @property
+    @override
+    def info(self) -> SessionInfo:
+        return self._info
+
+    @property
+    @override
+    def topology(self) -> Topology:
+        return self._topology
+
+    @property
+    @override
+    def actions(self) -> ActionSpace:
+        return self._actions
+
+    @property
+    @override
+    def streams(self) -> tuple[Stream, ...]:
+        return self._streams
+
+    @property
+    @override
+    def receivers(self) -> tuple[tuple[Receiver, ...], ...]:
+        return self._receivers
+
+    @property
+    @override
     def version(self) -> int:
-        """The number of steps since the session was created or reset."""
         return self._version
 
     @property
+    @override
     def calibrated(self) -> bool:
-        """Whether the reward weights in use were calibrated, and differ from those in the settings."""
         return self._calibrated
 
+    @override
     def settings(self) -> dict[str, JsonValue]:
-        """Read the simulator settings the session was built from, with the reward weights it started with.
+        return self._client.session_settings(self._id)
 
-        Returns:
-            The settings as the simulator names them.
-
-        """
-        return self._client.session_settings(self.id)
-
+    @override
     def state(self) -> State:
-        """Read the figures of the current state.
+        return self._client.state(self._id)
 
-        Returns:
-            The figures.
-
-        """
-        return self._client.state(self.id)
-
+    @override
     def observe(self) -> Observation:
-        """Read what an agent sees of the current state.
+        return self._client.observe(self._id)
 
-        Returns:
-            The observation.
-
-        """
-        return self._client.observe(self.id)
-
+    @override
     def mask(self) -> ActionMask:
-        """Read which actions are allowed in the current state.
+        return self._client.mask(self._id)
 
-        Returns:
-            The mask.
-
-        """
-        return self._client.mask(self.id)
-
+    @override
     def reward(self) -> Reward:
-        """Read the reward of the current state.
+        return self._client.reward(self._id)
 
-        Returns:
-            The reward, without a reconfiguration term.
-
-        """
-        return self._client.reward(self.id)
-
+    @override
     def try_action(self, action_index: int) -> Transition:
-        """Evaluate an action without carrying it out.
+        return self._client.try_action(self._id, action_index)
 
-        Returns:
-            What the action would lead to.
-
-        """
-        return self._client.try_action(self.id, action_index)
-
+    @override
     def step(self, action_index: int) -> Transition:
-        """Carry out an action.
-
-        Returns:
-            What the action led to.
-
-        Raises:
-            SimulatorError: if the session is not where this object left it, for example because an earlier step that
-                timed out was carried out after all.
-
-        """
-        transition = self._client.step(self.id, action_index, version=self._version)
+        transition = self._client.step(self._id, action_index, version=self._version)
         expected = self._version + 1
         if transition.version != expected:
-            message = f"Session {self.id} is at version {transition.version} instead of {expected}; reset it"
+            message = f"Session {self._id} is at version {transition.version} instead of {expected}; reset it"
             raise SimulatorError(message)
         self._version = transition.version
         return transition
 
+    @override
     def reset(self) -> None:
-        """Go back to the initial state, for the next episode; a calibrated reward is kept."""
-        self._version = self._client.reset(self.id).version
+        self._version = self._client.reset(self._id).version
 
+    @override
     def calibrate(self, request: CalibrateRequest) -> Calibration:
-        """Calibrate the reward weights, and use them from now on.
-
-        Returns:
-            The weights.
-
-        """
         self._calibrated = True  # Also if the answer is lost.
-        return self._client.calibrate(self.id, request)
+        return self._client.calibrate(self._id, request)
 
 
-class SimulatorSessions:
+class SimulatorSessions(SessionProvider):
     """Opens the sessions of one run, and makes sure that none is left in the simulator.
 
     Use it in a ``with`` block, once per run; `open` may be called from several threads. Entering deletes the sessions
@@ -201,7 +161,7 @@ class SimulatorSessions:
 
         """
         self._client = client
-        self._directory = runs / LEDGER_DIRECTORY
+        self._directory = runs / _LEDGER_DIRECTORY
         self._address = str(client.settings.url)
         self._ledger: SessionLedger | None = None
 
@@ -237,6 +197,7 @@ class SimulatorSessions:
         finally:
             ledger.close(keep=keep)
 
+    @override
     @contextmanager
     def open(self, request: CreateSessionRequest) -> Generator[NetworkSession]:
         """Create a session for a ``with`` block, and delete it afterwards, also after an error.
@@ -254,7 +215,7 @@ class SimulatorSessions:
         if ledger is None:
             message = "Open sessions only inside the with block of SimulatorSessions"
             raise RuntimeError(message)
-        name = f"{NAME_PREFIX}{uuid.uuid4()}"
+        name = f"{_NAME_PREFIX}{uuid.uuid4()}"
         ledger.add(name)
         try:
             session = self._client.create_session(request, name=name)
@@ -262,7 +223,7 @@ class SimulatorSessions:
             ledger.remove(name)  # Certainly not created. After any other failure, the session may still appear.
             raise
         try:
-            yield NetworkSession(self._client, session)
+            yield _RestSession(self._client, session)
         finally:
             try:
                 self._delete(session.id)

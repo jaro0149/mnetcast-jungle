@@ -10,8 +10,7 @@ import pytest
 
 from mnetcast_training.settings import RewardSettings, load_settings
 from mnetcast_training.simulator.session import SimulatorSessions
-from mnetcast_training.store.episode import REWARD_TERMS, EpisodeRecorder
-from mnetcast_training.store.store import DataStore
+from mnetcast_training.store import EpisodeRecorder, open_store
 from tests.component.requests import small_request
 
 if TYPE_CHECKING:
@@ -28,7 +27,7 @@ STEPS = 4
 
 def test_same_actions_with_other_weights_store_the_same(client: SimulatorClient, tmp_path: Path) -> None:
     """Fill one scenario with two equal episodes, although their rewards were weighed differently."""
-    store = DataStore(tmp_path / "data")
+    store = open_store(tmp_path / "data")
     defaults: dict[str, float] = load_settings().reward.model_dump()
     with SimulatorSessions(client, tmp_path / "runs") as sessions:
         for factor in (1.0, 3.0):
@@ -53,6 +52,6 @@ def test_same_actions_with_other_weights_store_the_same(client: SimulatorClient,
     np.testing.assert_allclose(first.routers.values, second.routers.values, rtol=1e-6)
     # At weight 1, these terms are figures that the simulator also reports by themselves.
     bandwidth = first.metrics.select(["multicast_link_bandwidth_bps"])[:, 0]
-    np.testing.assert_allclose(first.rewards.values[:, REWARD_TERMS.index("efficiency")], bandwidth / 1e9, rtol=1e-6)
+    np.testing.assert_allclose(first.rewards.select(["efficiency"])[:, 0], bandwidth / 1e9, rtol=1e-6)
     loss = first.metrics.select(["viewer_loss_rate"])[:, 0]
-    np.testing.assert_allclose(first.rewards.values[:, REWARD_TERMS.index("loss")], loss, rtol=1e-6, atol=1e-12)
+    np.testing.assert_allclose(first.rewards.select(["loss"])[:, 0], loss, rtol=1e-6, atol=1e-12)

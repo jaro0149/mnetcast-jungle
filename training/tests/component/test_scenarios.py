@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING
 import pytest
 
 from mnetcast_training.settings import load_settings
-from mnetcast_training.simulator.scenarios import ScenarioCatalogue, ScenarioSampler, ScenarioSplit
+from mnetcast_training.simulator import ScenarioSplit
+from mnetcast_training.simulator.scenarios import ScenarioCatalogue, ScenarioSampler
 from mnetcast_training.simulator.session import SimulatorSessions
 from tests.scenario_groups import size_group
 
@@ -65,7 +66,7 @@ def test_sessions_use_the_configured_reward_weights(client: SimulatorClient, tmp
         catalogue = ScenarioCatalogue(tmp_path / "catalogue.jsonl")
         sampler = ScenarioSampler(settings.scenarios, settings.reward, sessions, catalogue)
         with sampler.open(42, max_routers=64) as sampled:
-            environment = client.session_settings(sampled.session.id)["environment"]
+            environment = sampled.session.settings()["environment"]
 
     assert isinstance(environment, dict)
     weights = environment["rewardWeights"]

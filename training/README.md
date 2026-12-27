@@ -96,15 +96,22 @@ The simulator ignores these variables.
 
 ## Simulator client
 
-`SimulatorClient` has a typed method for every call the training needs, and `SimulatorSessions` opens sessions and deletes
-them afterwards. They expect a running simulator, see
-[Docker image](../simulator/README.md#docker-image):
+Everything a use case needs is in `mnetcast_training.simulator`. The interfaces are in
+[api.py](src/mnetcast_training/simulator/api.py), where their operations are described:
+
+| Interface | Key operations | Implemented by |
+|---|---|---|
+| `ScenarioProvider` | `open(seed, split, max_routers=…)`: a new network | `ScenarioSampler` |
+| `SessionProvider` | `open(request)`: a given network | `SimulatorSessions` |
+| `NetworkSession` | `observe`, `mask`, `try_action`, `step`, `reset` | a session behind the REST API |
+
+`TrainingEngine` puts the implementations together and offers both providers, as `engine.sampler` and `engine.sessions`.
+It expects a running simulator, see [Docker image](../simulator/README.md#docker-image):
 
 ```python
+from mnetcast_training.engine import TrainingEngine
 from mnetcast_training.settings import load_settings
-from mnetcast_training.simulator.client import SimulatorClient
-from mnetcast_training.simulator.models import CreateSessionRequest, StateRequest, TopologyRequest
-from mnetcast_training.simulator.session import SimulatorSessions
+from mnetcast_training.simulator import CreateSessionRequest, StateRequest, TopologyRequest
 
 request = CreateSessionRequest(
     topology=TopologyRequest(cluster_count=4, mean_galaxy_size=12, mean_cluster_size=2, seed=11),
@@ -117,9 +124,8 @@ request = CreateSessionRequest(
         seed=12,
     ),
 )
-settings = load_settings()
-with SimulatorClient(settings.simulator) as client, SimulatorSessions(client, settings.paths.runs) as sessions:
-    with sessions.open(request) as session:  # reads the topology, the actions and the receivers once
+with TrainingEngine(load_settings()) as engine:
+    with engine.sessions.open(request) as session:  # reads the topology, the actions and the receivers once
         for _ in range(2):  # episodes
             allowed = session.mask().mask
             print(session.step(allowed.index(True)).reward.total)
@@ -153,13 +159,13 @@ avoids an ambiguous positional argument and leaves future options from silently 
 
 `TrainingEngine` brings together the configured simulator client, session manager, scenario catalogue and sampler. Its
 resources are available only inside the context; leaving it closes sessions before the client. The catalogue is stored at
-`PATHS__DATA/scenario-catalogue.jsonl`. The lower-level `SimulatorClient`, `SimulatorSessions` and `ScenarioSampler` APIs
-remain available when a run needs different resource ownership.
+`PATHS__DATA/scenario-catalogue.jsonl`. Code that needs different resource ownership, such as the calibration, imports the implementations
+from their modules and puts them together itself.
 
 ```python
 from mnetcast_training.engine import TrainingEngine
 from mnetcast_training.settings import load_settings
-from mnetcast_training.simulator.scenarios import ScenarioSplit
+from mnetcast_training.simulator import ScenarioSplit
 
 with TrainingEngine(load_settings()) as engine:
     with engine.sampler.open(42, ScenarioSplit.TRAINING, max_routers=128) as sampled:
@@ -183,16 +189,17 @@ the persisted field names remain snake_case.
 
 `DataStore` keeps what the simulator answered, so that any later network can be trained on it without simulating again. A
 **scenario** is a network with its traffic and actions; an **episode** is one sequence of actions on it, from its initial
-state. `EpisodeRecorder` carries out the actions and keeps everything seen on the way:
+state. Its operations are described in [api.py](src/mnetcast_training/store/api.py). `open_store` alone chooses the
+implementation, today `DirectoryStore`, so another kind of store changes no code that uses one. `EpisodeRecorder`
+carries out the actions and keeps everything seen on the way:
 
 ```python
 from mnetcast_training.engine import TrainingEngine
 from mnetcast_training.settings import load_settings
-from mnetcast_training.store.episode import EpisodeRecorder
-from mnetcast_training.store.store import DataStore
+from mnetcast_training.store import EpisodeRecorder, open_store
 
 settings = load_settings()
-store = DataStore(settings.paths.data)
+store = open_store(settings.paths.data)
 with TrainingEngine(settings) as engine, engine.sampler.open(42, max_routers=64) as sampled:
     scenario_id = store.add_scenario(sampled.entry.request, sampled.session)
     recorder = EpisodeRecorder(sampled.session)
@@ -240,8 +247,8 @@ typical action should move the reward through it. There are two exceptions:
 
 The command prints the weights that each size group alone would give, and a `[reward]` section for
 [defaults.toml](src/mnetcast_training/defaults.toml); it changes no file. The same settings and simulator give the same
-result. Expect weights to move by up to a factor of about 2 with other networks, because loss and headroom rarely change. The
-measured networks are not added to the scenario catalogue.
+result. Expect weights to move by up to a factor of about 2 with other networks, because loss and headroom rarely change.
+The measured networks are not added to the scenario catalogue.
 
 ## License
 

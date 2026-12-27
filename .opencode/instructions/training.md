@@ -25,13 +25,25 @@
 - **Formatting and coverage.** Use the training-specific Ruff formatting and pytest-cov skills; keep these workflows
   separate from the simulator's Kotlin formatting and JaCoCo coverage checks; these commands also explicitly request
   `--group dev`.
+- **Package interfaces.** A package that other packages use describes its key operations in an `api.py`, as abstract base
+  classes, and exports them from its root together with the types they exchange.
+  - Outside a package, import only from its root. Only code that puts implementations together, and tests of an implementation,
+    import from the modules inside.
+  - Annotate parameters and attributes with the interface, not with the class behind it.
+  - An implementation inherits from its interface and marks the methods with `@override`. Describe an operation in the
+    interface only; the implementation documents just what is special about it.
+  - Choose between implementations in one place, such as a factory function, so that replacing one changes no other code.
+  - Add an operation to an interface, or a name to `__all__`, only when a use case outside the package needs it. Do not make an
+    interface for a class that has no reason to be replaced, such as a data class.
+- **Visibility.** Whatever only its own module or class uses starts with `_`: functions, classes, constants and attributes. Tests
+  do not make a name public; let them check the behavior through the interface, or write the expected value out.
 - **Simulator integration.** Python talks to the simulator only over its REST API, through `SimulatorClient` in
-  `src/mnetcast_training/simulator/`. Do not make HTTP calls elsewhere, and create sessions only with
-  `SimulatorSessions.open`, which deletes them whatever happens. When the API changes, change `models.py` with it and
+  `src/mnetcast_training/simulator/`. Do not make HTTP calls elsewhere, and open sessions only through `SessionProvider` or
+  `ScenarioProvider`, which delete them whatever happens. When the API changes, change `models.py` with it and
   run the component tests. Never repeat a committed step without comparing the session's version, as `step` does. Do not
   assume a training loop or a reinforcement-learning algorithm exists until it is implemented and documented.
-- **Stored data.** Write and read simulator data only through `DataStore` and `EpisodeRecorder` in
-  `src/mnetcast_training/store/`. Penalties are stored at weight 1, and columns are read by name. When the meaning or the
-  layout of stored files changes, raise `SCHEMA_VERSION`; added features do not need it.
+- **Stored data.** Write and read simulator data only through the `DataStore` that `open_store` gives, and record it with
+  `EpisodeRecorder`, both in `src/mnetcast_training/store/`. Penalties are stored at weight 1, and columns are read by name.
+  When the meaning or the layout of stored files changes, raise `SCHEMA_VERSION`; added features do not need it.
 - **Status.** The current package is a scaffold, not a working training pipeline: apart from `training calibrate`, the
   console command is a placeholder.

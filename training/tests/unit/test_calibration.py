@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from mnetcast_training.settings import Settings
-    from mnetcast_training.simulator.models import CalibrateRequest
+    from mnetcast_training.simulator import CalibrateRequest
 
 SIZES = (20, 300, 21, 22, 301, 23, 302, 24)
 

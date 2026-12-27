@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from types import TracebackType
 
     from mnetcast_training.settings import Settings
+    from mnetcast_training.simulator import ScenarioProvider, SessionProvider
 
 
 class TrainingEngine:
@@ -27,9 +28,9 @@ class TrainingEngine:
         self.settings = settings
         self._stack: ExitStack | None = None
         self._client: SimulatorClient | None = None
-        self._sessions: SimulatorSessions | None = None
+        self._sessions: SessionProvider | None = None
         self._catalogue: ScenarioCatalogue | None = None
-        self._sampler: ScenarioSampler | None = None
+        self._sampler: ScenarioProvider | None = None
 
     def __enter__(self) -> Self:
         """Open the simulator client and session manager, then expose the shared resources.
@@ -96,8 +97,8 @@ class TrainingEngine:
         return self._client
 
     @property
-    def sessions(self) -> SimulatorSessions:
-        """The active session manager, which cleans up its sessions on exit."""
+    def sessions(self) -> SessionProvider:
+        """Opens sessions on given networks; what is still open is deleted on exit."""
         if self._sessions is None:
             raise self._inactive_error()
         return self._sessions
@@ -110,8 +111,8 @@ class TrainingEngine:
         return self._catalogue
 
     @property
-    def sampler(self) -> ScenarioSampler:
-        """The scenario sampler that uses this engine's sessions and catalogue."""
+    def sampler(self) -> ScenarioProvider:
+        """Opens sessions on new networks, which it records in this engine's catalogue."""
         if self._sampler is None:
             raise self._inactive_error()
         return self._sampler

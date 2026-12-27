@@ -62,7 +62,7 @@ def test_an_episode_runs_and_nothing_is_left(client: SimulatorClient, tmp_path: 
         routers = {router.id for router in session.topology.routers}
         assert all(receiver.router in routers and receiver.viewers > 0 for row in session.receivers for receiver in row)
         viewers = [sum(receiver.viewers for receiver in row) for row in session.receivers]
-        assert viewers == [stream.viewers for stream in client.streams(session.id)]
+        assert viewers == [stream.viewers for stream in session.streams]
 
         episodes: list[list[float]] = []
         for _ in range(2):

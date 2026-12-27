@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, cast
 
+from mnetcast_training.simulator import NetworkSession, Receiver
 from mnetcast_training.simulator.models import (
     Action,
     ActionMask,
@@ -28,7 +29,6 @@ from mnetcast_training.simulator.models import (
     TopologyRequest,
     Transition,
 )
-from mnetcast_training.simulator.session import NetworkSession, Receiver
 
 if TYPE_CHECKING:
     from pydantic import JsonValue
@@ -123,7 +123,7 @@ class FakeSession:
 
     @property
     def network_session(self) -> NetworkSession:
-        """The same object, for code that expects the real class."""
+        """The same object, for code that expects the whole interface."""
         return cast("NetworkSession", cast("Any", self))
 
     @property

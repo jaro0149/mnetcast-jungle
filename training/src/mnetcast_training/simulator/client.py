@@ -46,8 +46,8 @@ if TYPE_CHECKING:
 
     from mnetcast_training.settings import SimulatorSettings
 
-API_PATH = "/api/v1"
-SESSION_ID_HEADER = "Session-Id"
+_API_PATH = "/api/v1"
+_SESSION_ID_HEADER = "Session-Id"
 
 _SESSIONS = TypeAdapter(tuple[Session, ...])
 _STREAMS = TypeAdapter(tuple[Stream, ...])
@@ -70,7 +70,7 @@ class _SimulatorClientBase:
         self._timeout = httpx.Timeout(settings.request_timeout_seconds, connect=settings.connect_timeout_seconds)
         self._create_timeout = httpx.Timeout(settings.create_timeout_seconds, connect=settings.connect_timeout_seconds)
         self._http = httpx.Client(
-            base_url=str(settings.url).rstrip("/") + API_PATH,
+            base_url=str(settings.url).rstrip("/") + _API_PATH,
             timeout=self._timeout,
             limits=httpx.Limits(),  # as many connections as there are threads
         )
@@ -120,7 +120,7 @@ class _SimulatorClientBase:
         request_options = options or _RequestOptions()
         body = request_options.body
         json = body.model_dump(mode="json", by_alias=True) if isinstance(body, ApiModel) else body
-        headers = {} if session_id is None else {SESSION_ID_HEADER: session_id}
+        headers = {} if session_id is None else {_SESSION_ID_HEADER: session_id}
         attempts_left = self.settings.retries
         while True:
             try:
@@ -288,9 +288,9 @@ class SimulatorClient(_SessionReadClient):
         except SimulatorConnectionLostError as error:
             message = f"{error}. The simulator probably ran out of memory; give it a larger heap or ask for less"
             raise SimulatorOutOfMemoryError(message) from error
-        session_id = response.headers.get(SESSION_ID_HEADER)
+        session_id = response.headers.get(_SESSION_ID_HEADER)
         if session_id is None:
-            message = f"The simulator created a session without a {SESSION_ID_HEADER} header"
+            message = f"The simulator created a session without a {_SESSION_ID_HEADER} header"
             raise SimulatorError(message)
         return Session(id=session_id, info=_parse(SessionInfo.model_validate_json, response))
 

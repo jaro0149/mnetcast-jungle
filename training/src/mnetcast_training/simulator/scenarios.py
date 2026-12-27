@@ -10,13 +10,19 @@ import math
 import os
 import random
 from contextlib import contextmanager
-from dataclasses import dataclass
-from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, override
 
 from pydantic import BaseModel, ConfigDict, JsonValue
 
 from mnetcast_training.settings import RewardSettings
+from mnetcast_training.simulator.api import (
+    CatalogueEntry,
+    CatalogueStatus,
+    SampledScenario,
+    ScenarioProvider,
+    ScenarioSplit,
+)
+from mnetcast_training.simulator.errors import ScenarioSamplingError
 from mnetcast_training.simulator.models import CreateSessionRequest, StateRequest, TopologyRequest
 
 if TYPE_CHECKING:
@@ -25,30 +31,13 @@ if TYPE_CHECKING:
     from typing import BinaryIO
 
     from mnetcast_training.settings import ScenarioSettings
-    from mnetcast_training.simulator.session import NetworkSession, SimulatorSessions
+    from mnetcast_training.simulator.api import SessionProvider
 
 CATALOGUE_FILENAME = "scenario-catalogue.jsonl"
 _REWARD_WEIGHTS = "rewardWeights"
 _SEED_BITS = 46
 _SEED_MASK = (1 << _SEED_BITS) - 1
 _SIGNED_64 = 1 << 63
-
-
-class ScenarioSplit(StrEnum):
-    """A disjoint set of simulator seeds."""
-
-    TRAINING = "training"
-    VALIDATION = "validation"
-    TEST = "test"
-
-
-class CatalogueStatus(StrEnum):
-    """Whether a candidate is awaiting measurement or has been measured."""
-
-    PENDING = "pending"
-    ACCEPTED = "accepted"
-    REJECTED = "rejected"
-    FAILED = "failed"
 
 
 class ScenarioRequest(BaseModel):
@@ -64,48 +53,12 @@ class ScenarioRequest(BaseModel):
     request: CreateSessionRequest
 
 
-class CatalogueEntry(BaseModel):
-    """One unique request and its latest measured outcome."""
-
-    model_config = ConfigDict(frozen=True)
-
-    request_id: str
-    target_routers: float
-    split: ScenarioSplit
-    seed: int
-    attempt: int
-    request: CreateSessionRequest
-    status: CatalogueStatus
-    actual_routers: int | None = None
-
-    @property
-    def accepted(self) -> bool | None:
-        """Whether the measured router count is within the configured global range."""
-        if self.status == CatalogueStatus.ACCEPTED:
-            return True
-        if self.status == CatalogueStatus.REJECTED:
-            return False
-        return None
-
-
-@dataclass(frozen=True)
-class SampledScenario:
-    """An accepted catalogue entry and its live simulator session."""
-
-    entry: CatalogueEntry
-    session: NetworkSession
-
-
-class ScenarioSamplingError(RuntimeError):
-    """No new candidate in the bounded sampling attempts fit the requested size range."""
-
-
 class ScenarioCatalogue:
     """A process-safe append-only catalogue of scenario requests and measured router counts."""
 
     def __init__(self, path: Path) -> None:
         """Use ``path`` as the persistent JSONL catalogue."""
-        self.path = path
+        self._path = path
 
     @property
     def entries(self) -> tuple[CatalogueEntry, ...]:
@@ -155,8 +108,8 @@ class ScenarioCatalogue:
 
     @contextmanager
     def _locked(self) -> Generator[BinaryIO]:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a+b") as handle:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        with self._path.open("a+b") as handle:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
             try:
                 yield handle
@@ -164,21 +117,21 @@ class ScenarioCatalogue:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-class ScenarioSampler:
+class ScenarioSampler(ScenarioProvider):
     """Generate bounded scenarios, open them, and retain every measured candidate."""
 
     def __init__(
         self,
         settings: ScenarioSettings,
         reward: RewardSettings,
-        sessions: SimulatorSessions,
+        sessions: SessionProvider,
         catalogue: ScenarioCatalogue,
     ) -> None:
         """Prepare a sampler for one set of validated scenario settings and reward weights."""
-        self.settings = settings
-        self.reward = reward
-        self.sessions = sessions
-        self.catalogue = catalogue
+        self._settings = settings
+        self._reward = reward
+        self._sessions = sessions
+        self._catalogue = catalogue
 
     def _request_for_seed(
         self,
@@ -204,11 +157,12 @@ class ScenarioSampler:
             raise ValueError(message)
         ceiling = self._ceiling(max_routers)
         rng = random.Random(_partitioned_seed(seed, split, f"target:{attempt}"))
-        lower = math.log(self.settings.min_routers)
+        lower = math.log(self._settings.min_routers)
         upper = math.log(ceiling)
         target = math.exp(lower + rng.random() * (upper - lower))
-        cluster_count = max(1, round(2 * (target / self.settings.min_routers) ** 0.4))
-        progress = (target - self.settings.min_routers) / max(1, self.settings.max_routers - self.settings.min_routers)
+        cluster_count = max(1, round(2 * (target / self._settings.min_routers) ** 0.4))
+        size_range = max(1, self._settings.max_routers - self._settings.min_routers)
+        progress = (target - self._settings.min_routers) / size_range
         mean_cluster_size = 1.0 + 2.0 * progress
         mean_galaxy_size = target / (cluster_count * mean_cluster_size)
         topology_seed = _partitioned_seed(seed, split, f"topology:{attempt}")
@@ -221,18 +175,18 @@ class ScenarioSampler:
                 seed=topology_seed,
             ),
             state=StateRequest(
-                mean_interface_load=self.settings.mean_interface_load,
-                stream_count=max(1, round(target * self.settings.streams_per_router)),
-                mean_stream_bandwidth=self.settings.mean_stream_bandwidth_bps,
-                mean_subscribers_per_stream=self.settings.mean_subscribers_per_stream,
-                mean_replication_points_per_stream=self.settings.mean_replication_points_per_stream,
+                mean_interface_load=self._settings.mean_interface_load,
+                stream_count=max(1, round(target * self._settings.streams_per_router)),
+                mean_stream_bandwidth=self._settings.mean_stream_bandwidth_bps,
+                mean_subscribers_per_stream=self._settings.mean_subscribers_per_stream,
+                mean_replication_points_per_stream=self._settings.mean_replication_points_per_stream,
                 seed=state_seed,
             ),
             settings={
                 "environment": {
-                    "actionSpace": {"rpfOverrides": self.settings.rpf_overrides},
-                    "actionMaskLookahead": self.settings.mask_lookahead,
-                    _REWARD_WEIGHTS: self.reward.model_dump(),
+                    "actionSpace": {"rpfOverrides": self._settings.rpf_overrides},
+                    "actionMaskLookahead": self._settings.mask_lookahead,
+                    _REWARD_WEIGHTS: self._reward.model_dump(),
                 }
             },
         )
@@ -245,6 +199,7 @@ class ScenarioSampler:
             request=request,
         )
 
+    @override
     @contextmanager
     def open(
         self,
@@ -254,11 +209,6 @@ class ScenarioSampler:
         max_routers: int | None = None,
     ) -> Generator[SampledScenario]:
         """Open a sampled session, closing every rejected candidate before trying the next one.
-
-        Args:
-            seed: caller-controlled seed used to reproduce the candidate sequence.
-            split: the disjoint training, validation or test seed set.
-            max_routers: optional curriculum ceiling; smaller scenarios remain eligible.
 
         Yields:
             A measured, accepted scenario with its live session.
@@ -271,13 +221,13 @@ class ScenarioSampler:
         _check_split(split)
         ceiling = self._ceiling(max_routers)
 
-        for attempt in range(self.settings.max_attempts):
+        for attempt in range(self._settings.max_attempts):
             candidate = self._request_for_seed(seed, split, attempt=attempt, max_routers=ceiling)
-            if not self.catalogue.reserve(candidate):
+            if not self._catalogue.reserve(candidate):
                 continue
             recorded = False
             try:
-                with self.sessions.open(candidate.request) as session:
+                with self._sessions.open(candidate.request) as session:
                     entry, within_ceiling = self._measure(candidate, session.info.routers, ceiling)
                     recorded = True
                     if within_ceiling:
@@ -289,15 +239,15 @@ class ScenarioSampler:
                 raise
 
         message = (
-            f"No new scenario fit {self.settings.min_routers}..{ceiling} routers "
-            f"in {self.settings.max_attempts} attempts"
+            f"No new scenario fit {self._settings.min_routers}..{ceiling} routers "
+            f"in {self._settings.max_attempts} attempts"
         )
         raise ScenarioSamplingError(message)
 
     def _record(
         self, candidate: ScenarioRequest, status: CatalogueStatus, routers: int | None = None
     ) -> CatalogueEntry:
-        return self.catalogue.update(
+        return self._catalogue.update(
             CatalogueEntry(
                 request_id=candidate.request_id,
                 target_routers=candidate.target_routers,
@@ -311,15 +261,15 @@ class ScenarioSampler:
         )
 
     def _measure(self, candidate: ScenarioRequest, routers: int, ceiling: int) -> tuple[CatalogueEntry, bool]:
-        accepted = self.settings.min_routers <= routers <= self.settings.max_routers
+        accepted = self._settings.min_routers <= routers <= self._settings.max_routers
         status = CatalogueStatus.ACCEPTED if accepted else CatalogueStatus.REJECTED
         entry = self._record(candidate, status, routers)
         return entry, accepted and routers <= ceiling
 
     def _ceiling(self, max_routers: int | None) -> int:
-        ceiling = self.settings.max_routers if max_routers is None else max_routers
-        if isinstance(ceiling, bool) or not self.settings.min_routers <= ceiling <= self.settings.max_routers:
-            message = f"max_routers must be between {self.settings.min_routers} and {self.settings.max_routers}"
+        ceiling = self._settings.max_routers if max_routers is None else max_routers
+        if isinstance(ceiling, bool) or not self._settings.min_routers <= ceiling <= self._settings.max_routers:
+            message = f"max_routers must be between {self._settings.min_routers} and {self._settings.max_routers}"
             raise ValueError(message)
         return ceiling
 

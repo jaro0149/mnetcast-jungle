@@ -10,21 +10,26 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict
 
 from mnetcast_training.settings import RewardSettings
-from mnetcast_training.simulator.models import NetworkSummary
-from mnetcast_training.simulator.scenarios import session_reward_weights
-from mnetcast_training.store.files import SCHEMA_VERSION, Table
+from mnetcast_training.simulator import NetworkSummary, session_reward_weights
+from mnetcast_training.store.schema import SCHEMA_VERSION, Table
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from numpy.typing import NDArray
 
-    from mnetcast_training.simulator.models import ActionMask, FeatureTable, Observation, Reward, Transition
-    from mnetcast_training.simulator.session import NetworkSession
+    from mnetcast_training.simulator import (
+        ActionMask,
+        FeatureTable,
+        NetworkSession,
+        Observation,
+        Reward,
+        Transition,
+    )
 
-REWARD_TERMS = tuple(RewardSettings.model_fields)
+_REWARD_TERMS = tuple(RewardSettings.model_fields)
 # The rendezvous points are names; which ones are active also follows from the streams' rendezvous points.
-METRICS = tuple(name for name in NetworkSummary.model_fields if name != "active_rendezvous_points")
+_METRICS = tuple(name for name in NetworkSummary.model_fields if name != "active_rendezvous_points")
 
 
 class EpisodeInfo(BaseModel):
@@ -262,8 +267,8 @@ class EpisodeRecorder:
         streams = _features([observation.streams for observation in observations])
         global_ = _features([observation.global_ for observation in observations])
         tables = (routers, links, streams, Table(global_.names, global_.values[:, 0]))
-        weights = np.array([getattr(self._weights, term) for term in REWARD_TERMS])
-        rewards = np.array([[getattr(state.reward, term) for term in REWARD_TERMS] for state in self._states])
+        weights = np.array([getattr(self._weights, term) for term in _REWARD_TERMS])
+        rewards = np.array([[getattr(state.reward, term) for term in _REWARD_TERMS] for state in self._states])
         info = EpisodeInfo(
             schema_version=SCHEMA_VERSION,
             policy=policy,
@@ -276,8 +281,8 @@ class EpisodeRecorder:
             link_features=links.names,
             stream_features=streams.names,
             global_features=global_.names,
-            reward_terms=REWARD_TERMS,
-            metrics=METRICS,
+            reward_terms=_REWARD_TERMS,
+            metrics=_METRICS,
         )
         sizes = [len(observation.tree_fan_out) for observation in observations]
         return Episode(
@@ -294,10 +299,10 @@ class EpisodeRecorder:
             tree_offsets=np.cumsum([0, *sizes], dtype=np.int64),
             packed_masks=np.packbits([state.mask.mask for state in self._states], axis=1),
             actions=np.array(self._actions, np.int32),
-            rewards=Table(REWARD_TERMS, rewards / weights),
+            rewards=Table(_REWARD_TERMS, rewards / weights),
             metrics=Table(
-                METRICS,
-                np.array([[getattr(state.metrics, name) for name in METRICS] for state in self._states], np.float64),
+                _METRICS,
+                np.array([[getattr(state.metrics, name) for name in _METRICS] for state in self._states], np.float64),
             ),
         )
 
