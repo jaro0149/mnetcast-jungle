@@ -3,7 +3,7 @@
 The shared memory of the training work. It says what is decided, what is done and what comes next, so that any agent
 can continue without the earlier conversation.
 
-**Now:** dependencies, settings, the simulator client, the scenario sampler, calibrated reward weights with the `training calibrate` command, the data store, `training collect` with the baseline policies, and the `TrainingEngine` resource facade are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T3.1.
+**Now:** dependencies, settings, the simulator client, the scenario sampler, calibrated reward weights with the `training calibrate` command, the data store, `training collect` with the baseline policies, the graphs and action tables, and the `TrainingEngine` resource facade are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T3.2.
 
 ## How to use this file
 
@@ -166,7 +166,8 @@ each allowed action from the embeddings of what the action touches. One model th
 
 - **Nodes:** routers (16 features + static ones such as degree), streams (15 features). The 12 global features are
   joined with pooled embeddings.
-- **Edges, both directions:** router–router links (7 features), stream–router tree entries (fan-out), stream–source,
+- **Edges, both directions:** router–router links (8 features of each direction, because a router
+  must also know the load of the links it sends on), router–upstream and router–neighbor per RPF override in force, stream–router tree entries (fan-out), stream–source,
   stream–rendezvous point, stream–receiver (viewers).
 - **Body:** per-type input encoders, then GATv2 layers with edge features, residual connections and LayerNorm.
 - **Why few layers are enough:** large topologies are many hops wide, but a stream node connects its source, RP,
@@ -294,7 +295,7 @@ console), `plot.py`.
 | T1.5 | `calibrate` command | T1.4 | done |
 | T2.1 | Data store | T1.2 | done |
 | T2.2 | `collect` command and baselines | T1.3, T1.4, T2.1 | done |
-| T3.1 | Graph building | T2.1 | todo |
+| T3.1 | Graph building | T2.1 | done |
 | T3.2 | Network | T3.1 | todo |
 | T3.3 | Device handling and batching | T3.2 | todo |
 | T4.1 | DQN learner and replay buffer | T3.3 | todo |
@@ -571,3 +572,18 @@ None.
   `training calibrate` with the overrides (240 networks, 4 minutes) gives loss 465 instead of 1,080, and delay 174 instead of 405; the others move by
   less than 4 %. The loss weight falls because a typical action now changes the loss more, not because loss matters less. The weights
   are left as they are. Owner's decision: keep them.
+- **2026-12-28** T3.1 done: package `graph` with `GraphBuilder` (live or stored state to `HeteroData`) and `ActionTable`. All 2,520 stored
+  states were converted: every value finite; at 418 routers 0.4 ms per graph, 21 ms once per network, 17,148 edges, and 6,398 of 93,554
+  actions allowed. Differences from D3: a link edge carries the features of both directions; the number of links per router,
+  the fan-out, the viewers and `max_delay` are logarithmic (`max_delay` had a median of 0.015 and reached 1,591). The routing distances for
+  `MoveRendezvousPoint` come with the heads in T3.2. Two things that the **observation does not show**, both from the simulator:
+  which link loses packets (its utilization can stay below 0.8 while it does), and which neighbor an RPF override in force leads to. The mask
+  hints at both, because it allows overrides only behind overloaded links, and removing one only where it is set. Owner's decision:
+  add them to the simulator's observation before the first training run (next entry).
+- **2026-12-28** The simulator's observation now has the link feature `loss` (share of the multicast sent over a link that is lost because the
+  link is overloaded, by the same causes as the override mask) and `rpfOverrides` (router, upstream and neighbor of each override in
+  force). In the graph, the loss is an eighth link feature per direction; an override is an edge to its upstream and one to its neighbor,
+  at the same position in both types, so that a head can look up which belong together. The store keeps the overrides, so
+  `SCHEMA_VERSION` is 2 and older data is refused. The same 40 networks were collected again (2.3 minutes, 14 MB): all 120 episodes equal the
+  earlier ones in everything that both have. Of 2,520 states, 310 have a link that loses packets. **592 of the 736 rows of such links (80 %) have
+  a utilization below 0.8**, so the utilization did not show them. 157 states have overrides, at most 11, and 84 have several on one router.

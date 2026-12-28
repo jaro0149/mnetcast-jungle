@@ -155,7 +155,7 @@ class FakeSession:
         return {"environment": {**self.environment, "rewardWeights": weights, "calibration": {"seed": 1}}}
 
     def observe(self) -> Observation:
-        """Give numbered features, and trees that grow by one entry with every step.
+        """Give numbered features, and trees and RPF overrides that grow by one entry with every step.
 
         Returns:
             The observation.
@@ -171,6 +171,7 @@ class FakeSession:
             stream_rendezvous_points=(1, -1),
             tree_entries=(1, 2) * entries,
             tree_fan_out=(self.version,) * entries,
+            rpf_overrides=(0, 2, 1) * self.version,
             **{"global": self._table(1, ("loss", "streams"))},
         )
 

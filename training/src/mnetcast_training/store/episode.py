@@ -74,7 +74,8 @@ class Episode:
     """The states of an episode and the actions between them.
 
     There is one state more than there are actions: action ``i`` leads from state ``i`` to state ``i + 1``. The first
-    axis of every array is the state or the action, except for the tree entries, which `tree` gives by state.
+    axis of every array is the state or the action, except for the tree entries and the RPF overrides, which `tree` and
+    `overrides` give by state.
 
     Attributes:
         info: the policy, the length and the names of the columns.
@@ -87,6 +88,8 @@ class Episode:
         tree_entries: the stream and router of each tree entry, of all states one after the other.
         tree_fan_out: the fan-out of each tree entry.
         tree_offsets: where the entries of each state start, and the end of the last.
+        rpf_overrides: the router, upstream and neighbor of each RPF override, of all states one after the other.
+        rpf_override_offsets: where the overrides of each state start, and the end of the last.
         packed_masks: the allowed actions per state, eight in a byte; `mask` unpacks them.
         actions: the index of each action.
         rewards: the penalties per state at weight 1; the reconfiguration is that of the action leading to the state.
@@ -104,6 +107,8 @@ class Episode:
     tree_entries: NDArray[np.int32]
     tree_fan_out: NDArray[np.int32]
     tree_offsets: NDArray[np.int64]
+    rpf_overrides: NDArray[np.int32]
+    rpf_override_offsets: NDArray[np.int64]
     packed_masks: NDArray[np.uint8]
     actions: NDArray[np.int32]
     rewards: Table
@@ -128,6 +133,15 @@ class Episode:
         entries = slice(self.tree_offsets[state], self.tree_offsets[state + 1])
         return self.tree_entries[entries], self.tree_fan_out[entries]
 
+    def overrides(self, state: int) -> NDArray[np.int32]:
+        """Read the RPF overrides in force in a state.
+
+        Returns:
+            The router, the upstream and the neighbor of each.
+
+        """
+        return self.rpf_overrides[self.rpf_override_offsets[state] : self.rpf_override_offsets[state + 1]]
+
     @classmethod
     def from_arrays(cls, info: EpisodeInfo, arrays: Mapping[str, NDArray[Any]]) -> Self:
         """Restore what `arrays` gave.
@@ -147,6 +161,8 @@ class Episode:
             tree_entries=arrays["tree_entries"],
             tree_fan_out=arrays["tree_fan_out"],
             tree_offsets=arrays["tree_offsets"],
+            rpf_overrides=arrays["rpf_overrides"],
+            rpf_override_offsets=arrays["rpf_override_offsets"],
             packed_masks=arrays["packed_masks"],
             actions=arrays["actions"],
             rewards=Table(info.reward_terms, arrays["rewards"]),
@@ -170,6 +186,8 @@ class Episode:
             "tree_entries": self.tree_entries,
             "tree_fan_out": self.tree_fan_out,
             "tree_offsets": self.tree_offsets,
+            "rpf_overrides": self.rpf_overrides,
+            "rpf_override_offsets": self.rpf_override_offsets,
             "packed_masks": self.packed_masks,
             "actions": self.actions,
             "rewards": self.rewards.values,
@@ -285,6 +303,7 @@ class EpisodeRecorder:
             metrics=_METRICS,
         )
         sizes = [len(observation.tree_fan_out) for observation in observations]
+        overrides = [np.array(observation.rpf_overrides, np.int32).reshape(-1, 3) for observation in observations]
         return Episode(
             info,
             *tables,
@@ -297,6 +316,8 @@ class EpisodeRecorder:
             ]),
             tree_fan_out=np.concatenate([np.array(observation.tree_fan_out, np.int32) for observation in observations]),
             tree_offsets=np.cumsum([0, *sizes], dtype=np.int64),
+            rpf_overrides=np.concatenate(overrides),
+            rpf_override_offsets=np.cumsum([0, *map(len, overrides)], dtype=np.int64),
             packed_masks=np.packbits([state.mask.mask for state in self._states], axis=1),
             actions=np.array(self._actions, np.int32),
             rewards=Table(_REWARD_TERMS, rewards / weights),

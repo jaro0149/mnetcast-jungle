@@ -230,6 +230,7 @@ class Observation(ApiModel):
     stream_rendezvous_points: tuple[int, ...]
     tree_entries: tuple[int, ...]
     tree_fan_out: tuple[int, ...]
+    rpf_overrides: tuple[int, ...]
 
 
 class ActionMask(ApiModel):

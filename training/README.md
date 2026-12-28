@@ -231,6 +231,42 @@ data/
 - The simulator's own `MNETCAST_*` settings also shape a network, but are not part of the request. If a stored scenario
   comes out differently after they changed, `add_scenario` refuses it; use another data directory then.
 
+## Graphs
+
+`mnetcast_training.graph` turns a state into the input of a graph neural network, a `HeteroData` of PyTorch Geometric. A
+`GraphBuilder` serves one network and gives the same graph for a live state and for the stored one:
+
+```python
+from mnetcast_training.graph import EDGE_FEATURES, NODE_FEATURES, GraphBuilder
+from mnetcast_training.settings import load_settings
+from mnetcast_training.store import open_store
+
+store = open_store(load_settings().paths.data)  # filled by "training collect"
+scenario_id = store.scenario_ids[0]
+episode = store.episode(scenario_id, store.episode_ids(scenario_id)[0])
+builder = GraphBuilder(store.scenario(scenario_id).network)  # live: StaticNetwork.of(session)
+graph = builder.from_episode(episode, 0)  # live: from_observation(session.observe())
+print(graph["router"].x.shape, NODE_FEATURES["router"])
+print({edge_type: graph[edge_type].edge_index.shape[1] for edge_type in EDGE_FEATURES})
+```
+
+| Part | What it is | Features |
+|---|---|---|
+| `router`, `stream` | the nodes, in the order of the observation | those of the simulator; a router also has its number of links |
+| `router` → `router`: `link` | one edge per direction of a link | the link's features in this direction, then in the opposite one |
+| `stream` → `router`: `tree` | the routers that forward the stream | the fan-out |
+| `stream` → `router`: `source`, `rendezvous_point` | none where a stream has no rendezvous point | – |
+| `stream` → `router`: `receiver` | one edge per receiver port | the viewers |
+| `router` → `router`: `override_upstream`, `override_neighbor` | per RPF override in force, the router it leads to and the next one on the way; edge `i` of both is the same override | – |
+| `global_x` | the network-wide features | those of the simulator |
+
+All edges except links also lead back, as `reverse_tree` and so on. Features whose name starts with `log_` are on a logarithmic
+scale, because their values span several orders of magnitude.
+
+`builder.actions` is an `ActionTable`: one row per action, **in the order of the simulator's action indices**, with its type, the
+rows of the stream and routers it touches (-1 for none) and its argument. The numbers of the types are the same in every network. Most
+actions are not allowed in a given state; `builder.actions.select(mask)` keeps those that are.
+
 ## Collecting episodes
 
 `training collect` fills the data store with new training networks. It needs a running simulator:

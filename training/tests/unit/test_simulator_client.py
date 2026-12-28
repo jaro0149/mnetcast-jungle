@@ -151,6 +151,7 @@ def test_calls_name_their_session_and_share_a_connection() -> None:
         "streamRendezvousPoints": [-1],
         "treeEntries": [0, 0],
         "treeFanOut": [2],
+        "rpfOverrides": [],
         "addedLater": 1,
     }
     mask = {"size": 2, "mask": [True, False], "reasons": None}

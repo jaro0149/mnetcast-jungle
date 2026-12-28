@@ -58,6 +58,7 @@ def test_episode_round_trip(tmp_path: Path) -> None:
         entries, fan_out = read.tree(state)
         assert entries.ravel().tolist() == list(observation.tree_entries)
         assert fan_out.tolist() == list(observation.tree_fan_out)
+        assert read.overrides(state).ravel().tolist() == list(observation.rpf_overrides)
         assert read.stream_rendezvous_points[state].tolist() == [1, -1]
         assert read.metrics.select(["lost_viewers"])[state].item() == state
 
