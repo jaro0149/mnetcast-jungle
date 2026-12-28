@@ -320,6 +320,7 @@ class ApiMappingsTest {
         assertEquals(observation.streamRendezvousPoints.toList(), info.streamRendezvousPoints)
         assertEquals(observation.treeEntries.toList(), info.treeEntries)
         assertEquals(observation.treeFanOut.toList(), info.treeFanOut)
+        assertEquals(observation.rpfOverrides.toList(), info.rpfOverrides)
         val table = FeatureTable(listOf("p", "q"), 2, floatArrayOf(1f, 2f, 3f, 4f)).info()
         assertEquals(FeatureTableInfo(listOf("p", "q"), 2, 2, listOf(1f, 2f, 3f, 4f)), table)
     }

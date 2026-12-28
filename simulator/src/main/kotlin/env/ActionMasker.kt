@@ -13,12 +13,10 @@ import sk.open.mnetcast.jungle.simulator.env.EnvironmentAction.UseSourceTree
 import sk.open.mnetcast.jungle.simulator.model.RouterId
 import sk.open.mnetcast.jungle.simulator.routing.MulticastControlPlane
 import sk.open.mnetcast.jungle.simulator.routing.MulticastTree
-import sk.open.mnetcast.jungle.simulator.runtime.FindingCode
 import sk.open.mnetcast.jungle.simulator.runtime.MulticastIntent
 import sk.open.mnetcast.jungle.simulator.runtime.MulticastPolicy
 import sk.open.mnetcast.jungle.simulator.runtime.MulticastStream
 import sk.open.mnetcast.jungle.simulator.runtime.NetworkState
-import sk.open.mnetcast.jungle.simulator.runtime.QosFinding
 import sk.open.mnetcast.jungle.simulator.runtime.endToEndDelays
 import sk.open.mnetcast.jungle.simulator.runtime.routesAt
 import java.util.concurrent.ConcurrentHashMap
@@ -356,27 +354,14 @@ class ActionMasker(
             state.streams.zip(state.endToEndDelays(topology)).forEach { (stream, report) ->
                 val intent = stream.intent ?: return@forEach
                 report.findings.forEach { finding ->
-                    val behind = routerBehind(finding) ?: return@forEach
+                    val sender = finding.overloadedSender(topology) ?: return@forEach
+                    val behind = topology.linkAt(sender)?.otherEnd(sender)?.routerId ?: return@forEach
                     val of = upstreams.getOrPut(behind) { HashSet() }
                     of += intent.sourcePort.routerId
                     intent.rendezvousPoint?.let(of::add)
                 }
             }
             upstreams
-        }
-    }
-
-    /**
-     * The router immediately downstream of the overloaded link in [finding]. Queue and buffer overload findings are
-     * at the sending port, so the router at the link's other end is returned; ingress overload findings are already
-     * at the receiving port, so its router is returned. Returns `null` for other findings or if the port has no link.
-     */
-    private fun routerBehind(finding: QosFinding): RouterId? {
-        val link = topology.linkAt(finding.at) ?: return null
-        return when (finding.code) {
-            FindingCode.QUEUE_OVERLOAD, FindingCode.BUFFER_OVERFLOW -> link.otherEnd(finding.at).routerId
-            FindingCode.INGRESS_OVERLOAD -> finding.at.routerId
-            else -> null
         }
     }
 

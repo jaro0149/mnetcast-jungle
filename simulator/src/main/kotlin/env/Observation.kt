@@ -72,6 +72,8 @@ class FeatureTable(
  * @property treeEntries the stream × router incidence of the forwarding trees: `[stream0, router0, stream1, …]`, one
  * pair per forwarding entry.
  * @property treeFanOut per pair of [treeEntries], the entry's number of outgoing interfaces.
+ * @property rpfOverrides the static RPF routes in force: `[router0, upstream0, neighbor0, router1, …]`, the router rows
+ * of where the route is set, where it leads to and the next router on the way.
  */
 class Observation(
     val routers: FeatureTable,
@@ -83,6 +85,7 @@ class Observation(
     val streamRendezvousPoints: IntArray,
     val treeEntries: IntArray,
     val treeFanOut: IntArray,
+    val rpfOverrides: IntArray,
 )
 
 /**
@@ -133,6 +136,11 @@ class ObservationEncoder(
                     .flatMap { (s, stream) -> stream.forwarding.flatMap { listOf(s, routerRow.getValue(it.routerId)) } }
                     .toIntArray(),
             treeFanOut = state.streams.flatMap { stream -> stream.forwarding.map { it.fanOut } }.toIntArray(),
+            rpfOverrides =
+                state.multicastPolicy.rpfOverrides
+                    .flatMap { listOf(it.router, it.upstream, it.neighbor) }
+                    .map(routerRow::getValue)
+                    .toIntArray(),
         )
     }
 
@@ -217,6 +225,7 @@ class ObservationEncoder(
                         link.delay / delayScale,
                         topology.metricOf(link, from.routerId).toDouble() / maxMetric,
                         state.streamsOut(from).size / streams,
+                        metrics.linkLoss[from] ?: 0.0,
                     )
                 values.forEachIndexed { c, v -> table[2 * i + d, c] = v }
             }
@@ -326,9 +335,10 @@ class ObservationEncoder(
 
         /**
          * Per link direction: down, egress utilization, multicast utilization, capacity (bandwidth scale), delay,
-         * metric (share of the largest), share of streams sent over it.
+         * metric (share of the largest), share of streams sent over it, share of the multicast sent over it that is lost
+         * because the link is overloaded ([StateMetrics.linkLoss]).
          */
-        val LINK_FEATURES = listOf("down", "utilization", "multicast_utilization", "capacity", "delay", "metric", "streams")
+        val LINK_FEATURES = listOf("down", "utilization", "multicast_utilization", "capacity", "delay", "metric", "streams", "loss")
 
         /**
          * Per stream: bandwidth (bandwidth scale), budget, share of all viewers, receivers per router, has intent,

@@ -160,8 +160,10 @@ constructor lets you pass each of them yourself instead.
   action: `NoOp`; per stream `UseSourceTree`, `MoveRendezvousPoint` to each candidate and Bidir
   on/off; per router MoFRR on/off and the SPT threshold levels; per router and upstream, remove
   or set a static RPF route. The benchmark network (500 streams, 117 routers) has about 20,000.
-- **Observation.** Feature tables for routers (16), link directions (7), streams (15) and the
-  network (12), plus graph indices for a graph neural network.
+- **Observation.** Feature tables for routers (16), link directions (8), streams (15) and the
+  network (12), plus graph indices for a graph neural network. A link's `loss` is the share of the
+  multicast sent over it that is lost because the link is overloaded, which its average utilization
+  does not always show. `rpfOverrides` lists the static RPF routes in force with the neighbor each leads to.
 - **Mask.** `true` marks an allowed action. It rules out actions that change nothing, refer to
   unknown or failed elements, or break a hard constraint. With lookahead it also masks actions
   that would lose receivers (RPF loops) or overflow state tables. With

@@ -1,11 +1,14 @@
 package sk.open.mnetcast.jungle.simulator.env
 
+import sk.open.mnetcast.jungle.simulator.model.InterfaceRef
 import sk.open.mnetcast.jungle.simulator.model.Topology
 import sk.open.mnetcast.jungle.simulator.routing.Routing
 import sk.open.mnetcast.jungle.simulator.runtime.FabricDemand
+import sk.open.mnetcast.jungle.simulator.runtime.FindingCode
 import sk.open.mnetcast.jungle.simulator.runtime.MulticastLoads
 import sk.open.mnetcast.jungle.simulator.runtime.NetworkState
 import sk.open.mnetcast.jungle.simulator.runtime.NetworkSummary
+import sk.open.mnetcast.jungle.simulator.runtime.QosFinding
 import sk.open.mnetcast.jungle.simulator.runtime.StreamDelayReport
 import sk.open.mnetcast.jungle.simulator.runtime.StreamDelivery
 import sk.open.mnetcast.jungle.simulator.runtime.StreamProtection
@@ -42,6 +45,25 @@ class StateMetrics(
     val protection: List<StreamProtection> by lazy { state.protection(topology) }
 
     internal val loads: MulticastLoads by lazy { state.multicastLoads(topology, delivery) }
+
+    /**
+     * Share of the multicast traffic sent into a link that is lost there because the link is overloaded
+     * ([overloadedSender]), by the sending interface; links without such a loss are left out. It is the mean loss rate
+     * of the streams sent over the link in that direction, weighted by their bandwidth.
+     */
+    val linkLoss: Map<InterfaceRef, Double> by lazy {
+        val lost = LinkedHashMap<InterfaceRef, Double>()
+        state.streams.zip(reports).forEach { (stream, report) ->
+            val kept = LinkedHashMap<InterfaceRef, Double>()
+            report.findings.forEach { finding ->
+                finding.overloadedSender(topology)?.let { kept.merge(it, 1 - finding.magnitude, Double::times) }
+            }
+            kept.forEach { (sender, share) ->
+                lost.merge(sender, (1 - share) * stream.bandwidth.bitsPerSecond, Double::plus)
+            }
+        }
+        lost.mapValues { (sender, bits) -> bits / state.streamsOut(sender).sumOf { it.bandwidth.bitsPerSecond.toDouble() } }
+    }
 
     /** [NetworkState.fabricDemand] of every router, in [Topology.routers] order. */
     val fabric: List<FabricDemand> by lazy { topology.routers.map { state.fabricDemand(topology, it.id, delivery) } }
@@ -101,5 +123,18 @@ class StateMetrics(
     private companion object {
         /** Stands in for an infinite utilization (traffic on an engine without ports), to keep features finite. */
         const val UNBOUNDED_UTILIZATION = 10.0
+    }
+}
+
+/**
+ * The sending interface of the overloaded link that this finding is about: its queue or buffer, or the port at the
+ * link's other end, gets more than it can take. `null` for other findings, and on ports without a link.
+ */
+internal fun QosFinding.overloadedSender(topology: Topology): InterfaceRef? {
+    val link = topology.linkAt(at) ?: return null
+    return when (code) {
+        FindingCode.QUEUE_OVERLOAD, FindingCode.BUFFER_OVERFLOW -> at
+        FindingCode.INGRESS_OVERLOAD -> link.otherEnd(at)
+        else -> null
     }
 }

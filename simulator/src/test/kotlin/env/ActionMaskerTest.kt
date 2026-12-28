@@ -219,7 +219,30 @@ class ActionMaskerTest {
         assertNull(masker.reason(state, MoveRendezvousPoint("tv", "y")), "other actions are not restricted")
         assertNull(masker.reason(state, SetMofrr("y", true)), "nor checked with lookahead")
 
+        val rows = slow.routers.withIndex().associate { (i, router) -> router.id to i }
+
+        fun lossOn(
+            observed: Observation,
+            from: String,
+            to: String,
+        ): Float {
+            val row =
+                (0 until observed.links.rows).single {
+                    observed.linkEnds[2 * it] == rows[from] && observed.linkEnds[2 * it + 1] == rows[to]
+                }
+            return observed.links[row, "loss"]
+        }
+        val encoder = ObservationEncoder()
+        val overloaded = encoder.encode(StateMetrics(state, slowControl.routing))
+        // 80 Mbit/s are sent into a link of 50 Mbit/s; the bursts can add a little.
+        assertTrue(lossOn(overloaded, "x", "b") in 0.37f..0.6f, "loss ${lossOn(overloaded, "x", "b")}")
+        assertEquals(1, (0 until overloaded.links.rows).count { overloaded.links[it, "loss"] > 0f }, "only on the overloaded direction")
+        assertEquals(emptyList(), overloaded.rpfOverrides.toList())
+
         val relieved = relief.applyTo(state, slowControl)
+        val after = encoder.encode(StateMetrics(relieved, slowControl.routing))
+        assertEquals(0f, lossOn(after, "x", "b"))
+        assertEquals(listOf("b", "s", "y").map(rows::getValue), after.rpfOverrides.toList())
         assertEquals(MaskReason.NOT_BEHIND_LOSS, masker.reason(relieved, SetRpfOverride(RpfOverride("b", "s", "x"))), "no loss is left")
         assertNull(masker.reason(relieved, RemoveRpfOverride("b", "s")), "a route that is set can always be removed")
     }

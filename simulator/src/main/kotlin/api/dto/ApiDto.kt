@@ -532,6 +532,8 @@ data class FeatureTableInfo(
  * @property treeEntries the stream × router incidence of the forwarding trees: `[stream0, router0, stream1, …]`, one
  * pair per forwarding entry.
  * @property treeFanOut per pair of [treeEntries], the entry's number of outgoing interfaces.
+ * @property rpfOverrides the static RPF routes in force: `[router0, upstream0, neighbor0, router1, …]`, the router rows
+ * of where the route is set, where it leads to and the next router on the way.
  */
 @Serializable
 data class ObservationInfo(
@@ -544,6 +546,7 @@ data class ObservationInfo(
     val streamRendezvousPoints: List<Int>,
     val treeEntries: List<Int>,
     val treeFanOut: List<Int>,
+    val rpfOverrides: List<Int>,
 )
 
 /**

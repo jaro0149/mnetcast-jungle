@@ -266,6 +266,7 @@ internal fun Observation.info(): ObservationInfo =
         streamRendezvousPoints = streamRendezvousPoints.toList(),
         treeEntries = treeEntries.toList(),
         treeFanOut = treeFanOut.toList(),
+        rpfOverrides = rpfOverrides.toList(),
     )
 
 internal fun FeatureTable.info(): FeatureTableInfo = FeatureTableInfo(names, rows, columns, values.toList())
