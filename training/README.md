@@ -2,7 +2,7 @@
 
 This Python package is the starting point for training reinforcement-learning agents using the
 [simulator](../simulator/README.md). It is one component of [mnetcast-jungle](../README.md).
-It has settings and a client of the simulator's [REST API](../simulator/README.md#rest-api), but the `training` command without
+It fills a data store from the simulator's [REST API](../simulator/README.md#rest-api), but the `training` command without
 arguments still prints a placeholder, and no training loop or RL algorithm is implemented yet.
 
 Paths here are relative to this directory, `training/`, and commands are run from it.
@@ -89,6 +89,9 @@ The simulator ignores these variables.
 | `CALIBRATION__MIN_CHANGE` | `1e-6` | Smallest typical change, at weight 1, that a term is calibrated on |
 | `CALIBRATION__SHARES__LOSS`, `…__DELAY`, `…__JITTER`, `…__EFFICIENCY` | `0.4`, `0.15`, `0.05`, `0.1` | How much a typical action should change the reward through each term |
 | `CALIBRATION__SHARES__HEADROOM`, `…__RECONFIGURATION`, `…__PROTECTION` | `0.1`, `0.05`, `0.1` | The same for the other terms |
+| `COLLECTION__NETWORKS` | `40` | New networks that one `training collect` adds |
+| `COLLECTION__STEPS_PER_EPISODE` | `20` | Actions per collected episode |
+| `COLLECTION__GREEDY_TRIES` | `16` | Different actions that the greedy policy tries in every state |
 | `MODEL__HIDDEN_SIZE` | `64` | Width of the embeddings |
 | `MODEL__LAYERS` | `3` | Number of graph layers |
 | `LEARNING__BATCH_SIZE` | `32` | Samples per update |
@@ -226,6 +229,30 @@ data/
   never read; delete them while nothing is being written.
 - The simulator's own `MNETCAST_*` settings also shape a network, but are not part of the request. If a stored scenario
   comes out differently after they changed, `add_scenario` refuses it; use another data directory then.
+
+## Collecting episodes
+
+`training collect` fills the data store with new training networks. It needs a running simulator:
+
+```shell
+uv run training collect
+```
+
+On each network, every baseline policy acts for one episode, from the same initial state. They learn nothing; they provide
+first data, and show what a trained model has to beat:
+
+| Policy | Chooses |
+|---|---|
+| `noop` | nothing, ever |
+| `random` | a random type of action, then a random allowed action of that type, because most actions move a rendezvous point |
+| `greedy` | the best of `COLLECTION__GREEDY_TRIES` different actions, drawn like those of `random` and only tried; nothing if none pays |
+
+At the end, the command prints what an episode of each policy improved on average, by network size. An action's
+**improvement** is how much better the network became, in units of the reward, less the cost of the reconfiguration.
+
+- Every run adds other networks: it continues with the seed after the highest known training seed.
+- After Ctrl+C or a failure, complete episodes are kept and the sessions are deleted.
+- The number of sessions at the same time is `SIMULATOR__PARALLEL_SESSIONS`.
 
 ## Reward weights
 

@@ -4,14 +4,18 @@
 from __future__ import annotations
 
 import tomllib
+from typing import TYPE_CHECKING
 
 import pytest
 
-import mnetcast_training.cli as cli_module
 from mnetcast_training.calibration import CalibratedRewards, CalibrationError, Measurement, SizeGroup
 from mnetcast_training.cli import main
+from mnetcast_training.collection import CollectedNetwork
 from mnetcast_training.settings import RewardShareSettings, load_settings
 from mnetcast_training.simulator.errors import SimulatorError, SimulatorUnavailableError
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def test_prints_placeholder_message(capsys: pytest.CaptureFixture[str]) -> None:
@@ -32,7 +36,7 @@ def test_calibrate_prints_weights_for_the_defaults_file(
     def calibrate(*_: object) -> CalibratedRewards:
         return result
 
-    monkeypatch.setattr(cli_module, "calibrate_rewards", calibrate)
+    monkeypatch.setattr("mnetcast_training.cli.calibrate_rewards", calibrate)
 
     main(["calibrate"])
 
@@ -53,7 +57,58 @@ def test_calibrate_reports_failures_without_a_traceback(
     def fail(*_: object) -> None:
         raise error
 
-    monkeypatch.setattr(cli_module, "calibrate_rewards", fail)
+    monkeypatch.setattr("mnetcast_training.cli.calibrate_rewards", fail)
 
     with pytest.raises(SystemExit, match=str(error).replace("?", r"\?")):
         main(["calibrate"])
+
+
+def test_collect_compares_the_policies_by_size(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Average within the size groups, and leave a group without networks empty."""
+    _use_directories(monkeypatch, tmp_path)
+    networks = tuple(
+        CollectedNetwork(seed, "id", routers, {"noop": 0.0, "greedy": gain})
+        for seed, routers, gain in ((0, 20, 1.0), (1, 25, 2.0), (2, 300, 6.0))
+    )
+
+    def collect(*_: object, **__: object) -> tuple[CollectedNetwork, ...]:
+        return networks
+
+    monkeypatch.setattr("mnetcast_training.cli.collect_episodes", collect)
+
+    main(["collect"])
+
+    rows = {cells[0]: cells[1:] for line in capsys.readouterr().out.splitlines() if (cells := _cells(line))}
+    assert rows["12-31"] == ["2", "+0.00", "+1.50"]
+    assert rows["32-63"] == ["0", "-", "-"]
+    assert rows["256-500"] == ["1", "+0.00", "+6.00"]
+    assert rows["All"] == ["3", "+0.00", "+3.00"]
+
+
+@pytest.mark.parametrize(
+    ("error", "message"), [(SimulatorUnavailableError("not there"), "not there"), (KeyboardInterrupt(), "stopped")]
+)
+def test_collect_ends_early_without_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: BaseException, message: str
+) -> None:
+    """Exit with the reason, and say what happens to the data."""
+    _use_directories(monkeypatch, tmp_path)
+
+    def fail(*_: object, **__: object) -> None:
+        raise error
+
+    monkeypatch.setattr("mnetcast_training.cli.collect_episodes", fail)
+
+    with pytest.raises(SystemExit, match=f"(?s)(?=.*{message}).*complete episodes are kept"):
+        main(["collect"])
+
+
+def _use_directories(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    monkeypatch.setenv("MNETCAST_TRAINING_PATHS__DATA", str(path / "data"))
+    monkeypatch.setenv("MNETCAST_TRAINING_PATHS__RUNS", str(path / "runs"))
+
+
+def _cells(line: str) -> list[str]:
+    return [cell.strip() for cell in line.strip("│").split("│")] if line.startswith("│") else []

@@ -45,5 +45,5 @@
 - **Stored data.** Write and read simulator data only through the `DataStore` that `open_store` gives, and record it with
   `EpisodeRecorder`, both in `src/mnetcast_training/store/`. Penalties are stored at weight 1, and columns are read by name.
   When the meaning or the layout of stored files changes, raise `SCHEMA_VERSION`; added features do not need it.
-- **Status.** The current package is a scaffold, not a working training pipeline: apart from `training calibrate`, the
-  console command is a placeholder.
+- **Status.** The current package is a scaffold, not a working training pipeline: apart from `training calibrate` and
+  `training collect`, the console command is a placeholder.

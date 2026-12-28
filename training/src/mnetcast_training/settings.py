@@ -166,6 +166,14 @@ class CalibrationSettings(Section):
         return self
 
 
+class CollectionSettings(Section):
+    """What `training collect` adds to the data store."""
+
+    networks: PositiveInt = Field(description="New networks per run, each with one episode of every baseline policy")
+    steps_per_episode: PositiveInt = Field(description="Actions per episode")
+    greedy_tries: PositiveInt = Field(description="Different actions that the greedy policy tries in every state")
+
+
 class ModelSettings(Section):
     """Architecture of the network; changing it needs a new run."""
 
@@ -201,6 +209,7 @@ class Settings(BaseSettings):
     scenarios: ScenarioSettings
     reward: RewardSettings
     calibration: CalibrationSettings
+    collection: CollectionSettings
     model: ModelSettings
     learning: LearningSettings
 

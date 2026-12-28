@@ -3,7 +3,7 @@
 The shared memory of the training work. It says what is decided, what is done and what comes next, so that any agent
 can continue without the earlier conversation.
 
-**Now:** dependencies, settings, the simulator client, the scenario sampler, calibrated reward weights with the `training calibrate` command, the data store, and the `TrainingEngine` resource facade are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T2.2.
+**Now:** dependencies, settings, the simulator client, the scenario sampler, calibrated reward weights with the `training calibrate` command, the data store, `training collect` with the baseline policies, and the `TrainingEngine` resource facade are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T3.1.
 
 ## How to use this file
 
@@ -288,7 +288,7 @@ console), `plot.py`.
 | T1.4 | Reward weights | T1.3 | done |
 | T1.5 | `calibrate` command | T1.4 | done |
 | T2.1 | Data store | T1.2 | done |
-| T2.2 | `collect` command and baselines | T1.3, T1.4, T2.1 | todo |
+| T2.2 | `collect` command and baselines | T1.3, T1.4, T2.1 | done |
 | T3.1 | Graph building | T2.1 | todo |
 | T3.2 | Network | T3.1 | todo |
 | T3.3 | Device handling and batching | T3.2 | todo |
@@ -505,3 +505,42 @@ None.
 - **2026-12-27** `simulator` and `store` have explicit interfaces, requested by the owner: `api.py` with `NetworkSession`,
   `SessionProvider`, `ScenarioProvider` and `DataStore`, exported from the package root. `open_store` chooses the store, today
   `DirectoryStore` (before: `DataStore` in `store/store.py`). Names that only one module uses are private now.
+- **2026-12-27** T2.2 done: `collection.py` and the package `rl/` with `Policy` and three baselines. `improvement`, the reward for
+  learning of D2, is there too. Every episode has the full number of steps and is stored as truncated. A run continues with the seed after the highest
+  known training seed. The default run (40 networks of 12-500 routers, 20 steps, greedy with 16 tries, 8 sessions, heap 48 GB) took 2 min and
+  14 MB in `training/data/`. Size per step, with little difference between policies, and mean improvement per episode (`noop` is always 0):
+
+  | Routers | Networks | KB per step | Static KB per scenario | `random` | `greedy` |
+  |---|---|---|---|---|---|
+  | 12-31 | 8 | 0.4 | 13 | +0.06 | +1.79 |
+  | 32-63 | 7 | 0.6-0.7 | 14 | -0.52 | +0.97 |
+  | 64-127 | 9 | 1.1-1.3 | 16 | -0.65 | +0.50 |
+  | 128-255 | 9 | 4.1-4.3 | 19 | -0.82 | +0.23 |
+  | 256-500 | 7 | 20-21 | 26 | -1.63 | +8.17 |
+
+  Greedy chose `NoOp` in 629 of 800 steps, because none of its 16 tries paid. The mean of the largest group comes mostly from two
+  networks (+29.97 and +19.17), so compare policies per network, not only by means.
+- **2026-12-27** Experiment, requested by the owner: is there anything to improve in the collected networks of 64-255 routers? On
+  these 18 networks, greedy with 200 tries (ended after two `NoOp` in a row) earned +0.52 on average, with 16 tries +0.36, from a mean penalty
+  of 61.5. Trying all 17,543 allowed first actions once: 213 (1.2 %) improve the reward, and only 4 networks have one that improves it by
+  more than 1 %. 14 of the 18 have next to no loss or delay penalty at the start; in the other 4, no action found reduces them noticeably. So a model has little
+  to learn there from single actions; combinations of actions were not searched. Open: why the loss of some networks does not
+  respond to actions (one of 370 routers has a loss penalty of 253 although no utilization exceeds the headroom threshold), and whether other
+  traffic settings give more networks that can be improved.
+- **2026-12-27** Why loss does not respond to actions, found with the simulator's findings per stream in the 11 collected networks with
+  loss or delay. No sign of a simulator error. Loss by the place where it arises: 21 % at the source's own port (1 Gbps port, 1.7 Gbps
+  demand), 38 % at the receiver's own port, where no route can help, and 41 % on links inside, which 14-84 streams share. In the 4 networks of 67-261 routers with the loss at the
+  receivers' ports, nearly all the delay penalty arises there too. The losses inside do have another physical path, but today's actions often cannot use it: a
+  router takes the cheapest route towards the source or RP, and only an RPF override changes that. Search around the worst link of 6 networks, up to
+  30 streams with today's actions and all overrides of the router behind it:
+
+  | Routers | Today's actions, gain | Overrides, gain | Overrides used | Loss penalty with overrides | Actions without / with overrides |
+  |---|---|---|---|---|---|
+  | 162 | 0 | +209.7 | 3 | 37.8 to 0 | 1,466 / 12,469 |
+  | 256 | +2.6 | +13.2 | 1 | 104.3 to 90.7 | 3,201 / 37,470 |
+  | 293 | +43.7 | +47.3 | 9 | 29.5 to 14.9 | 4,784 / 57,546 |
+  | 303 | +0.8 | +41.2 | 5 | 40.3 to 0 | 3,985 / 49,097 |
+  | 370 | +0.2 | +84.2 | 2 | 252.6 to 173.4 | 5,890 / 71,746 |
+  | 418 | +21.4 | +74.5 | 3 | 117.0 to 47.0 | 7,253 / 93,554 |
+
+  This questions D4, which leaves overrides out. Open, for the owner: offer them from the start, and how to limit their number.
