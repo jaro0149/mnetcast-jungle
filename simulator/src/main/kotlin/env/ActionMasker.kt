@@ -13,10 +13,13 @@ import sk.open.mnetcast.jungle.simulator.env.EnvironmentAction.UseSourceTree
 import sk.open.mnetcast.jungle.simulator.model.RouterId
 import sk.open.mnetcast.jungle.simulator.routing.MulticastControlPlane
 import sk.open.mnetcast.jungle.simulator.routing.MulticastTree
+import sk.open.mnetcast.jungle.simulator.runtime.FindingCode
 import sk.open.mnetcast.jungle.simulator.runtime.MulticastIntent
 import sk.open.mnetcast.jungle.simulator.runtime.MulticastPolicy
 import sk.open.mnetcast.jungle.simulator.runtime.MulticastStream
 import sk.open.mnetcast.jungle.simulator.runtime.NetworkState
+import sk.open.mnetcast.jungle.simulator.runtime.QosFinding
+import sk.open.mnetcast.jungle.simulator.runtime.endToEndDelays
 import sk.open.mnetcast.jungle.simulator.runtime.routesAt
 import java.util.concurrent.ConcurrentHashMap
 
@@ -49,13 +52,16 @@ enum class MaskReason {
     /** The static RPF route's router has no working link to its neighbor, so the route would be ignored. */
     NO_WORKING_LINK,
 
-    /** With lookahead: a router action that changes no tree. */
+    /** With overrides behind loss only: no stream looks for the route's upstream over an overloaded link into the router. */
+    NOT_BEHIND_LOSS,
+
+    /** With lookahead, or a static RPF route with overrides behind loss only: a router action that changes no tree. */
     NO_EFFECT,
 
-    /** With lookahead: the new trees reach fewer receivers (an RPF loop, or no path). */
+    /** With lookahead, or a static RPF route with overrides behind loss only: the new trees reach fewer receivers (an RPF loop, or no path). */
     RECEIVERS_LOST,
 
-    /** With lookahead: a router's multicast state tables overflow that did not before. */
+    /** With lookahead, or a static RPF route with overrides behind loss only: a router's multicast state tables overflow that did not before. */
     STATE_TABLE_OVERFLOW,
 }
 
@@ -79,12 +85,20 @@ enum class MaskReason {
  * - SPT thresholds: the unidirectional shared trees with receivers on the router whose switchover decision
  *   ([MulticastPolicy.switchesToSpt]) the new threshold flips for the stream's bandwidth.
  *
+ * With [overridesBehindLoss], a static RPF route may be set only where it can relieve an overloaded link: on the router
+ * the link leads to, and towards the source router or rendezvous point of a stream that loses packets on that link
+ * because its queue, its buffer or the port behind it is overloaded. The few static RPF routes left, and the removal of
+ * existing ones, are checked as with [lookahead], because many of them make an RPF loop; other actions are not. The
+ * state is evaluated for this, once, and the evaluation is shared with its observation and reward.
+ *
  * @property control the control plane the actions are carried out with; its routing's failures count.
  * @property lookahead build the trees of every action to mask the harmful ones.
+ * @property overridesBehindLoss allow static RPF routes only directly behind overloaded links, and check them for loops.
  */
 class ActionMasker(
     val control: MulticastControlPlane,
     val lookahead: Boolean = false,
+    val overridesBehindLoss: Boolean = false,
 ) {
     private val routing = control.routing
     private val topology = routing.topology
@@ -171,6 +185,9 @@ class ActionMasker(
                     }
                     if (routing.isFailed(o.neighbor) || routing.isFailed(o.upstream)) return MaskReason.ROUTER_FAILED
                     if (routing.adjacencies[o.router].orEmpty().none { it.to == o.neighbor }) return MaskReason.NO_WORKING_LINK
+                    if (overridesBehindLoss && o.upstream !in memo(state).upstreamsBehindLoss[o.router].orEmpty()) {
+                        return MaskReason.NOT_BEHIND_LOSS
+                    }
                     upstream = o.upstream
                     policy.withRpfOverride(o)
                 }
@@ -181,7 +198,8 @@ class ActionMasker(
                     policy.withoutRpfOverride(action.router, action.upstream)
                 }
             }
-        if (!lookahead) return null
+        val changesOverride = action is SetRpfOverride || action is RemoveRpfOverride
+        if (!lookahead && !(overridesBehindLoss && changesOverride)) return null
         // Only routers holding state for a stream make RPF lookups, switch to the SPT or protect it, so only those
         // streams can change; of them, only the ones the setting reaches are rebuilt.
         if (action is SetMofrr && action.enabled && routing.adjacencies[action.router]
@@ -321,13 +339,45 @@ class ActionMasker(
         return memo.primaries.getOrPut(stream.id) { control.treeOf(stream, memo.withoutMofrr) }
     }
 
-    private class Memo(
+    private inner class Memo(
         val state: NetworkState,
     ) {
         val tables = ConcurrentHashMap<RouterId, TableSize>()
         val unreached = ConcurrentHashMap<String, Int>()
         val primaries = ConcurrentHashMap<String, MulticastTree>()
         val withoutMofrr: MulticastPolicy = state.multicastPolicy.copy(mofrr = emptySet())
+
+        /**
+         * Per router that an overloaded link leads to, the source routers and rendezvous points of the streams that lose
+         * packets on that link.
+         */
+        val upstreamsBehindLoss: Map<RouterId, Set<RouterId>> by lazy {
+            val upstreams = HashMap<RouterId, MutableSet<RouterId>>()
+            state.streams.zip(state.endToEndDelays(topology)).forEach { (stream, report) ->
+                val intent = stream.intent ?: return@forEach
+                report.findings.forEach { finding ->
+                    val behind = routerBehind(finding) ?: return@forEach
+                    val of = upstreams.getOrPut(behind) { HashSet() }
+                    of += intent.sourcePort.routerId
+                    intent.rendezvousPoint?.let(of::add)
+                }
+            }
+            upstreams
+        }
+    }
+
+    /**
+     * The router immediately downstream of the overloaded link in [finding]. Queue and buffer overload findings are
+     * at the sending port, so the router at the link's other end is returned; ingress overload findings are already
+     * at the receiving port, so its router is returned. Returns `null` for other findings or if the port has no link.
+     */
+    private fun routerBehind(finding: QosFinding): RouterId? {
+        val link = topology.linkAt(finding.at) ?: return null
+        return when (finding.code) {
+            FindingCode.QUEUE_OVERLOAD, FindingCode.BUFFER_OVERFLOW -> link.otherEnd(finding.at).routerId
+            FindingCode.INGRESS_OVERLOAD -> finding.at.routerId
+            else -> null
+        }
     }
 
     private fun tableSize(

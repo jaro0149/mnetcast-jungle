@@ -7,7 +7,14 @@ import sk.open.mnetcast.jungle.simulator.units.Bandwidth
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 
-/** Consistent, reusable policy for each [sk.open.mnetcast.jungle.simulator.env.MulticastEnvironment]. */
+/**
+ * Consistent, reusable policy for each [sk.open.mnetcast.jungle.simulator.env.MulticastEnvironment].
+ *
+ * @property actionMaskLookahead mask every action by building its trees first
+ * ([sk.open.mnetcast.jungle.simulator.env.ActionMasker.lookahead]).
+ * @property actionMaskOverridesBehindLoss allow static RPF routes only directly behind an overloaded link, and only without
+ * cutting receivers off ([sk.open.mnetcast.jungle.simulator.env.ActionMasker.overridesBehindLoss]).
+ */
 @Serializable
 data class EnvironmentSettings(
     val actionSpace: ActionSpaceSettings = ActionSpaceSettings(),
@@ -16,6 +23,7 @@ data class EnvironmentSettings(
     val routingTieBreak: EcmpTieBreak = EcmpTieBreak.HIGHEST_NEIGHBOR,
     val exactControlPlane: Boolean = false,
     val actionMaskLookahead: Boolean = false,
+    val actionMaskOverridesBehindLoss: Boolean = false,
     @Serializable(with = DurationSerializer::class)
     val observationDelayScale: Duration = 100.milliseconds,
 )

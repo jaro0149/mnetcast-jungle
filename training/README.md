@@ -72,7 +72,8 @@ The simulator ignores these variables.
 | `SCENARIOS__MEAN_STREAM_BANDWIDTH_BPS` | `20000000` | Mean multicast stream bandwidth in bit/s |
 | `SCENARIOS__MEAN_SUBSCRIBERS_PER_STREAM` | `6.0` | Mean receiver count target per stream |
 | `SCENARIOS__MEAN_REPLICATION_POINTS_PER_STREAM` | `2.0` | Mean replication-point target per stream |
-| `SCENARIOS__RPF_OVERRIDES` | `false` | Offer the RPF override actions |
+| `SCENARIOS__RPF_OVERRIDES` | `true` | Offer the RPF override actions |
+| `SCENARIOS__RPF_OVERRIDES_BEHIND_LOSS_ONLY` | `true` | Allow RPF overrides only directly behind overloaded links, and only without cutting receivers off |
 | `SCENARIOS__MASK_LOOKAHEAD` | `false` | Mask actions by trying them, which is slow |
 | `REWARD__LOSS` | `1080.0` | Reward weight per unit of the viewer-weighted loss rate |
 | `REWARD__DELAY` | `405.0` | Reward weight per delay budget of delay above the budget |

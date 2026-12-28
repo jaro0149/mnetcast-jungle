@@ -27,7 +27,8 @@ streams_per_router = 0.4
 mean_stream_bandwidth_bps = 20000000
 mean_subscribers_per_stream = 6.0
 mean_replication_points_per_stream = 2.0
-rpf_overrides = false
+rpf_overrides = true
+rpf_overrides_behind_loss_only = true
 mask_lookahead = false
 
 # The output of "training calibrate" for the scenarios above. Run it again after changing their traffic.

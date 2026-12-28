@@ -146,6 +146,7 @@ def test_traffic_scales_with_target_and_simulator_settings_are_explicit(tmp_path
         "environment": {
             "actionSpace": {"rpfOverrides": settings.scenarios.rpf_overrides},
             "actionMaskLookahead": settings.scenarios.mask_lookahead,
+            "actionMaskOverridesBehindLoss": settings.scenarios.rpf_overrides_behind_loss_only,
             "rewardWeights": settings.reward.model_dump(),
         }
     }

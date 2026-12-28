@@ -186,6 +186,7 @@ class ScenarioSampler(ScenarioProvider):
                 "environment": {
                     "actionSpace": {"rpfOverrides": self._settings.rpf_overrides},
                     "actionMaskLookahead": self._settings.mask_lookahead,
+                    "actionMaskOverridesBehindLoss": self._settings.rpf_overrides_behind_loss_only,
                     _REWARD_WEIGHTS: self._reward.model_dump(),
                 }
             },

@@ -198,7 +198,7 @@ class SessionStore {
                 control = control,
                 actionSpace = ActionSpace.of(topology, state, options.actionSpace),
                 reward = RewardFunction(options.rewardWeights, request.failureScenarios),
-                masker = ActionMasker(control, options.actionMaskLookahead),
+                masker = ActionMasker(control, options.actionMaskLookahead, options.actionMaskOverridesBehindLoss),
                 encoder = ObservationEncoder(options.observationDelayScale),
                 settings = settings,
             )

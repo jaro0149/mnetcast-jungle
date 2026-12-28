@@ -84,6 +84,9 @@ class ScenarioSettings(Section):
         description="Mean replication-point target of a multicast stream"
     )
     rpf_overrides: bool = Field(description="Offer the RPF override actions")
+    rpf_overrides_behind_loss_only: bool = Field(
+        description="Allow RPF overrides only directly behind overloaded links, and only without cutting receivers off"
+    )
     mask_lookahead: bool = Field(description="Mask actions by trying them, which is slow")
 
     @model_validator(mode="after")

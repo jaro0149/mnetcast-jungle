@@ -61,6 +61,7 @@ class ApplicationSettingsTest {
                     "MNETCAST_ENV_ROUTING_TIE_BREAK" to "flow_hash",
                     "MNETCAST_ENV_CONTROL_PLANE_EXACT" to "true",
                     "MNETCAST_ENV_ACTION_MASK_LOOKAHEAD" to "true",
+                    "MNETCAST_ENV_ACTION_MASK_OVERRIDES_BEHIND_LOSS" to "true",
                     "MNETCAST_ENV_OBSERVATION_DELAY_SCALE" to "250ms",
                     "MNETCAST_PARALLEL_ENABLED" to "false",
                     "MNETCAST_API_HOST" to "0.0.0.0",
@@ -103,6 +104,7 @@ class ApplicationSettingsTest {
         assertEquals(EcmpTieBreak.FLOW_HASH, settings.environment.routingTieBreak)
         assertTrue(settings.environment.exactControlPlane)
         assertTrue(settings.environment.actionMaskLookahead)
+        assertTrue(settings.environment.actionMaskOverridesBehindLoss)
         assertEquals(250.milliseconds, settings.environment.observationDelayScale)
         assertFalse(settings.parallel.enabled)
         assertEquals("0.0.0.0", settings.api.host)
@@ -163,6 +165,7 @@ class ApplicationSettingsTest {
                     "MNETCAST_ENV_ROUTING_TIE_BREAK" to "FLOW_HASH",
                     "MNETCAST_ENV_CONTROL_PLANE_EXACT" to "true",
                     "MNETCAST_ENV_ACTION_MASK_LOOKAHEAD" to "true",
+                    "MNETCAST_ENV_ACTION_MASK_OVERRIDES_BEHIND_LOSS" to "true",
                     "MNETCAST_ENV_OBSERVATION_DELAY_SCALE" to "400ms",
                     "MNETCAST_ENV_REWARD_WEIGHTS_LOSS" to "3.0",
                 ),
@@ -173,6 +176,7 @@ class ApplicationSettingsTest {
         assertEquals(EcmpTieBreak.FLOW_HASH, environment.control.routing.tieBreak)
         assertTrue(environment.control.exact)
         assertTrue(environment.masker.lookahead)
+        assertTrue(environment.masker.overridesBehindLoss)
         assertEquals(400.milliseconds, environment.encoder.delayScale)
         assertEquals(3.0, environment.reward.weights.loss)
         assertEquals(settings.environment.calibration.seed, settings.newRewardCalibration().seed)

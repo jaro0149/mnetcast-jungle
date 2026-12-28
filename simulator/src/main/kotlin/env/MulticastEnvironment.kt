@@ -52,7 +52,7 @@ private fun configuredEnvironment(
         control = control,
         actionSpace = ActionSpace.of(topology, initial, options.actionSpace),
         reward = settings.newRewardFunction(scenarios),
-        masker = ActionMasker(control, options.actionMaskLookahead),
+        masker = ActionMasker(control, options.actionMaskLookahead, options.actionMaskOverridesBehindLoss),
         encoder = ObservationEncoder(options.observationDelayScale),
     )
 }

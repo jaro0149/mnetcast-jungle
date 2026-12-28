@@ -131,6 +131,7 @@ in the example.
 | `MNETCAST_ENV_ROUTING_TIE_BREAK` | ECMP tie break |
 | `MNETCAST_ENV_CONTROL_PLANE_EXACT` | Reproducible rewards: states depend on their content only (slower) |
 | `MNETCAST_ENV_ACTION_MASK_LOOKAHEAD` | Mask actions by building their trees first (slower, stricter) |
+| `MNETCAST_ENV_ACTION_MASK_OVERRIDES_BEHIND_LOSS` | Allow static RPF routes only directly behind overloaded links, and only without cutting receivers off |
 | `MNETCAST_ENV_OBSERVATION_DELAY_SCALE` | Delay scale of the observation features |
 | `MNETCAST_PARALLEL_ENABLED` | Parallel evaluation; sets the JVM property `sk.open.mnetcast.jungle.simulator.parallelEvaluation` |
 | `MNETCAST_API_HOST`, `MNETCAST_API_PORT`, `MNETCAST_API_THREADS` | Where the REST API listens and how many threads serve it (see [REST API](#rest-api)) |
@@ -163,8 +164,11 @@ constructor lets you pass each of them yourself instead.
   network (12), plus graph indices for a graph neural network.
 - **Mask.** `true` marks an allowed action. It rules out actions that change nothing, refer to
   unknown or failed elements, or break a hard constraint. With lookahead it also masks actions
-  that would lose receivers (RPF loops) or overflow state tables. `masker.reason(state, action)`
-  tells why an action is masked. `apply` does not check the mask; filtering is the caller's job.
+  that would lose receivers (RPF loops) or overflow state tables. With
+  `overridesBehindLoss`, static RPF routes, most of the action space, are allowed only on the
+  router behind an overloaded link and towards the upstreams of the streams that lose packets
+  there, and only these are checked with lookahead. `masker.reason(state, action)` tells why an action is masked.
+  `apply` does not check the mask; filtering is the caller's job.
 - **Transition.** `apply` returns the next state, the `Reconfiguration` (changed streams, routers
   and entries), the evaluation metrics and the reward. `env.rewardOf(state)` scores a state
   without a reconfiguration term, e.g. the first state of an episode.

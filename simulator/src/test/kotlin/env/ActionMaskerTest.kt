@@ -182,4 +182,45 @@ class ActionMaskerTest {
         )
         assertNull(ActionMasker(limitedControl).reason(state(limited), MoveRendezvousPoint("tv", "rp")))
     }
+
+    @Test
+    fun `overrides behind loss are offered only where they can relieve an overloaded link`() {
+        // Both streams reach b over the slow link from x; the way over y has room. c is a dead end behind b.
+        val slow =
+            network(
+                TestLink("s", "x", metric = 1),
+                TestLink("x", "b", metric = 1, speed = 50.mbps),
+                TestLink("s", "y", metric = 5),
+                TestLink("y", "b", metric = 5),
+                TestLink("b", "c", metric = 1),
+                rendezvousPoints = setOf("y"),
+            )
+        val slowControl = MulticastControlPlane(Routing(slow))
+        val state =
+            networkState(slow) {
+                listOf("tv", "sport").forEachIndexed { i, id ->
+                    stream(id) {
+                        group = "232.1.1.${i + 1}"
+                        bandwidth = 40.mbps
+                        sourcePort = edge("s", i)
+                        receivers(edge("b"), edge("c"))
+                    }
+                }
+            }
+        val masker = ActionMasker(slowControl, overridesBehindLoss = true)
+        val relief = SetRpfOverride(RpfOverride("b", "s", "y"))
+
+        assertNull(masker.reason(state, relief))
+        assertEquals(MaskReason.NO_EFFECT, masker.reason(state, SetRpfOverride(RpfOverride("b", "s", "x"))), "the way it already takes")
+        assertEquals(MaskReason.RECEIVERS_LOST, masker.reason(state, SetRpfOverride(RpfOverride("b", "s", "c"))), "c looks for s through b")
+        assertEquals(MaskReason.NOT_BEHIND_LOSS, masker.reason(state, SetRpfOverride(RpfOverride("b", "y", "x"))), "no stream looks for y")
+        assertEquals(MaskReason.NOT_BEHIND_LOSS, masker.reason(state, SetRpfOverride(RpfOverride("x", "s", "b"))), "x is before the link")
+        assertEquals(MaskReason.NOT_BEHIND_LOSS, masker.reason(state, SetRpfOverride(RpfOverride("c", "s", "b"))), "c is further behind")
+        assertNull(masker.reason(state, MoveRendezvousPoint("tv", "y")), "other actions are not restricted")
+        assertNull(masker.reason(state, SetMofrr("y", true)), "nor checked with lookahead")
+
+        val relieved = relief.applyTo(state, slowControl)
+        assertEquals(MaskReason.NOT_BEHIND_LOSS, masker.reason(relieved, SetRpfOverride(RpfOverride("b", "s", "x"))), "no loss is left")
+        assertNull(masker.reason(relieved, RemoveRpfOverride("b", "s")), "a route that is set can always be removed")
+    }
 }

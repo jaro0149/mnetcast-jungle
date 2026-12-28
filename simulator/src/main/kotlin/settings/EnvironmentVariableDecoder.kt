@@ -225,6 +225,10 @@ internal class EnvironmentVariableDecoder(
                         EnvironmentSetting(listOf("environment"), listOf("ACTION", "MASK", "LOOKAHEAD"))
                     }
 
+                    "MNETCAST_ENV_ACTION_MASK_OVERRIDES_BEHIND_LOSS" -> {
+                        EnvironmentSetting(listOf("environment"), listOf("ACTION", "MASK", "OVERRIDES", "BEHIND", "LOSS"))
+                    }
+
                     "MNETCAST_ENV_OBSERVATION_DELAY_SCALE" -> {
                         EnvironmentSetting(listOf("environment"), listOf("OBSERVATION", "DELAY", "SCALE"))
                     }

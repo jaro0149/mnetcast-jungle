@@ -178,11 +178,16 @@ each allowed action from the embeddings of what the action touches. One model th
 - **Batches** are limited by total nodes and edges, not by graph count, so large graphs do not exhaust memory. The loss
   scores only the taken action; scoring all actions is needed only without gradients, for the target.
 
-### D4. Start without RPF overrides and without lookahead
+### D4. RPF overrides only behind overloaded links, no general lookahead
 
-RPF overrides make up most of the action space (13,041 actions instead of 2,155 at 117 routers) and can create loops
-that only the slow lookahead mask catches. The other levers remain: source tree, RP moves, Bidir, MoFRR and SPT
-thresholds. T6.2 revisits this.
+Without RPF overrides, most of the loss that can be fixed stays (log of 2026-12-27). All of them would be most of the action
+space (70,872 of 93,554 actions at 418 routers), and many create loops. So the simulator's mask allows an override only on the
+router directly behind an overloaded link, towards the source or RP of a stream that loses packets there, and only if it cuts off no
+receiver (`actionMaskOverridesBehindLoss`). That leaves 0 to 226 in the networks measured.
+
+- The mask depends on the state; the numbering of the actions does not. Score only allowed actions, never the whole action space.
+- Other actions are not checked for loops: none of 15,448 tree actions cut off a receiver, before or after setting overrides.
+- Failure scenarios stay off; T6.2 revisits them, and overrides further away from the overloaded link.
 
 ### D5. Data store: JSON for facts, `.npz` for arrays
 
@@ -299,7 +304,7 @@ console), `plot.py`.
 | T5.2 | Evaluation and first real run on small networks | T5.1 | todo |
 | T5.3 | Networks up to 500 routers | T5.2 | todo |
 | T6.1 | Training on stored data and fine-tuning | T5.2 | todo |
-| T6.2 | RPF overrides and failure scenarios (optional) | T5.3 | todo |
+| T6.2 | More RPF overrides and failure scenarios (optional) | T5.3 | todo |
 | T6.3 | Networks up to 1024 routers | T5.3 | blocked (owner's decision) |
 
 **T0.1 Python 3.14 and dependencies.** Change `.python-version`, `pyproject.toml` (also Ruff's `target-version` and
@@ -393,7 +398,7 @@ and the chosen heap, session count and peak GPU memory are in the log.
 *Done when* a network of a different width learns from the existing store with the simulator stopped, and the log
 compares it with training from scratch.
 
-**T6.2 RPF overrides and failure scenarios (optional).** Only if T5.3 leaves room for improvement.
+**T6.2 More RPF overrides and failure scenarios (optional).** Overrides elsewhere than directly behind an overloaded link (D4). Only if T5.3 leaves room for improvement.
 
 **T6.3 Networks up to 1024 routers.** Start only when the owner asks for it. Memory is not the obstacle on the training
 machine: 1,049 loaded routers need 4.3 GB of live heap per session, and four sessions ran in a 48 GB heap. Time is: about
@@ -544,3 +549,25 @@ None.
   | 418 | +21.4 | +74.5 | 3 | 117.0 to 47.0 | 7,253 / 93,554 |
 
   This questions D4, which leaves overrides out. Open, for the owner: offer them from the start, and how to limit their number.
+  **Correction (2026-12-28):** the overrides for 293 routers were not a real solution: every one that does anything cuts receivers off,
+  and the gain came from the others. That search did not check for loops.
+- **2026-12-28** Owner's decision: offer RPF overrides from the start, only directly behind overloaded links (D4 rewritten). Measured first
+  on the 40 collected networks: 6 have an overloaded link inside. Of the 1,176 overrides there, 476 (40 %) cut receivers off,
+  199 change nothing and 501 are usable, so a loop check is needed, but only for these. Added to the simulator as a mask setting, off by default there
+  and on in training. The mask allows exactly the usable ones:
+
+  | Routers | Actions without / with overrides | Overrides allowed | Mask, ms | Step with observation and mask, ms |
+  |---|---|---|---|---|
+  | 162 | 1,466 / 12,469 | 3 | 2.5 / 4.6 | 47 / 34 |
+  | 256 | 3,201 / 37,470 | 67 | 1.5 / 46 | 55 / 92 |
+  | 293 | 4,784 / 57,546 | 0 | 1.5 / 41 | 61 / 91 |
+  | 303 | 3,985 / 49,097 | 16 | 1.4 / 10 | 69 / 69 |
+  | 370 | 5,890 / 71,746 | 189 | 2.0 / 74 | 87 / 168 |
+  | 418 | 7,253 / 93,554 | 226 | 1.6 / 146 | 108 / 232 |
+
+  `training collect` on the same 40 networks: greedy +11.16 instead of +2.12 per episode, random +0.29 instead of -0.70; still about 2 minutes
+  and 14 MB. In 34 networks no link inside is overloaded at the start, so they offer no overrides there. The networks collected before had no overrides among their
+  actions; they were deleted and collected again.
+  `training calibrate` with the overrides (240 networks, 4 minutes) gives loss 465 instead of 1,080, and delay 174 instead of 405; the others move by
+  less than 4 %. The loss weight falls because a typical action now changes the loss more, not because loss matters less. The weights
+  are left as they are. Owner's decision: keep them.
