@@ -49,5 +49,3 @@
   trained model: append new action types at the end, and do not reorder features. Every parameter must
   be able to get a gradient, and scores must not depend on the numbering of routers, streams or actions; tests check both.
   Describe the parts of an untyped library that are used in a stub under `typings/`, instead of casting or suppressing.
-- **Status.** The current package is a scaffold, not a working training pipeline: apart from `training calibrate` and
-  `training collect`, the console command is a placeholder.
