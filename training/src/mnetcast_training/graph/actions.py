@@ -12,6 +12,8 @@ import torch
 from mnetcast_training.graph.schema import ACTION_TYPES, DISTANCE_FEATURES
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from numpy.typing import NDArray
     from torch import Tensor
 
@@ -20,6 +22,7 @@ if TYPE_CHECKING:
 
 # The simulator scales the bandwidths in its observations in the same way: 1 is 1 Tbit/s.
 _LOG_TERABIT = 12
+_ROUTER_COLUMNS = ("router", "rendezvous_point", "upstream", "neighbor")
 
 
 @dataclass(frozen=True, eq=False)
@@ -29,6 +32,7 @@ class ActionTable:
     Streams and routers are rows of the graph's nodes; -1 means that the action has none.
 
     Attributes:
+        state: the state that the action is scored in, by the row of its ``global_x``; 0 unless states are joined.
         index: the simulator's index of the action.
         type: the position in `ACTION_TYPES`, which means the same in every network.
         stream: the stream whose tree changes.
@@ -45,6 +49,7 @@ class ActionTable:
 
     """
 
+    state: Tensor
     index: Tensor
     type: Tensor
     stream: Tensor
@@ -83,6 +88,7 @@ class ActionTable:
         scaled = np.log10(np.maximum(threshold, 1)) / _LOG_TERABIT
         types = numbers[network.action_type]
         return cls(
+            state=torch.zeros(len(types), dtype=torch.int64),
             index=torch.arange(len(types)),
             type=torch.as_tensor(types),
             stream=torch.as_tensor(network.action_stream, dtype=torch.int64),
@@ -93,6 +99,31 @@ class ActionTable:
             argument=torch.as_tensor(np.stack([on, scaled], axis=1), dtype=torch.float32),
             distance=torch.as_tensor(_tree_distances(network, types, distances, sources), dtype=torch.float32),
         )
+
+    @classmethod
+    def joined(cls, tables: Sequence[ActionTable], rows: Sequence[tuple[int, int]]) -> Self:
+        """Join the actions of several states, whose nodes follow each other in one graph.
+
+        Args:
+            tables: the actions of each state.
+            rows: how many routers and streams each state has.
+
+        Returns:
+            All actions, in the given order.
+
+        """
+        columns: dict[str, list[Tensor]] = {field.name: [] for field in fields(cls)}
+        first_router = first_stream = 0
+        for state, (table, (routers, streams)) in enumerate(zip(tables, rows, strict=True)):
+            first = dict.fromkeys(_ROUTER_COLUMNS, first_router) | {"stream": first_stream}
+            for name, column in columns.items():
+                values: Tensor = getattr(table, name)
+                if name in first:
+                    values = torch.where(values >= 0, values + first[name], values)
+                column.append(torch.full_like(values, state) if name == "state" else values)
+            first_router += routers
+            first_stream += streams
+        return cls(**{name: torch.cat(column) for name, column in columns.items()})
 
     def __len__(self) -> int:
         """Count the actions.
@@ -114,6 +145,15 @@ class ActionTable:
 
         """
         return type(self)(**{field.name: getattr(self, field.name)[actions] for field in fields(self)})
+
+    def to(self, device: torch.device) -> Self:
+        """Copy to a device, unless it is there already.
+
+        Returns:
+            The table on the device.
+
+        """
+        return type(self)(**{field.name: getattr(self, field.name).to(device) for field in fields(self)})
 
 
 def _tree_distances(

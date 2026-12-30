@@ -83,6 +83,7 @@ def test_environment_wins_over_env_file_and_defaults(monkeypatch: pytest.MonkeyP
         ("MODEL__ATTENTION_HEADS", "7", "attention_heads"),
         ("LEARNING__UPDATES_PER_STEP", "0", "learning.updates_per_step"),
         ("LEARNING__UPDATES_PER_STEP", "inf", "learning.updates_per_step"),
+        ("LEARNING__MAX_BATCH_ELEMENTS", "0", "learning.max_batch_elements"),
         ("DEVICE", "tpu", "device"),
         ("SIMULATOR__URL", "localhost", "simulator.url"),
         ("SCENARIOS__MEAN_INTERFACE_LOAD", "0", "scenarios.mean_interface_load"),
@@ -114,7 +115,7 @@ def test_updates_per_step_can_be_a_fraction(monkeypatch: pytest.MonkeyPatch) -> 
 
     learning = load_settings().learning
 
-    assert learning == LearningSettings(batch_size=learning.batch_size, updates_per_step=0.25)
+    assert learning == learning.model_copy(update={"updates_per_step": 0.25})
 
 
 def test_missing_default_is_named(tmp_path: Path) -> None:

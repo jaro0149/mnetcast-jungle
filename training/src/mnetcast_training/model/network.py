@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import torch
 from torch import nn
+from torch_geometric.nn import global_mean_pool
 
 from mnetcast_training.graph import ACTION_TYPES, ARGUMENT_FEATURES, DISTANCE_FEATURES, GLOBAL_FEATURES, NODE_FEATURES
 from mnetcast_training.model.encoder import GraphEncoder
@@ -58,8 +59,10 @@ class ActionValueNetwork(nn.Module):
     def forward(self, graph: HeteroData, actions: ActionTable) -> Tensor:
         """Score actions.
 
+        A `ModelInput` has both arguments: ``network(*inputs)``.
+
         Args:
-            graph: the state.
+            graph: the state, or several joined.
             actions: the actions to score, from ``GraphBuilder.actions_in``; usually only allowed ones.
 
         Returns:
@@ -67,15 +70,17 @@ class ActionValueNetwork(nn.Module):
 
         """
         nodes: dict[str, Tensor] = self._encoder(graph)
-        means = [nodes[node_type].mean(dim=0, keepdim=True) for node_type in NODE_FEATURES]
+        states = len(graph.global_x)
+        # Only joined states say which one a node belongs to.
+        means = [global_mean_pool(nodes[name], graph[name].get("batch"), states) for name in NODE_FEATURES]
         summary: Tensor = self._summary(torch.cat([graph.global_x, *means], dim=1))
         value: Tensor = self._value(summary)
         # An action without such a node has the row -1: the zeros at the end.
         padded = {name: nn.functional.pad(embeddings, (0, 0, 0, 1)) for name, embeddings in nodes.items()}
-        scores = value[0].expand(len(actions))
+        scores = value[actions.state, 0]
         for name, columns in _HEAD_INPUTS.items():
             rows = torch.nonzero(actions.type == ACTION_TYPES.index(name))[:, 0]
-            inputs = [summary.expand(len(rows), -1)]
+            inputs = [summary[actions.state[rows]]]
             for column in columns:
                 values: Tensor = getattr(actions, column)[rows]
                 inputs.append(padded[_NODES[column]][values] if column in _NODES else values)
@@ -83,20 +88,30 @@ class ActionValueNetwork(nn.Module):
             scores = scores.index_add(0, rows, advantage[:, 0])
         return scores
 
-    def best_action(self, graph: HeteroData, allowed: ActionTable) -> int:
-        """Choose the action with the highest score.
+    def best_rows(self, graph: HeteroData, allowed: ActionTable) -> Tensor:
+        """Choose the action with the highest score in every state, and the first of equal ones.
 
         Args:
-            graph: the state.
+            graph: the state, or several joined.
             allowed: the actions to choose from.
 
         Returns:
-            The simulator's index of the action.
+            Per state, the row of the action in the table; ``allowed.index`` has the simulator's index of it.
+
+        Raises:
+            ValueError: if a state has no action to choose from, or a score is not a number.
 
         """
         with torch.no_grad():
             scores: Tensor = self(graph, allowed)
-        return int(allowed.index[scores.argmax()])
+        states, rows = len(graph.global_x), len(allowed)
+        highest = scores.new_full((states,), -torch.inf).scatter_reduce(0, allowed.state, scores, "amax")
+        best = torch.nonzero(scores == highest[allowed.state])[:, 0]
+        first = best.new_full((states,), rows).scatter_reduce(0, allowed.state[best], best, "amin")
+        if bool((first == rows).any()):
+            message = "A state has no action to choose from, or a score in it is not a number"
+            raise ValueError(message)
+        return first
 
 
 def _head(inputs: int, size: int) -> nn.Sequential:

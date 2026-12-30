@@ -16,6 +16,7 @@ weights, so its scores mean nothing until it is trained.
 - [Summary](#summary)
 - [Scores](#scores)
 - [Why any topology fits](#why-any-topology-fits)
+- [Several states at once](#several-states-at-once)
 - [Size](#size)
 - [Building blocks](#building-blocks): Linear, LayerNorm, GELU
 
@@ -69,7 +70,7 @@ flowchart TD
 
 ## Input
 
-The network gets one state at a time. Routers, streams and edges are separate tables with a row for each of them, so nothing is
+Routers, streams and edges are separate tables with a row for each of them, so nothing is
 padded or cut off, and 50 routers with 3 streams are simply:
 
 | Table | Shape | Contents |
@@ -79,7 +80,7 @@ padded or cut off, and 50 routers with 3 streams are simply:
 | Edges, a table per type | number of edges × features | the two rows that each edge connects, and what it is like |
 | Network-wide features | 1 × 12 | extremes and totals, such as the highest link utilization |
 
-The names of all columns are in `src/mnetcast_training/graph/schema.py`.
+Several states can be [scored together](#several-states-at-once). The names of all columns are in `src/mnetcast_training/graph/schema.py`.
 
 A [Linear](#linear) step turns the 17 numbers of a router into 64, and another one the 15 of a stream. Both kinds of
 nodes then have the same length and can exchange messages. All routers share the same weights: the table 50 × 17 becomes 50 × 64
@@ -348,6 +349,22 @@ This also has limits:
   tested on ones that it has not seen.
 - Each step shows the result of a single action, so most actions are never tried.
 - Among thousands of estimates, the highest one may be the most overestimated one. Training has to counteract this.
+
+## Several states at once
+
+Training learns from many states per update, and scoring them together uses the GPU better. They are joined to **one large graph
+whose parts are not connected**, so nothing is padded, even if the networks differ in size:
+
+| | Network A | Network B | Joined |
+|---|---|---|---|
+| Routers | 50 × 17 | 12 × 17 | 62 × 17 |
+| Streams | 3 × 15 | 5 × 15 | 8 × 15 |
+| Network-wide features | 1 × 12 | 1 × 12 | 2 × 12 |
+| Row of B's first router | – | 0 | 50 |
+
+Edges and actions of B name the new rows. Since no edge leads from A to B, no message does either. Every node and every action also
+says which state it belongs to: the averages of the summary are taken per state, which gives 2 × 64, and an action gets the summary
+and the value of its own state. So the scores are the same as for each state alone.
 
 ## Size
 

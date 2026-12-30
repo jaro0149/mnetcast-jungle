@@ -97,6 +97,7 @@ The simulator ignores these variables.
 | `MODEL__LAYERS` | `3` | Number of graph layers |
 | `MODEL__ATTENTION_HEADS` | `4` | Attention heads per edge type; they share the width, which must be a multiple |
 | `LEARNING__BATCH_SIZE` | `32` | Samples per update |
+| `LEARNING__MAX_BATCH_ELEMENTS` | `1000000` | Most nodes, edges and actions that the network reads at once; lower it if the GPU runs out of memory |
 | `LEARNING__UPDATES_PER_STEP` | `1.0` | Updates of the network per action carried out in any session; `0.25` is one update every four actions |
 
 ## Simulator client
@@ -276,27 +277,41 @@ simulator's action indices. Most actions are not allowed in a given state, so pa
 
 `mnetcast_training.model` has the neural network that scores actions, `ActionValueNetwork`. It has no fixed size of input or output,
 so the same weights serve a topology of 12 routers and one of 500. [Neural network architecture](docs/neural-network.md) explains
-how it works, with diagrams. To score the actions of a stored state:
+how it works, with diagrams. To score the actions of stored states:
 
 ```python
 import torch
 
-from mnetcast_training.graph import GraphBuilder
+from mnetcast_training.device import choose_device
+from mnetcast_training.graph import GraphBuilder, ModelInput, batches
 from mnetcast_training.model import ActionValueNetwork
 from mnetcast_training.settings import load_settings
 from mnetcast_training.store import open_store
 
 settings = load_settings()
 store = open_store(settings.paths.data)  # filled by "training collect"
-scenario_id = store.scenario_ids[0]
-episode = store.episode(scenario_id, store.episode_ids(scenario_id)[0])
-builder = GraphBuilder(store.scenario(scenario_id).network)
-graph = builder.from_episode(episode, 0)
-allowed = builder.actions_in(graph, torch.as_tensor(episode.mask(0)))
+states = []
+for scenario_id in store.scenario_ids[:3]:  # three different networks
+    builder = GraphBuilder(store.scenario(scenario_id).network)  # serves only this network
+    episode = store.episode(scenario_id, store.episode_ids(scenario_id)[0])
+    for number in range(2):  # two states of each
+        graph = builder.from_episode(episode, number)
+        allowed = builder.actions_in(graph, torch.as_tensor(episode.mask(number)))
+        states.append(ModelInput(graph, allowed))
 
-network = ActionValueNetwork(settings.model)  # random weights: it has learned nothing yet
-print(network(graph, allowed).shape, network.best_action(graph, allowed))
+device = choose_device(settings.device)
+network = ActionValueNetwork(settings.model).to(device)  # random weights: it has learned nothing yet
+for batch in batches(states, settings.learning.max_batch_elements):
+    inputs = batch.to(device)
+    rows = network.best_rows(*inputs)  # one per state, in the order of the states
+    print(network(*inputs).shape, inputs.actions.index[rows])
 ```
+
+A batch may join states of different networks; each action gets the same score as if its state were alone. The
+simulator's index of an action means something only in the network of its state. A batch is limited by its number of
+nodes, edges and actions and not of states, because a state of a large network needs far more memory than one of a small
+network. Training with the default network needs about 3 KB for each of them, and twice the width and four layers about 7 KB. A state above
+the limit gets a batch of its own.
 
 1. **Layers.** Every router and stream starts with its own features. In each of the `MODEL__LAYERS` layers it adds what its neighbors
    in the graph know and what the edges to them are like, such as the loss of a link, and learns which of them to attend to. A stream is connected directly to its whole tree, so a few layers are enough.

@@ -76,4 +76,5 @@ attention_heads = 4
 
 [learning]
 batch_size = 32
+max_batch_elements = 1000000
 updates_per_step = 1.0

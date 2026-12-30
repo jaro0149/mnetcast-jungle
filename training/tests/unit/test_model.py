@@ -3,13 +3,15 @@
 
 from __future__ import annotations
 
+from itertools import starmap
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
 import torch
 
-from mnetcast_training.graph import ACTION_TYPES, EDGE_FEATURES, GraphBuilder
+from mnetcast_training.device import choose_device
+from mnetcast_training.graph import ACTION_TYPES, EDGE_FEATURES, GraphBuilder, ModelInput, batches
 from mnetcast_training.model import ActionValueNetwork
 from mnetcast_training.settings import ModelSettings
 from tests.tensors import values
@@ -17,9 +19,8 @@ from tests.unit.random_network import RandomNetwork, random_network
 
 if TYPE_CHECKING:
     from torch import Tensor
-    from torch_geometric.data import HeteroData
 
-    from mnetcast_training.graph import ActionTable, EdgeType
+    from mnetcast_training.graph import EdgeType
 
 SETTINGS = ModelSettings(hidden_size=16, layers=2, attention_heads=2)
 TOLERANCE = 1e-4
@@ -37,7 +38,7 @@ def model() -> ActionValueNetwork:
     return ActionValueNetwork(SETTINGS)
 
 
-def _inputs(sample: RandomNetwork, which: Tensor | None = None) -> tuple[HeteroData, ActionTable]:
+def _inputs(sample: RandomNetwork, which: Tensor | None = None) -> ModelInput:
     """Build the graph and the table of the given actions, by default all.
 
     Returns:
@@ -46,7 +47,8 @@ def _inputs(sample: RandomNetwork, which: Tensor | None = None) -> tuple[HeteroD
     """
     builder = GraphBuilder(sample.network)
     graph = builder.from_observation(sample.observation)
-    return graph, builder.actions_in(graph, torch.arange(len(sample.network.action_type)) if which is None else which)
+    everything = torch.arange(len(sample.network.action_type))
+    return ModelInput(graph, builder.actions_in(graph, everything if which is None else which))
 
 
 @pytest.mark.parametrize("routers", [12, 500])
@@ -70,7 +72,8 @@ def test_only_allowed_actions_are_chosen(model: ActionValueNetwork) -> None:
     for forbidden in range(0, len(ranking), 7):
         mask = torch.ones(len(ranking), dtype=torch.bool)
         mask[ranking[:forbidden]] = False
-        chosen = model.best_action(*_inputs(sample, mask))
+        inputs = _inputs(sample, mask)
+        chosen: int = values(inputs.actions.index[model.best_rows(*inputs)])[0]
         assert mask[chosen]
         assert chosen == ranking[forbidden]
 
@@ -146,3 +149,92 @@ def test_doing_nothing_is_worth_the_value_of_the_state(model: ActionValueNetwork
 
     assert torch.equal(nothing, again)
     assert not torch.equal(nothing, something)
+
+
+def _different_networks() -> list[ModelInput]:
+    """Give states of several networks, with different numbers of routers, streams and actions.
+
+    Returns:
+        The states.
+
+    """
+    return [_inputs(random_network(routers, seed=routers)) for routers in (12, 40, 13, 25)]
+
+
+def test_batched_and_single_scores_agree(model: ActionValueNetwork) -> None:
+    """Score states of different networks together as each of them alone."""
+    states = _different_networks()
+
+    together = model(*ModelInput.joined(states))
+
+    alone = torch.cat([*starmap(model, states)])
+    torch.testing.assert_close(together, alone, atol=TOLERANCE, rtol=TOLERANCE)
+
+
+def test_states_of_a_batch_do_not_influence_each_other(model: ActionValueNetwork) -> None:
+    """Give a state the same scores, whatever else is in the batch."""
+    first, second, third, _ = _different_networks()
+
+    beside_second = model(*ModelInput.joined([first, second]))[: len(first.actions)]
+    beside_third = model(*ModelInput.joined([first, third]))[: len(first.actions)]
+
+    torch.testing.assert_close(beside_second, beside_third, atol=TOLERANCE, rtol=TOLERANCE)
+
+
+def test_batched_and_single_gradients_agree(model: ActionValueNetwork) -> None:
+    """Learn the same from a batch as from its states one after the other, so that a batch can be split."""
+    gradients: list[dict[str, Tensor]] = []
+    for max_size in (1, 10**9):
+        model.zero_grad()
+        for batch in batches(_different_networks(), max_size):
+            torch.autograd.backward(model(*batch).square().sum())
+        gradients.append({name: values.grad for name, values in model.named_parameters() if values.grad is not None})
+
+    split, whole = gradients
+    assert whole.keys() == dict(model.named_parameters()).keys()
+    for name, gradient in whole.items():
+        torch.testing.assert_close(split[name], gradient, atol=TOLERANCE, rtol=1e-3, msg=name)
+
+
+def test_every_state_of_a_batch_gets_its_best_action(model: ActionValueNetwork) -> None:
+    """Choose per state, and give rows of the joined table."""
+    states = _different_networks()
+    batch = ModelInput.joined(states)
+
+    rows = model.best_rows(*batch)
+
+    assert values(batch.actions.state[rows]) == list(range(len(states)))
+    alone = [values(state.actions.index[model.best_rows(*state)])[0] for state in states]
+    assert values(batch.actions.index[rows]) == alone
+
+
+def test_the_first_of_equal_actions_is_chosen(model: ActionValueNetwork) -> None:
+    """Choose the same action every time."""
+    state = _inputs(random_network(12), torch.tensor([0, 0, 0]))
+
+    assert values(model.best_rows(*ModelInput.joined([state, state]))) == [0, 3]
+
+
+def test_a_state_without_actions_is_refused(model: ActionValueNetwork) -> None:
+    """Name the problem, instead of choosing an action of another state."""
+    sample = random_network(12)
+    batch = ModelInput.joined([_inputs(sample), _inputs(sample, torch.tensor([], dtype=torch.int64))])
+
+    with pytest.raises(ValueError, match="no action to choose from"):
+        model.best_rows(*batch)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_the_gpu_gives_the_scores_of_the_cpu(model: ActionValueNetwork) -> None:
+    """Move a network and a batch to the GPU, and choose the same actions there."""
+    device = choose_device("cuda")
+    batch = ModelInput.joined(_different_networks())
+    scores, rows = model(*batch), model.best_rows(*batch)
+
+    model.to(device)
+    moved = batch.to(device)
+
+    assert moved.graph.global_x.device.type == moved.actions.index.device.type == "cuda"
+    assert batch.graph.global_x.device.type == "cpu"
+    torch.testing.assert_close(model(*moved).cpu(), scores, atol=TOLERANCE, rtol=TOLERANCE)
+    assert torch.equal(model.best_rows(*moved).cpu(), rows)

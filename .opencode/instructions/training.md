@@ -47,5 +47,6 @@
   When the meaning or the layout of stored files changes, raise `SCHEMA_VERSION`; added features do not need it.
 - **Model input.** The names and the order of features and action types in `src/mnetcast_training/graph/schema.py` are part of every
   trained model: append new action types at the end, and do not reorder features. Every parameter must
-  be able to get a gradient, and scores must not depend on the numbering of routers, streams or actions; tests check both.
+  be able to get a gradient, and scores must not depend on the numbering of routers, streams or actions,
+  nor on the other states of a batch; tests check all of this.
   Describe the parts of an untyped library that are used in a stub under `typings/`, instead of casting or suppressing.

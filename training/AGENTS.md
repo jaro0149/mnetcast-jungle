@@ -26,7 +26,7 @@ interfaces in `api.py`; `graph/` and `model/` have only classes.
 | `simulator/` | The only access to the simulator, over its REST API: `SessionProvider`, `ScenarioProvider`, `NetworkSession` |
 | `store/` | Scenarios and episodes on disk, to train any later network on: `DataStore`, `EpisodeRecorder` |
 | `rl/` | What chooses actions and what they earn: `Policy`, the baselines that learn nothing, `improvement` |
-| `graph/` | States as graphs for the neural network, and actions by the nodes they touch: `GraphBuilder`, `ActionTable` |
+| `graph/` | States as graphs for the neural network, and actions by the nodes they touch: `GraphBuilder`, `ActionTable`, `ModelInput`, `batches` |
 | `model/` | The neural network that scores actions, for networks of any size: `ActionValueNetwork` |
 
 ## Modules
@@ -35,6 +35,7 @@ interfaces in `api.py`; `graph/` and `model/` have only classes.
 |---|---|
 | `settings.py` | Every tunable value, checked at startup; environment variables override the defaults in `defaults.toml` |
 | `engine.py` | `TrainingEngine`: the simulator client, sessions and scenario sampler of one run, opened and closed together |
+| `device.py` | `choose_device`: the CPU or the GPU, by the setting `DEVICE` |
 | `calibration.py` | `training calibrate`: derives the reward weights |
 | `collection.py` | `training collect`: fills the data store with episodes of the baselines |
 | `cli.py` | The console command `training`; without arguments it only prints a placeholder |

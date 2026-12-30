@@ -3,7 +3,7 @@
 The shared memory of the training work. It says what is decided, what is done and what comes next, so that any agent
 can continue without the earlier conversation.
 
-**Now:** dependencies, settings, the simulator client, the scenario sampler, calibrated reward weights with the `training calibrate` command, the data store, `training collect` with the baseline policies, the graphs and action tables, the network that scores actions, and the `TrainingEngine` resource facade are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T3.3.
+**Now:** dependencies, settings, the simulator client, the scenario sampler, calibrated reward weights with the `training calibrate` command, the data store, `training collect` with the baseline policies, the graphs and action tables, the network that scores actions, batches limited by size, the choice of CPU or GPU, and the `TrainingEngine` resource facade are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T4.1.
 
 ## How to use this file
 
@@ -176,7 +176,7 @@ each allowed action from the embeddings of what the action touches. One model th
   embedding. `MoveRendezvousPoint` also gets routing distances (source to RP, RP to receivers), computed once per
   topology from the link metrics.
 - **Start with** width 64 and 3 layers; compare with width 128 and 4 layers in T5.2.
-- **Batches** are limited by total nodes and edges, not by graph count, so large graphs do not exhaust memory. The loss
+- **Batches** are limited by total nodes, edges and actions, not by graph count, so large graphs do not exhaust memory. The loss
   scores only the taken action; scoring all actions is needed only without gradients, for the target.
 
 ### D4. RPF overrides only behind overloaded links, no general lookahead
@@ -297,7 +297,7 @@ console), `plot.py`.
 | T2.2 | `collect` command and baselines | T1.3, T1.4, T2.1 | done |
 | T3.1 | Graph building | T2.1 | done |
 | T3.2 | Network | T3.1 | done |
-| T3.3 | Device handling and batching | T3.2 | todo |
+| T3.3 | Device handling and batching | T3.2 | done |
 | T4.1 | DQN learner and replay buffer | T3.3 | todo |
 | T4.2 | Trainer, checkpoints, suspend and resume | T4.1, T2.2 | todo |
 | T4.3 | CLI and console output | T4.2 | todo |
@@ -604,3 +604,14 @@ None.
   hardly could. Now they are part of the message too. A test for each type of edge with features failed before and passes now. The network has 673,864
   parameters, because this layer also transforms the node's own embedding per type of edge. At 418 routers, one state takes
   12 ms on the CPU with 12 threads and 8 ms on the GPU, with gradients 28 and 21 ms (the earlier CPU times used the default number of threads).
+- **2026-12-30** T3.3 done: `choose_device` (`auto`, `cpu`, `cuda`; `cuda` without a usable GPU is an error), and in `graph` `ModelInput`, a graph with its
+  actions, and `batches`, which joins states up to a size. Joined states are one graph with unconnected parts, and each action names its state.
+  `best_action` became `best_rows`: per state, the row in the action table, because a double-DQN target scores that row with the other network.
+  The GPU test ran on the RTX 5080 and passed; it skips without a GPU. 480 stored states of all 40 networks: batched and single scores differ by at most
+  2.9e-7 on the CPU and 3.8e-7 on the GPU, and all best actions are the same.
+  Peak GPU memory for a forward and backward pass, per node, edge and action of large batches: 2.4 to 2.9 KB at width 64 with 3 layers, 5.7 to 7 KB at
+  width 128 with 4 layers; without gradients 0.6 and 1.1 KB. The new setting `learning.max_batch_elements` is therefore 1,000,000: about 2.8 or 7 GB. 32 states
+  at 418 routers with all their allowed actions are 767,000: 1.8 GiB and 69 ms with gradients, 29 ms without, plus 13 ms to join them on the CPU.
+  128 such states with gradients do not fit at width 128, so there the limit is needed.
+  Actions count too, unlike in the first version of D3, because scoring all of them for the target needs memory as well. The gradients of split batches add up
+  to those of the whole one, so an update larger than the limit can be split.

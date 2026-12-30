@@ -33,6 +33,8 @@ from pydantic_settings import (
 
 ENV_PREFIX = "MNETCAST_TRAINING_"
 ENV_SECTION_DELIMITER = "__"
+type DeviceName = Literal["auto", "cpu", "cuda"]
+
 DEFAULTS_FILE = Path(__file__).with_name("defaults.toml")
 
 
@@ -196,6 +198,9 @@ class LearningSettings(Section):
     """How the network is trained."""
 
     batch_size: PositiveInt = Field(description="Samples per update")
+    max_batch_elements: PositiveInt = Field(
+        description="Most nodes, edges and actions that the network reads at once; more are split, to fit into memory"
+    )
     updates_per_step: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(
         description="Updates per action carried out in any session; 0.25 = one update every four actions"
     )
@@ -214,7 +219,7 @@ class Settings(BaseSettings):
         frozen=True,
     )
 
-    device: Literal["auto", "cpu", "cuda"] = Field(description="Where the network runs; auto = CUDA if available")
+    device: DeviceName = Field(description="Where the network runs; auto = CUDA if available")
     paths: PathSettings
     simulator: SimulatorSettings
     scenarios: ScenarioSettings
