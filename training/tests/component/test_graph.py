@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+import torch
 
 from mnetcast_training.graph import ACTION_TYPES, GraphBuilder
 from mnetcast_training.settings import load_settings
@@ -61,12 +62,13 @@ def test_action_rows_follow_the_simulators_indices(client: SimulatorClient, tmp_
         update={"settings": {"environment": {"actionSpace": {"rpfOverrides": True, "sptThresholds": [None, 0, 1000]}}}}
     )
     with SimulatorSessions(client, tmp_path / "runs") as sessions, sessions.open(request) as session:
-        network = StaticNetwork.of(session)
+        builder = GraphBuilder(StaticNetwork.of(session))
+        graph = builder.from_observation(session.observe())
         actions = session.actions.actions
         routers = [router.id for router in session.topology.routers]
         streams = [stream.id for stream in session.streams]
 
-    table = GraphBuilder(network).actions
+    table = builder.actions_in(graph, torch.arange(len(actions)))
 
     def names(rows: Tensor, ids: list[str]) -> list[str | None]:
         return [None if row < 0 else ids[row] for row in values(rows)]

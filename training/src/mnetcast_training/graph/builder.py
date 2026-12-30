@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -11,7 +11,9 @@ import torch
 from torch_geometric.data import HeteroData
 
 from mnetcast_training.graph.actions import ActionTable
+from mnetcast_training.graph.distances import RoutingDistances
 from mnetcast_training.graph.schema import (
+    ACTION_TYPES,
     GLOBAL_FEATURES,
     LINK,
     LOGARITHMIC_STREAM_FEATURE,
@@ -38,6 +40,7 @@ if TYPE_CHECKING:
     from mnetcast_training.simulator import FeatureTable, Observation
     from mnetcast_training.store import Episode, StaticNetwork
 
+_REMOVE_OVERRIDE = ACTION_TYPES.index("RemoveRpfOverride")
 _LOGARITHMIC_COLUMN = OBSERVED_STREAM_FEATURES.index(LOGARITHMIC_STREAM_FEATURE)
 
 
@@ -78,17 +81,35 @@ class GraphBuilder:
         """
         self._routers = len(network.router_names)
         self._streams = len(network.stream_names)
-        self._actions = ActionTable.of(network)
+        self._network = network
+        self._distances = RoutingDistances(network)
+        self._action_cache: tuple[NDArray[np.int64], ActionTable] | None = None
         ends = network.link_ends
         self._links = _edges(ends)
         self._log_degree = np.log1p(np.bincount(ends[:, 0], minlength=self._routers)).astype(np.float32)
         self._receivers = _edges(network.receivers)
         self._log_viewers = _log_column(network.receiver_viewers)
 
-    @property
-    def actions(self) -> ActionTable:
-        """Every action of the network; which are allowed depends on the state."""
-        return self._actions
+    def actions_in(self, graph: HeteroData, which: Tensor) -> ActionTable:
+        """Describe some actions in a state, such as the allowed ones, which are few of all.
+
+        Args:
+            graph: a state of the network, from this builder.
+            which: the simulator's indices of the actions, or a mask with one value per action.
+
+        Returns:
+            A row for each of them, in the given order.
+
+        """
+        actions = self._all_actions(graph).select(which)
+        neighbor = actions.neighbor.clone()
+        router, upstream = graph[OVERRIDE_UPSTREAM].edge_index
+        removals = torch.nonzero(actions.type == _REMOVE_OVERRIDE)[:, 0]
+        row, override = torch.nonzero(
+            (actions.router[removals, None] == router) & (actions.upstream[removals, None] == upstream), as_tuple=True
+        )
+        neighbor[removals[row]] = graph[OVERRIDE_NEIGHBOR].edge_index[1, override]
+        return replace(actions, neighbor=neighbor)
 
     def from_observation(self, observation: Observation) -> HeteroData:
         """Build the graph of a live state.
@@ -136,6 +157,24 @@ class GraphBuilder:
                 rpf_overrides=episode.overrides(state),
             )
         )
+
+    def _all_actions(self, graph: HeteroData) -> ActionTable:
+        """Describe every action, again only if a source has moved, which is not expected.
+
+        Returns:
+            The table of all actions.
+
+        """
+        sources = np.full(self._streams, -1, np.int64)
+        streams, routers = graph[SOURCE].edge_index.numpy()
+        sources[streams] = routers
+        if self._action_cache is not None:
+            known_sources, known_actions = self._action_cache
+            if np.array_equal(known_sources, sources):
+                return known_actions
+        actions = ActionTable.of(self._network, self._distances, sources)
+        self._action_cache = sources, actions
+        return actions
 
     def _graph(self, state: _State) -> HeteroData:
         self._check_size(state)

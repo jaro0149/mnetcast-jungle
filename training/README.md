@@ -95,6 +95,7 @@ The simulator ignores these variables.
 | `COLLECTION__GREEDY_TRIES` | `16` | Different actions that the greedy policy tries in every state |
 | `MODEL__HIDDEN_SIZE` | `64` | Width of the embeddings |
 | `MODEL__LAYERS` | `3` | Number of graph layers |
+| `MODEL__ATTENTION_HEADS` | `4` | Attention heads per edge type; they share the width, which must be a multiple |
 | `LEARNING__BATCH_SIZE` | `32` | Samples per update |
 | `LEARNING__UPDATES_PER_STEP` | `1.0` | Updates of the network per action carried out in any session; `0.25` is one update every four actions |
 
@@ -263,9 +264,48 @@ print({edge_type: graph[edge_type].edge_index.shape[1] for edge_type in EDGE_FEA
 All edges except links also lead back, as `reverse_tree` and so on. Features whose name starts with `log_` are on a logarithmic
 scale, because their values span several orders of magnitude.
 
-`builder.actions` is an `ActionTable`: one row per action, **in the order of the simulator's action indices**, with its type, the
-rows of the stream and routers it touches (-1 for none) and its argument. The numbers of the types are the same in every network. Most
-actions are not allowed in a given state; `builder.actions.select(mask)` keeps those that are.
+`builder.actions_in(graph, which)` describes actions in that state as an `ActionTable`, for a mask or for some of the
+simulator's action indices. Most actions are not allowed in a given state, so pass the mask. Every row has:
+
+- the simulator's index and the type, whose number is the same in every network;
+- the rows of the stream and routers it touches (-1 for none), and its argument;
+- for an action that chooses the root of a stream's tree (`MoveRendezvousPoint`, `UseSourceTree`), how far the root is from the source
+  and from the receivers. Distances follow the routing metrics; 1 is the average between two routers of the network.
+
+## Network
+
+`mnetcast_training.model` has the neural network that scores actions, `ActionValueNetwork`. It has no fixed size of input or output,
+so the same weights serve a topology of 12 routers and one of 500. [Neural network architecture](docs/neural-network.md) explains
+how it works, with diagrams. To score the actions of a stored state:
+
+```python
+import torch
+
+from mnetcast_training.graph import GraphBuilder
+from mnetcast_training.model import ActionValueNetwork
+from mnetcast_training.settings import load_settings
+from mnetcast_training.store import open_store
+
+settings = load_settings()
+store = open_store(settings.paths.data)  # filled by "training collect"
+scenario_id = store.scenario_ids[0]
+episode = store.episode(scenario_id, store.episode_ids(scenario_id)[0])
+builder = GraphBuilder(store.scenario(scenario_id).network)
+graph = builder.from_episode(episode, 0)
+allowed = builder.actions_in(graph, torch.as_tensor(episode.mask(0)))
+
+network = ActionValueNetwork(settings.model)  # random weights: it has learned nothing yet
+print(network(graph, allowed).shape, network.best_action(graph, allowed))
+```
+
+1. **Layers.** Every router and stream starts with its own features. In each of the `MODEL__LAYERS` layers it adds what its neighbors
+   in the graph know and what the edges to them are like, such as the loss of a link, and learns which of them to attend to. A stream is connected directly to its whole tree, so a few layers are enough.
+2. **Summary.** The averages over all routers and streams, with the network-wide features, describe the whole state.
+3. **Scores.** The summary gives the value of doing nothing. Each type of action has a small network of its own that adds
+   the action's advantage over that, from the summary, the stream and routers it touches, its argument and its distances.
+
+The score of an action does not depend on which others are scored with it. The network only sees the actions it is given, so
+it never chooses one that is not allowed, as long as it gets the allowed ones.
 
 ## Collecting episodes
 

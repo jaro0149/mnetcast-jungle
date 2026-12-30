@@ -46,7 +46,8 @@
   `EpisodeRecorder`, both in `src/mnetcast_training/store/`. Penalties are stored at weight 1, and columns are read by name.
   When the meaning or the layout of stored files changes, raise `SCHEMA_VERSION`; added features do not need it.
 - **Model input.** The names and the order of features and action types in `src/mnetcast_training/graph/schema.py` are part of every
-  trained model: append new action types at the end, and do not reorder features. Describe the parts of an untyped library
-  that are used in a stub under `typings/`, instead of casting or suppressing.
+  trained model: append new action types at the end, and do not reorder features. Every parameter must
+  be able to get a gradient, and scores must not depend on the numbering of routers, streams or actions; tests check both.
+  Describe the parts of an untyped library that are used in a stub under `typings/`, instead of casting or suppressing.
 - **Status.** The current package is a scaffold, not a working training pipeline: apart from `training calibrate` and
   `training collect`, the console command is a placeholder.

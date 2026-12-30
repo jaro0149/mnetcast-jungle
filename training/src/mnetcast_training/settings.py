@@ -182,6 +182,14 @@ class ModelSettings(Section):
 
     hidden_size: PositiveInt = Field(description="Width of the embeddings")
     layers: PositiveInt = Field(description="Number of graph layers")
+    attention_heads: PositiveInt = Field(description="Attention heads per edge type; they share the width")
+
+    @model_validator(mode="after")
+    def _check_heads(self) -> Self:
+        if self.hidden_size % self.attention_heads:
+            message = f"hidden_size {self.hidden_size} is not a multiple of attention_heads {self.attention_heads}"
+            raise ValueError(message)
+        return self
 
 
 class LearningSettings(Section):

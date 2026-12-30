@@ -20,6 +20,7 @@ from mnetcast_training.graph import (
     ActionTable,
     GraphBuilder,
 )
+from mnetcast_training.graph.distances import RoutingDistances
 from mnetcast_training.simulator import FeatureTable, Observation
 from mnetcast_training.store import EpisodeRecorder, MissingColumnError, StaticNetwork
 from tests.tensors import assert_same_graph, values
@@ -210,11 +211,17 @@ def test_a_state_of_another_network_or_without_a_feature_is_refused(
         builder.from_observation(old)
 
 
-def test_actions_name_what_they_touch(builder: GraphBuilder) -> None:
+def _all_actions(session: _GraphSession, network: StaticNetwork | None = None) -> ActionTable:
+    builder = GraphBuilder(network or StaticNetwork.of(session.network_session))
+    return builder.actions_in(builder.from_observation(session.observe()), torch.arange(len(ACTIONS)))
+
+
+def test_actions_name_what_they_touch(session: _GraphSession) -> None:
     """Give every action its row in the simulator's order, with -1 for what it does not have."""
-    actions = builder.actions
+    actions = _all_actions(session)
 
     assert len(actions) == len(ACTIONS)
+    assert values(actions.index) == [action.index for action in ACTIONS]
     assert [ACTION_TYPES[number] for number in values(actions.type)] == [action.type for action in ACTIONS]
     assert values(actions.stream) == [-1, 1, 0, 0, -1, -1, -1, -1, -1]
     assert values(actions.router) == [-1, -1, -1, -1, 1, 1, 2, 0, -1]
@@ -226,24 +233,75 @@ def test_actions_name_what_they_touch(builder: GraphBuilder) -> None:
     assert values(actions.argument[:, 1]) == pytest.approx([0, 0, 0, 0, 0, 0, log10(500) / 12, 0, 0])
 
 
+def test_actions_that_choose_a_root_know_the_distances(session: _GraphSession) -> None:
+    """Measure from the new root to the source and from the receivers to the root, along the metrics of the joins."""
+    actions = _all_actions(session)
+
+    # r1 to r2 and r3 to r2 cost 10 each, the ways back 20; so r1 to r3 costs 30, and so does r3 to r1.
+    average = (10 + 20 + 10 + 20 + 30 + 30) / 6
+    # s2 comes from r3 and has its only receiver at r1. A source tree has its root at the source.
+    source_tree = [0, 30 / average, 30 / average]
+    # s1 comes from r1, and r3 becomes its root; it has 5 viewers at r3 itself and 1 at r2.
+    moved = [30 / average, (5 * 0 + 1 * 20) / 6 / average, 20 / average]
+    assert values(actions.distance[1]) == pytest.approx(source_tree)
+    assert values(actions.distance[2]) == pytest.approx(moved)
+    assert values(actions.distance.any(dim=1)) == [row in {1, 2} for row in range(len(ACTIONS))]
+
+
+def test_a_router_without_a_path_is_as_far_as_the_farthest(session: _GraphSession) -> None:
+    """Keep the distances finite in a network in two parts, or without any link."""
+    network = StaticNetwork.of(session.network_session)
+    parts = replace(network, link_ends=network.link_ends[:2], link_metric=network.link_metric[:2])
+    alone = replace(network, link_ends=network.link_ends[:0], link_metric=network.link_metric[:0])
+    sources = np.array([0, 2])
+
+    assert values(ActionTable.of(parts, RoutingDistances(parts), sources).distance[2, 0]) == pytest.approx(20 / 15)
+    assert not ActionTable.of(alone, RoutingDistances(alone), sources).distance.any()
+
+
+def test_removing_an_override_names_the_neighbor_it_leads_to(session: _GraphSession) -> None:
+    """Look the neighbor up in the state, because the action does not name it."""
+    network = StaticNetwork.of(session.network_session)
+    names = np.array(["RemoveRpfOverride" if name == "SetRpfOverride" else name for name in network.action_type_names])
+    removal = replace(network, action_type_names=names, action_neighbor=np.full_like(network.action_neighbor, -1))
+
+    assert values(_all_actions(session, removal).neighbor) == [-1, -1, -1, -1, -1, -1, -1, 1, -1]
+    session.version = 1  # without overrides
+    assert values(_all_actions(session, removal).neighbor) == [-1] * len(ACTIONS)
+
+
+def test_a_source_that_moves_changes_the_distances(session: _GraphSession, builder: GraphBuilder) -> None:
+    """Do not keep the distances of another source."""
+    seen = session.observe()
+    which = torch.tensor([2])
+    before = builder.actions_in(builder.from_observation(seen), which)
+    moved = builder.from_observation(seen.model_copy(update={"stream_sources": (2, 2)}))
+
+    assert before.distance[0, 0] > 0
+    assert not builder.actions_in(moved, which).distance[0, 0]
+
+
 def test_switching_every_stream_differs_from_never_switching(session: _GraphSession) -> None:
     """Tell a threshold of 0 from none."""
     network = StaticNetwork.of(session.network_session)
     thresholds = network.action_threshold_bps.copy()
     thresholds[6] = 0
 
-    actions = ActionTable.of(replace(network, action_threshold_bps=thresholds))
+    actions = _all_actions(session, replace(network, action_threshold_bps=thresholds))
 
     assert values(actions.argument[5]) == [0, 0]
     assert values(actions.argument[6]) == [1, 0]
 
 
-def test_allowed_actions_can_be_selected(builder: GraphBuilder) -> None:
+def test_allowed_actions_can_be_selected(session: _GraphSession, builder: GraphBuilder) -> None:
     """Take rows by a mask or by index."""
     allowed = torch.tensor([False, False, True, False, False, False, False, True, False])
+    graph = builder.from_observation(session.observe())
 
-    for chosen in (builder.actions.select(allowed), builder.actions.select(torch.tensor([2, 7]))):
+    for which in (allowed, torch.tensor([2, 7])):
+        chosen = builder.actions_in(graph, which)
         assert len(chosen) == len(chosen.argument) == int(allowed.sum())
+        assert values(chosen.index) == [2, 7]
         assert values(chosen.stream) == [0, -1]
         assert values(chosen.neighbor) == [-1, 1]
 
@@ -254,4 +312,4 @@ def test_an_unknown_type_of_action_is_refused(session: _GraphSession) -> None:
     names = np.array(["Reboot", *network.action_type_names[1:]])
 
     with pytest.raises(ValueError, match="Reboot"):
-        ActionTable.of(replace(network, action_type_names=names))
+        _all_actions(session, replace(network, action_type_names=names))

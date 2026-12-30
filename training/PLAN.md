@@ -3,7 +3,7 @@
 The shared memory of the training work. It says what is decided, what is done and what comes next, so that any agent
 can continue without the earlier conversation.
 
-**Now:** dependencies, settings, the simulator client, the scenario sampler, calibrated reward weights with the `training calibrate` command, the data store, `training collect` with the baseline policies, the graphs and action tables, and the `TrainingEngine` resource facade are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T3.2.
+**Now:** dependencies, settings, the simulator client, the scenario sampler, calibrated reward weights with the `training calibrate` command, the data store, `training collect` with the baseline policies, the graphs and action tables, the network that scores actions, and the `TrainingEngine` resource facade are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T3.3.
 
 ## How to use this file
 
@@ -169,7 +169,7 @@ each allowed action from the embeddings of what the action touches. One model th
 - **Edges, both directions:** router–router links (8 features of each direction, because a router
   must also know the load of the links it sends on), router–upstream and router–neighbor per RPF override in force, stream–router tree entries (fan-out), stream–source,
   stream–rendezvous point, stream–receiver (viewers).
-- **Body:** per-type input encoders, then GATv2 layers with edge features, residual connections and LayerNorm.
+- **Body:** per-type input encoders, then attention layers (`TransformerConv`) whose messages contain the edge features, residual connections and LayerNorm.
 - **Why few layers are enough:** large topologies are many hops wide, but a stream node connects its source, RP,
   tree and receivers directly, so information crosses a whole tree in two layers.
 - **Heads:** one small MLP per action type over the stream and router embeddings, the action's argument and the global
@@ -296,7 +296,7 @@ console), `plot.py`.
 | T2.1 | Data store | T1.2 | done |
 | T2.2 | `collect` command and baselines | T1.3, T1.4, T2.1 | done |
 | T3.1 | Graph building | T2.1 | done |
-| T3.2 | Network | T3.1 | todo |
+| T3.2 | Network | T3.1 | done |
 | T3.3 | Device handling and batching | T3.2 | todo |
 | T4.1 | DQN learner and replay buffer | T3.3 | todo |
 | T4.2 | Trainer, checkpoints, suspend and resume | T4.1, T2.2 | todo |
@@ -587,3 +587,20 @@ None.
   `SCHEMA_VERSION` is 2 and older data is refused. The same 40 networks were collected again (2.3 minutes, 14 MB): all 120 episodes equal the
   earlier ones in everything that both have. Of 2,520 states, 310 have a link that loses packets. **592 of the 736 rows of such links (80 %) have
   a utilization below 0.8**, so the utilization did not show them. 157 states have overrides, at most 11, and 84 have several on one router.
+- **2026-12-29** T3.2 done: package `model` with `ActionValueNetwork` (width 64, 3 layers, 4 attention heads, which is a new setting: 403,528
+  parameters). Every fifth stored state (600) scored: all finite, and the best action always allowed. At 418 routers with 6,398 allowed
+  actions, one state takes 42 ms on the CPU and 7 ms on the laptop's RTX 5080; with gradients 123 and 23 ms, 91 MB of GPU memory. The GPU
+  gives the CPU's scores to within 2.4e-7. Differences from D2 and D3:
+  - **Dueling without a mean.** A score is the value of doing nothing plus the action's advantage, so `NoOp` has no head. Subtracting the mean over all
+    allowed actions, as usual, would need all of them scored for every sample; now the loss needs only the action taken.
+  - **No attention over a stream's source and rendezvous point.** There is at most one of each, so its attention weights would never
+    get a gradient (a test found that). These two edge types pass the message on through a linear layer.
+  - **Distances** are relative to the average between two routers, because metrics have no unit (median 80, up to 8,191). `UseSourceTree` gets
+    them too, with the source as the root. They are computed once per network (0.2 s at 418 routers) and do not leave out failed links.
+  - `builder.actions` became `builder.actions_in(graph, which)`, because the source and the neighbor of an override to be removed
+    are only known from the state.
+- **2026-12-29** T3.2 corrected: the attention layer is now `TransformerConv` instead of `GATv2Conv`. GATv2 uses edge features only to weigh the messages
+  of a node against each other, so a router with one link could not tell what that link is like, and one whose links are all overloaded alike
+  hardly could. Now they are part of the message too. A test for each type of edge with features failed before and passes now. The network has 673,864
+  parameters, because this layer also transforms the node's own embedding per type of edge. At 418 routers, one state takes
+  12 ms on the CPU with 12 threads and 8 ms on the GPU, with gradients 28 and 21 ms (the earlier CPU times used the default number of threads).

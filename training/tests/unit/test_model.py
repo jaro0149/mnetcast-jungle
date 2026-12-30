@@ -1,0 +1,148 @@
+# Copyright (c) 2026 Jaroslav Tóth
+"""Tests of the network that scores actions, on random networks and with random weights."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import numpy as np
+import pytest
+import torch
+
+from mnetcast_training.graph import ACTION_TYPES, EDGE_FEATURES, GraphBuilder
+from mnetcast_training.model import ActionValueNetwork
+from mnetcast_training.settings import ModelSettings
+from tests.tensors import values
+from tests.unit.random_network import RandomNetwork, random_network
+
+if TYPE_CHECKING:
+    from torch import Tensor
+    from torch_geometric.data import HeteroData
+
+    from mnetcast_training.graph import ActionTable, EdgeType
+
+SETTINGS = ModelSettings(hidden_size=16, layers=2, attention_heads=2)
+TOLERANCE = 1e-4
+
+
+@pytest.fixture
+def model() -> ActionValueNetwork:
+    """Give a network with repeatable weights.
+
+    Returns:
+        The network.
+
+    """
+    torch.default_generator.manual_seed(1)
+    return ActionValueNetwork(SETTINGS)
+
+
+def _inputs(sample: RandomNetwork, which: Tensor | None = None) -> tuple[HeteroData, ActionTable]:
+    """Build the graph and the table of the given actions, by default all.
+
+    Returns:
+        What the network reads.
+
+    """
+    builder = GraphBuilder(sample.network)
+    graph = builder.from_observation(sample.observation)
+    return graph, builder.actions_in(graph, torch.arange(len(sample.network.action_type)) if which is None else which)
+
+
+@pytest.mark.parametrize("routers", [12, 500])
+def test_one_network_serves_every_size(model: ActionValueNetwork, routers: int) -> None:
+    """Score every action of a small and of a large topology with the same weights."""
+    graph, actions = _inputs(random_network(routers))
+
+    scores = model(graph, actions)
+
+    assert scores.shape == (len(actions),)
+    assert scores.isfinite().all()
+    assert len(scores.unique()) > len(ACTION_TYPES)
+
+
+def test_only_allowed_actions_are_chosen(model: ActionValueNetwork) -> None:
+    """Choose the best of what is left, even if every better action is not allowed."""
+    sample = random_network(12)
+    graph, actions = _inputs(sample)
+    ranking: list[int] = values(model(graph, actions).argsort(descending=True))
+
+    for forbidden in range(0, len(ranking), 7):
+        mask = torch.ones(len(ranking), dtype=torch.bool)
+        mask[ranking[:forbidden]] = False
+        chosen = model.best_action(*_inputs(sample, mask))
+        assert mask[chosen]
+        assert chosen == ranking[forbidden]
+
+
+def test_the_score_of_an_action_does_not_depend_on_the_others(model: ActionValueNetwork) -> None:
+    """Score a single action, as training does, as high as among all."""
+    sample = random_network(12)
+    scores = model(*_inputs(sample))
+
+    for index in range(0, len(scores), 9):
+        alone = model(*_inputs(sample, torch.tensor([index])))
+        assert values(alone) == pytest.approx([values(scores)[index]], abs=TOLERANCE)
+
+
+def test_renumbering_the_routers_keeps_the_scores(model: ActionValueNetwork) -> None:
+    """Score what an action does, not the numbers of the routers it names."""
+    sample = random_network(40)
+    order = np.random.default_rng(2).permutation(40)
+
+    scores = model(*_inputs(sample))
+    renumbered = model(*_inputs(sample.renumbered(order)))
+
+    torch.testing.assert_close(renumbered, scores, atol=TOLERANCE, rtol=TOLERANCE)
+
+
+def test_reordering_the_actions_reorders_the_scores(model: ActionValueNetwork) -> None:
+    """Keep each score with its action."""
+    sample = random_network(12)
+    scores = model(*_inputs(sample))
+    order = torch.randperm(len(scores))
+
+    torch.testing.assert_close(model(*_inputs(sample, order)), scores[order], atol=TOLERANCE, rtol=TOLERANCE)
+
+
+def test_gradients_reach_every_parameter(model: ActionValueNetwork) -> None:
+    """Let training change every weight; a part that is never used would keep its random ones."""
+    scores = model(*_inputs(random_network(60)))
+    torch.autograd.backward(scores.square().sum())
+
+    unused = [
+        name for name, parameter in model.named_parameters() if parameter.grad is None or not parameter.grad.any()
+    ]
+    assert not unused
+
+
+@pytest.mark.parametrize("edge_type", [edge_type for edge_type, names in EDGE_FEATURES.items() if names])
+def test_the_features_of_an_only_edge_matter(model: ActionValueNetwork, edge_type: EdgeType) -> None:
+    """Pass on what an edge is like, and not just compare it with the other edges of the node."""
+    graph, actions = _inputs(random_network(12))
+    edges = graph[edge_type]
+    edges.edge_index, edges.edge_attr = edges.edge_index[:, :1], edges.edge_attr[:1]
+    before = model(graph, actions)
+
+    edges.edge_attr = torch.add(edges.edge_attr, 1)
+
+    assert not torch.allclose(model(graph, actions), before, atol=TOLERANCE)
+
+
+def test_every_type_of_action_can_be_told_apart(model: ActionValueNetwork) -> None:
+    """Score two actions that differ in one thing differently: the argument, the rendezvous point or the neighbor."""
+    graph, actions = _inputs(random_network(12))
+    scores = model(graph, actions).detach()
+
+    for name in ("SetBidirectional", "MoveRendezvousPoint", "SetMofrr", "RemoveRpfOverride", "SetRpfOverride"):
+        of_type = scores[actions.type == ACTION_TYPES.index(name)]
+        assert abs(float(of_type[0] - of_type[1])) > 0, name
+
+
+def test_doing_nothing_is_worth_the_value_of_the_state(model: ActionValueNetwork) -> None:
+    """Give all actions that do nothing the same score, however many types are scored with them."""
+    sample = random_network(12)
+    nothing, again, something = model(*_inputs(sample, torch.tensor([0, 0, 1])))
+
+    assert torch.equal(nothing, again)
+    assert not torch.equal(nothing, something)

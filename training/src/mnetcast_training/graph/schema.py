@@ -115,6 +115,9 @@ EDGE_FEATURES: dict[EdgeType, tuple[str, ...]] = {
     **{reverse_of(edge_type): names for edge_type, names in _TWO_WAY_EDGE_FEATURES.items()},
 }
 
+# A node gets at most one message over each of these edges: a stream has one source and one rendezvous point.
+SINGLE_MESSAGE_EDGES = frozenset({reverse_of(SOURCE), reverse_of(RENDEZVOUS_POINT)})
+
 # The position is the number of the type in every scenario; append new types at the end.
 ACTION_TYPES = (
     "NoOp",
@@ -127,3 +130,4 @@ ACTION_TYPES = (
     "RemoveRpfOverride",
 )
 ARGUMENT_FEATURES = ("on", "threshold")
+DISTANCE_FEATURES = ("root_to_source", "mean_receiver_to_root", "max_receiver_to_root")

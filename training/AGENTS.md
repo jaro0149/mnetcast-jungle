@@ -1,17 +1,40 @@
 # Training
 
-Python component for developing reinforcement-learning agents against the multicast network simulator.
+Python component for developing reinforcement-learning agents against the multicast network simulator. It can collect
+data and score actions with a neural network, but nothing trains that network yet. `README.md` in this directory covers
+setup, settings and how to use each part.
 
-## Current status
+## Layout
 
-The package has settings and a client of the simulator's REST API whose sessions clean up after themselves
-(`src/mnetcast_training/simulator/`). `training calibrate` derives the reward weights (`src/mnetcast_training/calibration.py`).
-`src/mnetcast_training/store/` keeps scenarios and episodes on disk; `training collect` fills it with episodes of the baseline
-policies (`src/mnetcast_training/collection.py`, `src/mnetcast_training/rl/`).
-`src/mnetcast_training/graph/` turns live and stored states into graphs for a neural network, which does not exist yet.
-Without arguments, the console command still prints a placeholder, and there is no learning algorithm yet.
+A Python package managed with uv, with this directory as the project root.
 
-The packages `simulator`, `store` and `rl` describe what other code may use in their `api.py` and export it from their root.
-`graph` has no interfaces, only classes to import from its root. `typings/` has type stubs for libraries without type information.
+| Path | What it is |
+|---|---|
+| `src/mnetcast_training/` | Sources |
+| `tests/unit/` | Unit tests (pytest) |
+| `tests/component/` | Tests against the real simulator in a container |
+| `typings/` | Type stubs for libraries without type information |
+| `docs/neural-network.md` | The architecture of the neural network; keep it in step with `model/` and `graph/schema.py` |
 
-`README.md` covers setup, the CPU and GPU builds, the settings, the data store, graphs, collecting episodes and the reward weights.
+## Packages
+
+Import from the root of a package, not from the modules inside. `simulator/`, `store/` and `rl/` describe their
+interfaces in `api.py`; `graph/` and `model/` have only classes.
+
+| Package | Role |
+|---|---|
+| `simulator/` | The only access to the simulator, over its REST API: `SessionProvider`, `ScenarioProvider`, `NetworkSession` |
+| `store/` | Scenarios and episodes on disk, to train any later network on: `DataStore`, `EpisodeRecorder` |
+| `rl/` | What chooses actions and what they earn: `Policy`, the baselines that learn nothing, `improvement` |
+| `graph/` | States as graphs for the neural network, and actions by the nodes they touch: `GraphBuilder`, `ActionTable` |
+| `model/` | The neural network that scores actions, for networks of any size: `ActionValueNetwork` |
+
+## Modules
+
+| Module | Role |
+|---|---|
+| `settings.py` | Every tunable value, checked at startup; environment variables override the defaults in `defaults.toml` |
+| `engine.py` | `TrainingEngine`: the simulator client, sessions and scenario sampler of one run, opened and closed together |
+| `calibration.py` | `training calibrate`: derives the reward weights |
+| `collection.py` | `training collect`: fills the data store with episodes of the baselines |
+| `cli.py` | The console command `training`; without arguments it only prints a placeholder |

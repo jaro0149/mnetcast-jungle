@@ -72,7 +72,7 @@ def test_environment_wins_over_env_file_and_defaults(monkeypatch: pytest.MonkeyP
 
     settings = load_settings()
 
-    assert settings.model == ModelSettings(hidden_size=128, layers=5)
+    assert settings.model == ModelSettings(hidden_size=128, layers=5, attention_heads=4)
 
 
 @pytest.mark.parametrize(
@@ -80,6 +80,7 @@ def test_environment_wins_over_env_file_and_defaults(monkeypatch: pytest.MonkeyP
     [
         ("MODEL__HIDDEN_SIZE", "0", "model.hidden_size"),
         ("MODEL__HIDDEN_SIZE", "wide", "model.hidden_size"),
+        ("MODEL__ATTENTION_HEADS", "7", "attention_heads"),
         ("LEARNING__UPDATES_PER_STEP", "0", "learning.updates_per_step"),
         ("LEARNING__UPDATES_PER_STEP", "inf", "learning.updates_per_step"),
         ("DEVICE", "tpu", "device"),
