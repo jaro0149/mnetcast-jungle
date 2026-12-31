@@ -40,8 +40,11 @@
 - **Simulator integration.** Python talks to the simulator only over its REST API, through `SimulatorClient` in
   `src/mnetcast_training/simulator/`. Do not make HTTP calls elsewhere, and open sessions only through `SessionProvider` or
   `ScenarioProvider`, which delete them whatever happens. When the API changes, change `models.py` with it and
-  run the component tests. Never repeat a committed step without comparing the session's version, as `step` does. Do not
-  assume a training loop or a reinforcement-learning algorithm exists until it is implemented and documented.
+  run the component tests. Never repeat a committed step without comparing the session's version, as `step` does.
+- **Training runs.** Only the thread that calls `Trainer.run` uses the network, the replay buffer and the random numbers; the threads of
+  the sessions send it messages. Whatever a run needs to go on exactly belongs in `TrainingState.state_dict`, in types that
+  `torch.load` reads with `weights_only=True`; raise `_FORMAT` in `run/directory.py` when its layout changes. What depends only
+  on the number of steps, such as the exploration rate, is a function in `run/schedules.py`.
 - **Stored data.** Write and read simulator data only through the `DataStore` that `open_store` gives, and record it with
   `EpisodeRecorder`, both in `src/mnetcast_training/store/`. Penalties are stored at weight 1, and columns are read by name.
   When the meaning or the layout of stored files changes, raise `SCHEMA_VERSION`; added features do not need it.

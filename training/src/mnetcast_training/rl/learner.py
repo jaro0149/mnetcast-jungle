@@ -42,7 +42,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from fractions import Fraction
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import torch
 from torch import nn
@@ -141,6 +141,25 @@ class DqnLearner:
             mean_target=float(targets.mean()),
             gradient_norm=float(norm),
         )
+
+    def state_dict(self) -> dict[str, Any]:
+        """Name everything that the next updates depend on, except for the samples.
+
+        Returns:
+            The weights of both networks and the state of the optimizer; they change with the next update.
+
+        """
+        return {
+            "network": self._network.state_dict(),
+            "target": self._target.state_dict(),
+            "optimizer": self._optimizer.state_dict(),
+        }
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        """Go on from what `state_dict` gave, on the device of this learner's network."""
+        self._network.load_state_dict(state["network"])
+        self._target.load_state_dict(state["target"])
+        self._optimizer.load_state_dict(state["optimizer"])
 
     def _follow(self) -> None:
         with torch.no_grad():

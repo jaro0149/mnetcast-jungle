@@ -19,8 +19,6 @@ from tests.unit.memory_store import EQUAL_WEIGHTS, MemoryStore, random_episode
 from tests.unit.random_network import random_network
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
     from torch import Tensor
     from torch_geometric.data import HeteroData
 
@@ -28,20 +26,6 @@ SETTINGS = ModelSettings(hidden_size=16, layers=1, attention_heads=2)
 NO_LIMIT = 10**9
 
 pytestmark = pytest.mark.usefixtures("one_thread")
-
-
-@pytest.fixture
-def one_thread() -> Iterator[None]:
-    """Calculate in one thread, because sharing out such small networks takes longer than calculating them.
-
-    Yields:
-        Nothing.
-
-    """
-    threads = torch.get_num_threads()
-    torch.set_num_threads(1)
-    yield
-    torch.set_num_threads(threads)
 
 
 class _KnownScores(ActionValueNetwork):

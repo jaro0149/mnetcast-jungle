@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import os
 import shutil
+import signal
 import subprocess
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -22,7 +24,8 @@ if TYPE_CHECKING:
     from contextlib import AbstractContextManager
 
 IMAGE = "mnetcast-simulator:component-test"
-SIMULATOR_DIRECTORY = Path(__file__).parents[3] / "simulator"
+TRAINING_DIRECTORY = Path(__file__).parents[2]
+SIMULATOR_DIRECTORY = TRAINING_DIRECTORY.parent / "simulator"
 PORT = 8080
 
 
@@ -43,6 +46,35 @@ def settings_for(address: str) -> SimulatorSettings:
         retry_delay_seconds=0.1,
         forget_session_after_seconds=600,
     )
+
+
+@contextmanager
+def training_command(*arguments: str, environment: dict[str, str]) -> Generator[subprocess.Popen[str]]:
+    """Run ``uv run training`` in a process group of its own, as a terminal does, and end it with the block.
+
+    Yields:
+        The process of uv, with everything it prints in ``stdout``.
+
+    """
+    uv = shutil.which("uv")
+    assert uv is not None, "The component tests need the uv command"
+    # Without --no-sync, uv would remove the tools that run these tests.
+    process = subprocess.Popen(
+        [uv, "run", "--no-sync", "training", *arguments],
+        cwd=TRAINING_DIRECTORY,
+        env=os.environ | environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        with process:
+            yield process
+            process.wait(60)
+    finally:
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
 
 
 @pytest.fixture(scope="session")

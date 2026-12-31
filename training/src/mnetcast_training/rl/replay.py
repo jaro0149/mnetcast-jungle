@@ -127,7 +127,8 @@ class ReplayBuffer:
         if not self._networks:
             message = "The replay buffer is empty; add an episode first"
             raise ValueError(message)
-        networks = list(self._networks.values())
+        # In the order of `episodes`, so that a restored buffer draws the same samples.
+        networks = [self._networks[scenario_id] for scenario_id in dict.fromkeys(name for name, _ in self._order)]
         return [self._draw(networks[random.integers(len(networks))], random) for _ in range(count)]
 
     def _drop_oldest(self) -> None:

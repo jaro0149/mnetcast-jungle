@@ -7,7 +7,7 @@ Run from `training/`:
 
 - Unit tests: `uv run --group dev pytest`
 - One test module: `uv run --group dev pytest tests/unit/test_entrypoint.py`
-- One test: `uv run --group dev pytest tests/unit/test_entrypoint.py::test_prints_placeholder_message`
+- One test: `uv run --group dev pytest tests/unit/test_entrypoint.py::test_a_missing_command_is_an_error_with_help`
 - Component tests, against the real simulator: `uv run --group dev pytest -m component`
 
 Unit tests are in `tests/unit/` and need nothing else running. Component tests are in `tests/component/` and are left out

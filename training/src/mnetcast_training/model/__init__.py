@@ -2,9 +2,18 @@
 """The neural network that scores actions; import from here, not from the modules inside.
 
 `ActionValueNetwork` reads a graph and the actions to score, both from ``mnetcast_training.graph``. One network serves
-topologies of every size.
+topologies of every size. `save_model` and `load_model` keep a trained one in a file; `check_features` tells whether
+stored weights still fit the columns of the graphs.
 """
 
 from mnetcast_training.model.network import ActionValueNetwork
+from mnetcast_training.model.storage import ModelFileError, check_features, feature_names, load_model, save_model
 
-__all__ = ["ActionValueNetwork"]
+__all__ = [
+    "ActionValueNetwork",
+    "ModelFileError",
+    "check_features",
+    "feature_names",
+    "load_model",
+    "save_model",
+]

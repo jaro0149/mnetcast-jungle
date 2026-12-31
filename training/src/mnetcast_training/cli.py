@@ -14,22 +14,25 @@ from rich.table import Table
 from mnetcast_training.calibration import TERMS, CalibrationError, calibrate_rewards, pooled_change, size_groups
 from mnetcast_training.collection import collect_episodes, next_seed
 from mnetcast_training.engine import TrainingEngine
+from mnetcast_training.model import ModelFileError
+from mnetcast_training.run import RunError, resume_run, start_run
 from mnetcast_training.settings import load_settings
 from mnetcast_training.simulator import ScenarioSamplingError, SimulatorError
 from mnetcast_training.store import StoreError, open_store
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from mnetcast_training.calibration import CalibratedRewards, Measurement
     from mnetcast_training.collection import CollectedNetwork
+    from mnetcast_training.run import EpisodeReport, RunOutcome
     from mnetcast_training.settings import CalibrationSettings, Settings
 
 _TABLE_WIDTH = 120
 
 
 def main(arguments: Sequence[str] | None = None) -> None:
-    """Run a command; without one, print a placeholder message until the training loop is implemented.
+    """Run a command; without one, print the help and exit with an error.
 
     Args:
         arguments: the command line without the program's name; by default that of the process.
@@ -47,13 +50,29 @@ def main(arguments: Sequence[str] | None = None) -> None:
         help="fill the data store with episodes of simple policies",
         description="Let the baseline policies act on new networks in the running simulator, and store the episodes.",
     )
-    command = parser.parse_args(arguments).command
-    if command == "calibrate":
+    commands.add_parser(
+        "train",
+        help="start a training run",
+        description="Train a new network in the running simulator; Ctrl+C suspends the run.",
+    )
+    resume = commands.add_parser(
+        "resume",
+        help="continue a suspended training run",
+        description="Continue a run from its latest checkpoint, with the settings it was started with.",
+    )
+    resume.add_argument("run", nargs="?", help="name of the run; by default the one started last")
+    options = parser.parse_args(arguments)
+    if options.command == "calibrate":
         _calibrate()
-    elif command == "collect":
+    elif options.command == "collect":
         _collect()
+    elif options.command == "train":
+        _train()
+    elif options.command == "resume":
+        _resume(options.run)
     else:
-        sys.stdout.write("Hello from training!\n")
+        parser.print_help(sys.stderr)
+        parser.exit(2, f"\n{parser.prog}: error: a command is required\n")
 
 
 def _calibrate() -> None:
@@ -99,6 +118,76 @@ def _collect() -> None:
     except KeyboardInterrupt:
         sys.exit("Collection stopped, complete episodes are kept")
     Console().print(_comparison(collected, settings))
+
+
+def _train() -> None:
+    """Start a run; progress goes to stderr."""
+    settings = load_settings()
+    progress = Console(stderr=True)
+
+    def train(begun: list[str]) -> RunOutcome:
+        def begin(name: str) -> None:
+            begun.append(name)
+            progress.print(f"Run {name} started", soft_wrap=True)
+
+        return start_run(settings, begin=begin, report=_episode_printer(progress))
+
+    _follow(train)
+
+
+def _resume(run: str | None) -> None:
+    """Continue a run; progress goes to stderr."""
+    settings = load_settings()
+    progress = Console(stderr=True)
+
+    def train(begun: list[str]) -> RunOutcome:
+        def begin(name: str, ignored: tuple[str, ...]) -> None:
+            begun.append(name)
+            progress.print(f"Run {name} resumed", soft_wrap=True)
+            if ignored:
+                progress.print(f"The run keeps its own values of: {', '.join(ignored)}", soft_wrap=True)
+
+        return resume_run(settings, run, begin=begin, report=_episode_printer(progress))
+
+    _follow(train)
+
+
+def _episode_printer(progress: Console) -> Callable[[EpisodeReport], None]:
+    def report(episode: EpisodeReport) -> None:
+        loss = episode.loss
+        shown_loss = "-" if loss is None else f"{loss:.3g}"
+        progress.print(
+            f"step {episode.steps}, episode {episode.episodes}, update {episode.updates}: {episode.routers} routers, "
+            f"improvement {episode.improvement:+.2f}, exploration {episode.exploration_rate:.2f}, loss {shown_loss}",
+            soft_wrap=True,  # One line per episode, also in a file.
+        )
+
+    return report
+
+
+def _follow(train: Callable[[list[str]], RunOutcome]) -> None:
+    """Train, and say how the run ended and how to go on.
+
+    Args:
+        train: adds the name of the run to the list once the run can be resumed.
+
+    """
+    begun: list[str] = []
+    try:
+        outcome = train(begun)
+    except (SimulatorError, ScenarioSamplingError, StoreError, RunError, ModelFileError) as error:
+        sys.exit("\n".join([f"Training stopped: {error}", *map(_resume_hint, begun)]))
+    except KeyboardInterrupt:
+        sys.exit("Training stopped before the run started")
+    counts = f"{outcome.steps} steps, {outcome.episodes} episodes, {outcome.updates} updates"
+    if outcome.finished:
+        sys.stdout.write(f"Run {outcome.name} finished: {counts}\n")
+    else:
+        sys.stdout.write(f"Run {outcome.name} suspended: {counts}\n{_resume_hint(outcome.name)}\n")
+
+
+def _resume_hint(run: str) -> str:
+    return f"Resume it: uv run training resume {run}"
 
 
 def _comparison(collected: Sequence[CollectedNetwork], settings: Settings) -> Table:

@@ -13,7 +13,7 @@ from mnetcast_training.rl import Experience, ReplayBuffer, improvement
 from mnetcast_training.rl.reward import improvements
 from mnetcast_training.settings import LearningSettings, RewardSettings, load_settings
 from mnetcast_training.store import EpisodeRecorder
-from tests.tensors import values
+from tests.tensors import assert_same_graph, values
 from tests.unit.fake_session import WEIGHTS, FakeSession
 from tests.unit.memory_store import EQUAL_WEIGHTS, MemoryStore, random_episode
 from tests.unit.random_network import random_network
@@ -156,3 +156,22 @@ def test_stored_actions_earn_what_live_ones_do() -> None:
 
     live = [*starmap(improvement, pairwise(rewards))]
     assert earned.tolist() == pytest.approx(live)
+
+
+def test_a_restored_buffer_draws_the_same_samples() -> None:
+    """Add the remaining episodes again after the first network lost its oldest one."""
+    store, first, second = MemoryStore(), random_network(12), random_network(15)
+    settings = _settings(capacity=3 * len(ACTIONS))
+    a, later_a = store.put(first, *(random_episode(first, ACTIONS, EARNED, seed=seed) for seed in (1, 2)))
+    b, later_b = store.put(second, *(random_episode(second, ACTIONS, EARNED, seed=seed) for seed in (3, 4)))
+    buffer, restored = (ReplayBuffer(store, settings, EQUAL_WEIGHTS) for _ in range(2))
+    for ids in (a, b, later_a, later_b):
+        buffer.add(*ids)
+    assert buffer.episodes == (b, later_a, later_b)
+
+    for ids in buffer.episodes:
+        restored.add(*ids)
+
+    drawn, again = (part.sample(20, np.random.default_rng(1)) for part in (buffer, restored))
+    for ours, theirs in zip(drawn, again, strict=True):
+        assert_same_graph(ours.before.graph, theirs.before.graph)

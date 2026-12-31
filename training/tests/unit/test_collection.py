@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-from threading import Lock
 from typing import TYPE_CHECKING, override
 
 import pytest
@@ -13,19 +11,15 @@ from mnetcast_training.collection import CollectedNetwork, collect_episodes, nex
 from mnetcast_training.settings import load_settings
 from mnetcast_training.simulator import (
     ActionMask,
-    CatalogueEntry,
-    CatalogueStatus,
-    SampledScenario,
-    ScenarioProvider,
     ScenarioSplit,
     SessionInfo,
     SimulatorError,
 )
 from mnetcast_training.store import open_store
-from tests.unit.fake_session import ACTIONS, WEIGHTS, FakeSession, request_with
+from tests.unit.fake_scenarios import FakeScenarios, entry_for
+from tests.unit.fake_session import ACTIONS, FakeSession
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
     from pathlib import Path
 
     from mnetcast_training.settings import Settings
@@ -75,40 +69,8 @@ class _FailingSession(_Session):
         return super().step(action_index)
 
 
-class _Scenarios(ScenarioProvider):
-    def __init__(self, failing_seed: int | None = None) -> None:
-        self.failing_seed = failing_seed
-        self.opened: list[int] = []
-        self.open_now = 0
-        self._lock = Lock()
-
-    @override
-    @contextmanager
-    def open(
-        self, seed: int, split: ScenarioSplit = ScenarioSplit.TRAINING, *, max_routers: int | None = None
-    ) -> Generator[SampledScenario]:
-        with self._lock:
-            self.opened.append(seed)
-            self.open_now += 1
-        session = _FailingSession() if seed == self.failing_seed else _Session()
-        try:
-            yield SampledScenario(_entry(seed, split), session.network_session)
-        finally:
-            with self._lock:
-                self.open_now -= 1
-
-
-def _entry(seed: int, split: ScenarioSplit = ScenarioSplit.TRAINING) -> CatalogueEntry:
-    return CatalogueEntry(
-        request_id=str(seed),
-        target_routers=3,
-        split=split,
-        seed=seed,
-        attempt=0,
-        request=request_with(WEIGHTS, seed=seed),
-        status=CatalogueStatus.ACCEPTED,
-        actual_routers=3,
-    )
+def _scenarios(failing_seed: int | None = None) -> FakeScenarios:
+    return FakeScenarios(lambda seed: _FailingSession() if seed == failing_seed else _Session())
 
 
 def _settings(networks: int = NETWORKS, parallel: int = 3) -> Settings:
@@ -123,7 +85,7 @@ def _settings(networks: int = NETWORKS, parallel: int = 3) -> Settings:
 def test_every_policy_acts_on_every_network(tmp_path: Path) -> None:
     """Store one episode per policy, each from the initial state, and report in the order of the seeds."""
     store = open_store(tmp_path)
-    scenarios = _Scenarios()
+    scenarios = _scenarios()
     reported: list[CollectedNetwork] = []
 
     collected = collect_episodes(scenarios, store, _settings(), first_seed=FIRST_SEED, report=reported.append)
@@ -145,7 +107,7 @@ def test_every_policy_acts_on_every_network(tmp_path: Path) -> None:
 def test_failure_keeps_complete_episodes_and_closes_every_session(tmp_path: Path) -> None:
     """Pass the error on, and do not start the remaining networks."""
     store = open_store(tmp_path)
-    scenarios = _Scenarios(failing_seed=0)
+    scenarios = _scenarios(failing_seed=0)
 
     with pytest.raises(SimulatorError, match="gone"):
         collect_episodes(scenarios, store, _settings(networks=1000, parallel=1), first_seed=0)
@@ -160,7 +122,7 @@ def test_failure_keeps_complete_episodes_and_closes_every_session(tmp_path: Path
 
 def test_interruption_ends_the_networks_in_work(tmp_path: Path) -> None:
     """Close the sessions before the interruption reaches the caller."""
-    scenarios = _Scenarios()
+    scenarios = _scenarios()
 
     def interrupt(_: CollectedNetwork) -> None:
         raise KeyboardInterrupt
@@ -175,6 +137,6 @@ def test_interruption_ends_the_networks_in_work(tmp_path: Path) -> None:
 def test_next_run_continues_with_new_seeds() -> None:
     """Ignore the seeds of other splits, and start at 0."""
     assert next_seed([]) == 0
-    assert next_seed([_entry(-5)]) == 0
-    known = [_entry(FIRST_SEED - 1), _entry(2), _entry(90, ScenarioSplit.TEST)]
+    assert next_seed([entry_for(-5)]) == 0
+    known = [entry_for(FIRST_SEED - 1), entry_for(2), entry_for(90, ScenarioSplit.TEST)]
     assert next_seed(known) == FIRST_SEED

@@ -3,7 +3,7 @@
 The shared memory of the training work. It says what is decided, what is done and what comes next, so that any agent
 can continue without the earlier conversation.
 
-**Now:** dependencies, settings, the simulator client, the scenario sampler, calibrated reward weights with the `training calibrate` command, the data store, `training collect` with the baseline policies, the graphs and action tables, the network that scores actions, batches limited by size, the choice of CPU or GPU, the replay buffer and the DQN learner, and the `TrainingEngine` resource facade are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T4.2.
+**Now:** dependencies, settings, the simulator client, the scenario sampler, calibrated reward weights with the `training calibrate` command, the data store, `training collect` with the baseline policies, the graphs and action tables, the network that scores actions, batches limited by size, the choice of CPU or GPU, the replay buffer and the DQN learner, the `TrainingEngine` resource facade, and training runs with checkpoints that Ctrl+C suspends (`training train`, `training resume`) are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T4.3.
 
 ## How to use this file
 
@@ -229,6 +229,8 @@ training/data/                         (ignored by Git)
   position, the list of episodes in the replay buffer and all settings. It is written atomically and loads with
   `weights_only=True`.
 - Resuming starts new episodes; the simulator cannot restore a session in the middle.
+- Exploration and curriculum depend only on the number of steps, so the counters are enough to restore them.
+- A failure of the simulator suspends the run like Ctrl+C. After any other error nothing is saved, and the last checkpoint remains.
 - `model.pt` holds only weights, architecture settings and feature names, for evaluation and fine-tuning.
 
 ### D7. Settings
@@ -280,8 +282,8 @@ uv run training-plot [RUN]            # draw the metrics (separate script)
 
 `training/src/mnetcast_training/`: `cli.py`, `settings.py`, `defaults.toml`, `calibration.py`, `simulator/` (client, response models,
 scenarios), `store/` (writer, reader, replay buffer), `graph/` (observation to `HeteroData`, action table), `model/`
-(network, action heads), `rl/` (agent, loss, exploration, baselines), `run/` (trainer, checkpoint, signals, metrics,
-console), `plot.py`.
+(network, action heads, model file), `rl/` (agent, loss, exploration, baselines), `run/` (commands, trainer, state, directory with checkpoints, schedules,
+signals; later metrics and console), `plot.py`.
 
 ## Tasks
 
@@ -300,7 +302,7 @@ console), `plot.py`.
 | T3.2 | Network | T3.1 | done |
 | T3.3 | Device handling and batching | T3.2 | done |
 | T4.1 | DQN learner and replay buffer | T3.3 | done |
-| T4.2 | Trainer, checkpoints, suspend and resume | T4.1, T2.2 | todo |
+| T4.2 | Trainer, checkpoints, suspend and resume | T4.1, T2.2 | done |
 | T4.3 | CLI and console output | T4.2 | todo |
 | T5.1 | Metrics and plots | T4.3 | todo |
 | T5.2 | Evaluation and first real run on small networks | T5.1 | todo |
@@ -376,7 +378,7 @@ Ctrl+C under `uv run` followed by `resume` continues the counters without leavin
 **T4.3 CLI and console output.** Commands and output of D9, with clear messages when the simulator is not running or no
 run exists.
 *Done when* `uv run training train` works on a fresh checkout with only the container started.
-*Also update:* skills `run-training` and `run-training-tests` (both mention the placeholder), `training/AGENTS.md`, the
+*Also update:* skills `run-training` and `run-training-tests`, `training/AGENTS.md`, the
 "Status" rule in `instructions/training.md`, README tutorial.
 
 **T5.1 Metrics and plots.** `metrics.jsonl` and `training-plot`, which works during a run and needs no simulator.
@@ -630,3 +632,19 @@ None.
     are worth more than the stored ones, so some rise is right, but overrating actions that the data lacks looks the same. New
     episodes should correct that in a run; training on stored data only needs the CQL penalty of T6.1.
   - **CPU threads:** with the default of 24 threads, the tests' small networks learned about 10 times slower than with one. The trainer should set the number.
+- **2026-12-31** T4.2 done: package `run` with `Trainer`, `TrainingState` (what a checkpoint keeps), `RunDirectory` and `StopSignal`, `ExploringAgent` in `rl`,
+  `save_model` and `load_model` in `model`, and the commands `training train` and `training resume` with plain output, which T4.3 improves.
+  - **How sessions are stepped:** one thread per session; the main thread scores the states of all waiting sessions together and then runs the updates that
+    are due. Slow updates make the sessions wait, so the ratio of updates to steps holds: 478 updates after 1,478 steps with 1,000 steps of warm-up.
+  - **Trial with the default settings** on the RTX 5080, networks up to 64 routers: 1,000 steps of warm-up in about 5 s, then 14 steps and updates per second,
+    limited by the learner. The 200,000 steps of a run would take about 4 hours at that rate; larger networks were not timed. Ctrl+C in a terminal took 1.7 s to suspend, the resumed run
+    continued at the same counters, and no session was left. A checkpoint has 11 MB, `model.pt` 3 MB.
+  - **Resuming is exact:** 10 updates equal 5, a checkpoint and 5 more, bit by bit on the CPU. For that the buffer now draws networks in the order of its
+    episodes; before, a restored buffer that had dropped episodes could draw others.
+  - **`uv run` without a terminal delivers one Ctrl+C twice,** 0.2 s apart. After a quick stop the second one arrived when the handler was gone
+    and ended the process with code 130. The signals are now ignored once a stopped run is over.
+  - **New settings, not tuned:** exploration from 1 to 0.05 in 50,000 steps, networks from 64 to the largest size in 100,000 steps, 20 steps per episode, 4 episodes per
+    network, 200,000 steps. All episodes count as cut off, because the policy never ends one.
+  - **CPU threads:** 8. An update of 32 samples from all 40 networks took 0.58 s with 1 thread, 0.29 with 4, 0.23 with 8, 0.26 with 12 and 0.37 with 24; on the GPU
+    0.085 s with 1 to 8 threads and 0.11 with 24.
+  - **Restoring the buffer** reads every episode again: 1.2 s for the 120 collected ones. A full buffer has about 5,000, on many more networks.

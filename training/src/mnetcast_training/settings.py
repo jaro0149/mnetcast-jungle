@@ -223,6 +223,41 @@ class LearningSettings(Section):
     )
 
 
+class ExplorationSettings(Section):
+    """How often a run tries a random action instead of the one with the best score."""
+
+    first_rate: Annotated[float, Field(ge=0, le=1)] = Field(description="Share of random actions at the start")
+    last_rate: Annotated[float, Field(ge=0, le=1)] = Field(description="Share of random actions after the decay")
+    decay_steps: PositiveInt = Field(
+        description="Actions until the share has fallen, evenly, from the first to the last"
+    )
+
+
+class CurriculumSettings(Section):
+    """How the networks of a run become larger; small ones stay in the mix."""
+
+    first_max_routers: PositiveInt = Field(
+        description="Largest network at the start, if the limits of the scenarios allow it"
+    )
+    growth_steps: PositiveInt = Field(description="Actions until the largest network of the scenarios is allowed")
+
+
+class RunSettings(Section):
+    """How long a training run is, and how it is kept."""
+
+    seed: NonNegativeInt = Field(description="Seed of the first weights, the exploration and the samples")
+    steps: PositiveInt = Field(description="Actions, in all sessions together, after which the run is finished")
+    steps_per_episode: PositiveInt = Field(description="Actions per episode")
+    episodes_per_session: PositiveInt = Field(description="Episodes on each network before it is replaced")
+    warmup_steps: NonNegativeInt = Field(description="Actions before the first update")
+    cpu_threads: PositiveInt = Field(description="Threads that PyTorch calculates with on the CPU")
+    checkpoint_seconds: PositiveFloat = Field(description="Time between checkpoints")
+    checkpoints_kept: PositiveInt = Field(description="Latest checkpoints that are not deleted")
+    repeated_signal_seconds: NonNegativeFloat = Field(
+        description="Time after the first Ctrl+C in which another one is taken for the same key press"
+    )
+
+
 class Settings(BaseSettings):
     """All settings of the training component; get them with `load_settings`."""
 
@@ -245,6 +280,9 @@ class Settings(BaseSettings):
     collection: CollectionSettings
     model: ModelSettings
     learning: LearningSettings
+    exploration: ExplorationSettings
+    curriculum: CurriculumSettings
+    run: RunSettings
 
     @classmethod
     @override

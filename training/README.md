@@ -1,9 +1,9 @@
 # Training
 
-This Python package is the starting point for training reinforcement-learning agents using the
+This Python package trains reinforcement-learning agents using the
 [simulator](../simulator/README.md). It is one component of [mnetcast-jungle](../README.md).
-It fills a data store from the simulator's [REST API](../simulator/README.md#rest-api), but the `training` command without
-arguments still prints a placeholder. The learning algorithm exists, but no command runs it yet.
+It lets a neural network act in the simulator over its [REST API](../simulator/README.md#rest-api) and trains it with what
+happens there, see [Training runs](#training-runs).
 
 Paths here are relative to this directory, `training/`, and commands are run from it.
 
@@ -13,7 +13,7 @@ Python 3.14 is pinned in `.python-version`, because PyTorch Geometric does not w
 
 ```shell
 uv sync --locked                                                # install runtime dependencies from the lockfile
-uv run training                                                 # run the placeholder training command
+uv run training --help                                          # list the commands
 uv sync --locked --group dev                                    # optionally install development tools
 uv run --group dev pytest                                       # run the unit tests
 uv run --group dev pytest -m component                          # run the tests against the real simulator; needs Docker
@@ -46,10 +46,10 @@ a `.env` file may hold them; the environment wins over that file. The names star
 underscores separate a section from its value:
 
 ```shell
-MNETCAST_TRAINING_MODEL__HIDDEN_SIZE=128 uv run training
+MNETCAST_TRAINING_MODEL__HIDDEN_SIZE=128 uv run training train
 ```
 
-A missing or invalid value and a misspelled name are errors that name the setting. `training calibrate` reads the settings; the placeholder does not.
+A missing or invalid value and a misspelled name are errors that name the setting. All commands read the settings.
 The simulator ignores these variables.
 
 | Variable, after `MNETCAST_TRAINING_` | Default | What it sets |
@@ -106,6 +106,18 @@ The simulator ignores these variables.
 | `LEARNING__HUBER_DELTA` | `1.0` | Error of a score, in units of the reward, above which the loss grows only linearly |
 | `LEARNING__MAX_GRADIENT_NORM` | `10.0` | Length that the gradient of an update is cut to |
 | `LEARNING__TARGET_RATE` | `0.005` | How far the target network moves towards the trained one after every update |
+
+| `EXPLORATION__FIRST_RATE`, `EXPLORATION__LAST_RATE` | `1.0`, `0.05` | Share of random actions at the start of a run and after the decay |
+| `EXPLORATION__DECAY_STEPS` | `50000` | Actions until the share has fallen, evenly, from the first to the last |
+| `CURRICULUM__FIRST_MAX_ROUTERS` | `64` | Largest network at the start of a run, kept within the `SCENARIOS__*` limits |
+| `CURRICULUM__GROWTH_STEPS` | `100000` | Actions until networks up to `SCENARIOS__MAX_ROUTERS` are allowed |
+| `RUN__SEED` | `1` | Seed of the first weights, the exploration and the samples |
+| `RUN__STEPS` | `200000` | Actions, in all sessions together, after which a run is finished |
+| `RUN__STEPS_PER_EPISODE`, `RUN__EPISODES_PER_SESSION` | `20`, `4` | Actions per episode, and episodes on each network; more episodes save time for creating networks, fewer give more different ones |
+| `RUN__WARMUP_STEPS` | `1000` | Actions before the first update |
+| `RUN__CPU_THREADS` | `8` | Threads that PyTorch calculates with on the CPU |
+| `RUN__CHECKPOINT_SECONDS`, `RUN__CHECKPOINTS_KEPT` | `600.0`, `3` | Time between checkpoints, and how many of the latest are kept |
+| `RUN__REPEATED_SIGNAL_SECONDS` | `1.0` | Time after the first Ctrl+C in which another one counts as the same key press, because `uv run` may deliver it twice |
 
 ## Simulator client
 
@@ -326,6 +338,9 @@ the limit gets a batch of its own.
 3. **Scores.** The summary gives the value of doing nothing. Each type of action has a small network of its own that adds
    the action's advantage over that, from the summary, the stream and routers it touches, its argument and its distances.
 
+`save_model` keeps a network in a file with its architecture and the names of its features; `load_model` restores it from that
+alone, and refuses a file whose features no longer match.
+
 The score of an action does not depend on which others are scored with it. The network only sees the actions it is given, so
 it never chooses one that is not allowed, as long as it gets the allowed ones.
 
@@ -392,6 +407,42 @@ for _ in range(10):
 The reward weights are applied when the buffer reads an episode, so new weights also apply to old data. The buffer is in memory, and drops its
 oldest episodes above `LEARNING__REPLAY_CAPACITY` actions. 100,000 take about 5 GB with networks like those of `training collect`.
 `UpdateSchedule` says how many updates are due after actions in the simulator, for any `LEARNING__UPDATES_PER_STEP`.
+
+## Training runs
+
+`training train` lets the network act in new training networks and trains it at the same time. It needs a running simulator:
+
+```shell
+uv run training train            # start a run; Ctrl+C suspends it
+uv run training resume           # continue the run started last
+uv run training resume <run>     # continue another one
+```
+
+1. `SIMULATOR__PARALLEL_SESSIONS` networks are open at once. On each, `RUN__EPISODES_PER_SESSION` episodes start from the same initial
+   state; then a new network takes its place. At first networks have up to `CURRICULUM__FIRST_MAX_ROUTERS` routers, and larger ones are added
+   as the run goes on.
+2. In every state, the action is the one with the best score, or a random one with the probability of the `EXPLORATION__*` settings. The
+   states of all waiting sessions are scored together.
+3. Every episode goes to the data store and from there to the replay buffer. After `RUN__WARMUP_STEPS` actions, every action earns
+   `LEARNING__UPDATES_PER_STEP` updates. The sessions wait for them if they take longer than the simulator.
+
+**Suspend.** Ctrl+C or SIGTERM lets every session finish its current step, stores the open episodes as far as they went, deletes the
+sessions, writes a checkpoint and prints the command that resumes the run. If a network is just being created, this waits for it. A second Ctrl+C
+stops at once: the run goes on from its last checkpoint, and the next command deletes the sessions. A failure of the simulator suspends the run too.
+
+**Resume.** A checkpoint has both networks, the optimizer, the random numbers, the counters, the list of the episodes in the replay buffer and
+the settings. Training on stored episodes goes on exactly as if it had not stopped, on the CPU bit by bit; the open networks are replaced by new ones. A
+resumed run keeps all its settings, and the command names those that have another value now. The episodes themselves stay in the data
+directory, so keep it.
+
+```
+runs/<run>/                    named after the time it was started (UTC)
+  settings.json                the settings, to read
+  checkpoints/step-<n>.pt      the latest checkpoints
+  model.pt                     only the network, for `load_model`
+```
+
+One process at a time can work on a run.
 
 ## Reward weights
 

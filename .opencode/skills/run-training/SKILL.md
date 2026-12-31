@@ -8,8 +8,8 @@ Run from `training/`:
 - Check that the lockfile matches the project: `uv lock --check`
 - Sync only runtime dependencies from the committed lockfile: `uv sync --locked`
 - Include optional development tools when needed: `uv sync --locked --group dev`
-- Run the console command: `uv run training`
-- Without a GPU, use the smaller CPU build of PyTorch: `uv sync --locked --extra cpu` and `uv run --extra cpu training`
+- List the commands: `uv run training --help`
+- Without a GPU, use the smaller CPU build of PyTorch: `uv sync --locked --extra cpu` and `uv run --extra cpu training --help`
 - Check which build is installed and whether it sees the GPU:
   `uv run python -c "import torch; print(torch.__version__, torch.cuda.is_available())"`
 
@@ -19,6 +19,7 @@ environment back to the default build.
 The `dev` group is not installed by default. Plain sync/run commands can remove it from an existing environment; use
 `uv run --group dev ...` for each test or quality-check command that needs those tools.
 
-Without arguments, the command only prints a placeholder; no training algorithm is implemented yet. `uv run training calibrate`
+Without a command, `uv run training` prints the help and exits with an error. `uv run training train` starts a training run and `uv run training resume`
+continues one, see the skill `resume-training`. `uv run training calibrate`
 derives the reward weights, see the skill `calibrate-reward-weights`; `uv run training collect` fills the data store, see the
 skill `collect-training-data`.
