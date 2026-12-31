@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-import mnetcast_training.calibration as calibration_module
-from mnetcast_training.calibration import (
+import mnetcast_training.preparation.calibration as calibration_module
+from mnetcast_training.preparation.calibration import (
     TERMS,
     CalibrationError,
     Measurement,

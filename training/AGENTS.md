@@ -19,7 +19,7 @@ A Python package managed with uv, with this directory as the project root.
 ## Packages
 
 Import from the root of a package, not from the modules inside. `simulator/`, `store/` and `rl/` describe their
-interfaces in `api.py`; `graph/`, `model/` and `run/` have no interfaces.
+interfaces in `api.py`; the others have no interfaces. Only `utils/` exports nothing: import from its modules.
 
 | Package | Role |
 |---|---|
@@ -29,17 +29,16 @@ interfaces in `api.py`; `graph/`, `model/` and `run/` have no interfaces.
 | `run/` | Training runs with checkpoints: `start_run`, `resume_run`; inside, `Trainer` steps the sessions |
 | `graph/` | States as graphs for the neural network, and actions by the nodes they touch: `GraphBuilder`, `ActionTable`, `ModelInput`, `batches` |
 | `model/` | The neural network that scores actions, for networks of any size: `ActionValueNetwork`; `save_model` and `load_model` |
+| `engine/` | `TrainingEngine`: the simulator client, sessions and scenario sampler, opened and closed together; with `training=True` also the stop signal and the `TrainingState` of a run, which is what a checkpoint keeps |
+| `preparation/` | What is done before training: `calibrate_rewards` derives the reward weights, `collect_episodes` stores episodes of the baselines |
+| `cli/` | The console command `training`: `main.py` has the parser, the other modules the commands and their output |
+| `utils/` | Helpers that know nothing about networks or training: `choose_device`, `write_atomically`, `StopSignal` |
+
+Imports go one way: `settings`, `utils`, `simulator`, `store`, `graph`, `model`, `rl`, `engine`, then `run` and `preparation`, then `cli`.
+A package imports only from those before it.
 
 ## Modules
 
 | Module | Role |
 |---|---|
 | `settings.py` | Every tunable value, checked at startup; environment variables override the defaults in `defaults.toml` |
-| `engine.py` | `TrainingEngine`: the simulator client, sessions and scenario sampler, opened and closed together; with `training=True` also the state and the stop signal of a run |
-| `state.py` | `TrainingState`: what a run has learned and counted, which is what a checkpoint keeps |
-| `signals.py` | `StopSignal`: Ctrl+C and SIGTERM as a request to stop |
-| `device.py` | `choose_device`: the CPU or the GPU, by the setting `DEVICE` |
-| `calibration.py` | `training calibrate`: derives the reward weights |
-| `collection.py` | `training collect`: fills the data store with episodes of the baselines |
-| `files.py` | `write_atomically`: files that appear only when they are complete |
-| `cli.py` | The console command `training`; without a command it prints the help and exits with an error |

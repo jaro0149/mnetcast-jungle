@@ -8,11 +8,11 @@ from typing import TYPE_CHECKING, override
 import pytest
 import torch
 
+from mnetcast_training.engine import TrainingState
 from mnetcast_training.graph import EDGE_FEATURES, GLOBAL_FEATURES, NODE_FEATURES
 from mnetcast_training.run.trainer import EpisodeReport, Trainer
 from mnetcast_training.settings import ModelSettings, load_settings
 from mnetcast_training.simulator import FeatureTable, Observation, SessionInfo, SimulatorError
-from mnetcast_training.state import TrainingState
 from mnetcast_training.store import open_store
 from tests.unit.fake_scenarios import FakeScenarios, entry_for
 from tests.unit.fake_session import FakeSession

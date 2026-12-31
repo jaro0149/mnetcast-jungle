@@ -8,9 +8,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from mnetcast_training.calibration import CalibratedRewards, CalibrationError, Measurement, SizeGroup
 from mnetcast_training.cli import main
-from mnetcast_training.collection import CollectedNetwork
+from mnetcast_training.preparation import CalibratedRewards, CalibrationError, CollectedNetwork, Measurement, SizeGroup
 from mnetcast_training.run import EpisodeReport, RunOutcome
 from mnetcast_training.settings import RewardShareSettings, load_settings
 from mnetcast_training.simulator.errors import SimulatorError, SimulatorUnavailableError
@@ -48,7 +47,7 @@ def test_calibrate_prints_weights_for_the_defaults_file(
     def calibrate(*_: object) -> CalibratedRewards:
         return result
 
-    monkeypatch.setattr("mnetcast_training.cli.calibrate_rewards", calibrate)
+    monkeypatch.setattr("mnetcast_training.cli.calibrate.calibrate_rewards", calibrate)
 
     main(["calibrate"])
 
@@ -69,7 +68,7 @@ def test_calibrate_reports_failures_without_a_traceback(
     def fail(*_: object) -> None:
         raise error
 
-    monkeypatch.setattr("mnetcast_training.cli.calibrate_rewards", fail)
+    monkeypatch.setattr("mnetcast_training.cli.calibrate.calibrate_rewards", fail)
 
     with pytest.raises(SystemExit, match=str(error).replace("?", r"\?")):
         main(["calibrate"])
@@ -89,7 +88,7 @@ def test_collect_compares_the_policies_by_size(
     def collect(*_: object, **__: object) -> tuple[CollectedNetwork, ...]:
         return networks
 
-    monkeypatch.setattr("mnetcast_training.cli.collect_episodes", collect)
+    monkeypatch.setattr("mnetcast_training.cli.collect.collect_episodes", collect)
 
     main(["collect"])
 
@@ -113,7 +112,7 @@ def test_collect_ends_early_without_a_traceback(
     def fail(*_: object, **__: object) -> None:
         raise error
 
-    monkeypatch.setattr("mnetcast_training.cli.collect_episodes", fail)
+    monkeypatch.setattr("mnetcast_training.cli.collect.collect_episodes", fail)
 
     with pytest.raises(SystemExit, match=f"(?s)(?=.*{message}).*complete episodes are kept"):
         main(["collect"])
@@ -130,7 +129,7 @@ def test_train_tells_how_to_resume(monkeypatch: pytest.MonkeyPatch, capsys: pyte
         report(episode)
         return RunOutcome("today", finished=False, steps=20, episodes=1, updates=3)
 
-    monkeypatch.setattr("mnetcast_training.cli.start_run", start)
+    monkeypatch.setattr("mnetcast_training.cli.train.start_run", start)
 
     main(["train"])
 
@@ -154,7 +153,7 @@ def test_resume_names_ignored_settings_and_failures(
         message = "gone"
         raise SimulatorUnavailableError(message)
 
-    monkeypatch.setattr("mnetcast_training.cli.resume_run", resume)
+    monkeypatch.setattr("mnetcast_training.cli.train.resume_run", resume)
 
     with pytest.raises(SystemExit, match=r"(?s)gone.*training resume today"):
         main(arguments)
@@ -169,7 +168,7 @@ def test_a_run_that_did_not_begin_cannot_be_resumed(monkeypatch: pytest.MonkeyPa
         message = "is it running?"
         raise SimulatorUnavailableError(message)
 
-    monkeypatch.setattr("mnetcast_training.cli.start_run", start)
+    monkeypatch.setattr("mnetcast_training.cli.train.start_run", start)
 
     with pytest.raises(SystemExit) as stopped:
         main(["train"])

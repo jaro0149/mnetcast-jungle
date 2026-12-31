@@ -305,11 +305,11 @@ how it works, with diagrams. To score the actions of stored states:
 ```python
 import torch
 
-from mnetcast_training.device import choose_device
 from mnetcast_training.graph import GraphBuilder, ModelInput, batches
 from mnetcast_training.model import ActionValueNetwork
 from mnetcast_training.settings import load_settings
 from mnetcast_training.store import open_store
+from mnetcast_training.utils.device import choose_device
 
 settings = load_settings()
 store = open_store(settings.paths.data)  # filled by "training collect"
@@ -379,11 +379,11 @@ At the end, the command prints what an episode of each policy improved on averag
 ```python
 import numpy as np
 
-from mnetcast_training.device import choose_device
 from mnetcast_training.model import ActionValueNetwork
 from mnetcast_training.rl import DqnLearner, ReplayBuffer
 from mnetcast_training.settings import load_settings
 from mnetcast_training.store import open_store
+from mnetcast_training.utils.device import choose_device
 
 settings = load_settings()
 store = open_store(settings.paths.data)  # filled by "training collect"

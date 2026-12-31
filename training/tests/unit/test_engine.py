@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 import pytest
 from pydantic import AnyHttpUrl
 
-import mnetcast_training.engine as engine_module
+import mnetcast_training.engine.engine as engine_module
 from mnetcast_training.engine import TrainingEngine
 from mnetcast_training.settings import load_settings
 from mnetcast_training.simulator import CatalogueStatus

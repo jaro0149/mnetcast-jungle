@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 import torch
 
-from mnetcast_training.device import choose_device
+from mnetcast_training.utils.device import choose_device
 
 if TYPE_CHECKING:
     from mnetcast_training.settings import DeviceName

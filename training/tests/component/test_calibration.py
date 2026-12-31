@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from mnetcast_training.calibration import calibrate_rewards
+from mnetcast_training.preparation import calibrate_rewards
 from mnetcast_training.settings import load_settings
 
 if TYPE_CHECKING:

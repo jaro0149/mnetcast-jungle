@@ -9,15 +9,14 @@ from threading import Event
 from typing import TYPE_CHECKING
 
 from mnetcast_training.rl import baseline_policies, improvement
-from mnetcast_training.simulator import ScenarioSplit
 from mnetcast_training.store import EpisodeRecorder
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable
 
     from mnetcast_training.rl import Policy
     from mnetcast_training.settings import Settings
-    from mnetcast_training.simulator import CatalogueEntry, NetworkSession, ScenarioProvider
+    from mnetcast_training.simulator import NetworkSession, ScenarioProvider
     from mnetcast_training.store import DataStore, Episode
 
 
@@ -41,17 +40,6 @@ class CollectedNetwork:
 
 class _StoppedError(Exception):
     """The collection ends early, so an unfinished episode is given up."""
-
-
-def next_seed(entries: Iterable[CatalogueEntry]) -> int:
-    """Continue after the training scenarios that are known already.
-
-    Returns:
-        The first seed that was not used, at least 0.
-
-    """
-    used = [entry.seed for entry in entries if entry.split == ScenarioSplit.TRAINING]
-    return max([-1, *used]) + 1
 
 
 def collect_episodes(

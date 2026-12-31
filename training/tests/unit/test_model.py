@@ -10,10 +10,10 @@ import numpy as np
 import pytest
 import torch
 
-from mnetcast_training.device import choose_device
 from mnetcast_training.graph import ACTION_TYPES, EDGE_FEATURES, GraphBuilder, ModelInput, batches
 from mnetcast_training.model import ActionValueNetwork
 from mnetcast_training.settings import ModelSettings
+from mnetcast_training.utils.device import choose_device
 from tests.tensors import values
 from tests.unit.random_network import RandomNetwork, random_network
 

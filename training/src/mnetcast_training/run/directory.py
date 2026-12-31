@@ -11,15 +11,15 @@ from typing import TYPE_CHECKING, Any, Self
 
 import torch
 
-from mnetcast_training.files import write_atomically
 from mnetcast_training.model import save_model
 from mnetcast_training.settings import Settings
+from mnetcast_training.utils.files import write_atomically
 
 if TYPE_CHECKING:
     from collections.abc import Generator
     from pathlib import Path
 
-    from mnetcast_training.state import TrainingState
+    from mnetcast_training.engine import TrainingState
 
 _FORMAT = 1
 _CHECKPOINTS = "checkpoints"

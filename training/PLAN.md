@@ -280,10 +280,11 @@ uv run training-plot [RUN]            # draw the metrics (separate script)
 
 ## Module layout
 
-`training/src/mnetcast_training/`: `cli.py`, `settings.py`, `defaults.toml`, `calibration.py`, `simulator/` (client, response models,
-scenarios), `store/` (writer, reader, replay buffer), `graph/` (observation to `HeteroData`, action table), `model/`
-(network, action heads, model file), `rl/` (agent, loss, exploration, baselines), `run/` (commands, trainer, directory with checkpoints, schedules;
-later metrics and console), `engine.py`, `state.py` and `signals.py` (the resources, state and stop signal of a run), `plot.py`.
+`training/src/mnetcast_training/`: `settings.py`, `defaults.toml`, `utils/` (device, files, signals), `simulator/` (client, response
+models, scenarios), `store/` (writer, reader), `graph/` (observation to `HeteroData`, action table), `model/` (network, action
+heads, model file), `rl/` (agent, loss, replay buffer, exploration, baselines), `engine/` (resources and state of a run), `run/` (commands, trainer,
+directory with checkpoints, schedules; later metrics and console), `preparation/` (calibration, collection), `cli/` (one module per command
+or related ones), `plot.py`.
 
 ## Tasks
 
@@ -651,3 +652,5 @@ None.
 - **2026-12-31** `TrainingEngine` checks the simulator's health on entry and, with `training=True`, also owns the `StopSignal` and the new `TrainingState`
   of a run; `start_run` and `resume_run` only open it. `state.py` and `signals.py` moved out of `run`, because the engine needs them and `run` needs the
   engine. `training collect` uses the engine without `training=True`, so Ctrl+C still interrupts it.
+- **2026-12-31** The root modules are grouped into `cli/`, `engine/`, `preparation/` and `utils/`; only `settings.py` and `defaults.toml` stay at the root.
+  `next_seed` moved to `simulator`, so that `run` does not depend on `preparation`. Imports between packages go one way, see `AGENTS.md`.

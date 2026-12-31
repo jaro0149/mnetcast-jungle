@@ -3,7 +3,7 @@
 
 - `ScenarioProvider` opens sessions on new networks, and `SessionProvider` on given ones. `TrainingEngine` has both.
 - `NetworkSession` is one network: observe it, act on it, and reset it.
-- `scenario_id_of` tells whether two requests describe the same scenario.
+- `scenario_id_of` tells whether two requests describe the same scenario, and `next_seed` which one was not sampled yet.
 
 `SimulatorClient`, `SimulatorSessions`, `ScenarioCatalogue` and `ScenarioSampler` implement this. They are not exported,
 because only the code that puts them together needs them.
@@ -38,7 +38,12 @@ from mnetcast_training.simulator.models import (
     TopologyRequest,
     Transition,
 )
-from mnetcast_training.simulator.scenarios import scenario_id_of, session_reward_weights, without_reward_weights
+from mnetcast_training.simulator.scenarios import (
+    next_seed,
+    scenario_id_of,
+    session_reward_weights,
+    without_reward_weights,
+)
 
 __all__ = [
     "ActionMask",
@@ -67,6 +72,7 @@ __all__ = [
     "Topology",
     "TopologyRequest",
     "Transition",
+    "next_seed",
     "scenario_id_of",
     "session_reward_weights",
     "without_reward_weights",

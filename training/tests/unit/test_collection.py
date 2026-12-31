@@ -7,13 +7,14 @@ from typing import TYPE_CHECKING, override
 
 import pytest
 
-from mnetcast_training.collection import CollectedNetwork, collect_episodes, next_seed
+from mnetcast_training.preparation import CollectedNetwork, collect_episodes
 from mnetcast_training.settings import load_settings
 from mnetcast_training.simulator import (
     ActionMask,
     ScenarioSplit,
     SessionInfo,
     SimulatorError,
+    next_seed,
 )
 from mnetcast_training.store import open_store
 from tests.unit.fake_scenarios import FakeScenarios, entry_for

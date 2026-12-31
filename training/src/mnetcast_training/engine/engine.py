@@ -8,13 +8,13 @@ from typing import TYPE_CHECKING, Self
 
 import torch
 
-from mnetcast_training.device import choose_device
-from mnetcast_training.signals import StopSignal
+from mnetcast_training.engine.state import TrainingState
 from mnetcast_training.simulator.client import SimulatorClient
 from mnetcast_training.simulator.scenarios import CATALOGUE_FILENAME, ScenarioCatalogue, ScenarioSampler
 from mnetcast_training.simulator.session import SimulatorSessions
-from mnetcast_training.state import TrainingState
 from mnetcast_training.store import open_store
+from mnetcast_training.utils.device import choose_device
+from mnetcast_training.utils.signals import StopSignal
 
 if TYPE_CHECKING:
     from types import TracebackType

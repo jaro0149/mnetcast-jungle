@@ -26,7 +26,7 @@ from mnetcast_training.simulator.errors import ScenarioSamplingError
 from mnetcast_training.simulator.models import CreateSessionRequest, StateRequest, TopologyRequest
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Generator, Iterable
     from pathlib import Path
     from typing import BinaryIO
 
@@ -273,6 +273,17 @@ class ScenarioSampler(ScenarioProvider):
             message = f"max_routers must be between {self._settings.min_routers} and {self._settings.max_routers}"
             raise ValueError(message)
         return ceiling
+
+
+def next_seed(entries: Iterable[CatalogueEntry]) -> int:
+    """Continue after the training scenarios that are known already.
+
+    Returns:
+        The first seed that was not used, at least 0.
+
+    """
+    used = [entry.seed for entry in entries if entry.split == ScenarioSplit.TRAINING]
+    return max([-1, *used]) + 1
 
 
 def scenario_id_of(request: CreateSessionRequest) -> str:

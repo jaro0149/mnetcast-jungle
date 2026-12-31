@@ -17,20 +17,19 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import torch
 
-from mnetcast_training.collection import next_seed
 from mnetcast_training.graph import GraphBuilder, ModelInput
 from mnetcast_training.rl import improvement
 from mnetcast_training.run.schedules import exploration_rate, largest_network
-from mnetcast_training.simulator import ScenarioSamplingError, SimulatorError
+from mnetcast_training.simulator import ScenarioSamplingError, SimulatorError, next_seed
 from mnetcast_training.store import EpisodeRecorder, StaticNetwork
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
     from concurrent.futures import Future
 
+    from mnetcast_training.engine import TrainingState
     from mnetcast_training.rl import UpdateResult
     from mnetcast_training.simulator import CatalogueEntry, NetworkSession, ScenarioProvider
-    from mnetcast_training.state import TrainingState
     from mnetcast_training.store import DataStore
 
 _POLICY = "dqn"

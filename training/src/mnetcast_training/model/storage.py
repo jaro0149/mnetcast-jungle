@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
-from mnetcast_training.files import write_atomically
 from mnetcast_training.graph import (
     ACTION_TYPES,
     ARGUMENT_FEATURES,
@@ -18,6 +17,7 @@ from mnetcast_training.graph import (
 )
 from mnetcast_training.model.network import ActionValueNetwork
 from mnetcast_training.settings import ModelSettings
+from mnetcast_training.utils.files import write_atomically
 
 if TYPE_CHECKING:
     from pathlib import Path
