@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from mnetcast_training.run.signals import StopSignal
+from mnetcast_training.signals import StopSignal
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

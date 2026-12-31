@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator
     from pathlib import Path
 
-    from mnetcast_training.run.state import TrainingState
+    from mnetcast_training.state import TrainingState
 
 _FORMAT = 1
 _CHECKPOINTS = "checkpoints"

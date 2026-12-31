@@ -26,7 +26,7 @@ interfaces in `api.py`; `graph/`, `model/` and `run/` have no interfaces.
 | `simulator/` | The only access to the simulator, over its REST API: `SessionProvider`, `ScenarioProvider`, `NetworkSession` |
 | `store/` | Scenarios and episodes on disk, to train any later network on: `DataStore`, `EpisodeRecorder` |
 | `rl/` | What chooses actions, what they earn, and learning from it: `Policy` and the baselines, `ExploringAgent`, `ReplayBuffer`, `DqnLearner` |
-| `run/` | Training runs with checkpoints: `start_run`, `resume_run`; inside, `Trainer` steps the sessions and `TrainingState` is what a checkpoint keeps |
+| `run/` | Training runs with checkpoints: `start_run`, `resume_run`; inside, `Trainer` steps the sessions |
 | `graph/` | States as graphs for the neural network, and actions by the nodes they touch: `GraphBuilder`, `ActionTable`, `ModelInput`, `batches` |
 | `model/` | The neural network that scores actions, for networks of any size: `ActionValueNetwork`; `save_model` and `load_model` |
 
@@ -35,7 +35,9 @@ interfaces in `api.py`; `graph/`, `model/` and `run/` have no interfaces.
 | Module | Role |
 |---|---|
 | `settings.py` | Every tunable value, checked at startup; environment variables override the defaults in `defaults.toml` |
-| `engine.py` | `TrainingEngine`: the simulator client, sessions and scenario sampler of one run, opened and closed together |
+| `engine.py` | `TrainingEngine`: the simulator client, sessions and scenario sampler, opened and closed together; with `training=True` also the state and the stop signal of a run |
+| `state.py` | `TrainingState`: what a run has learned and counted, which is what a checkpoint keeps |
+| `signals.py` | `StopSignal`: Ctrl+C and SIGTERM as a request to stop |
 | `device.py` | `choose_device`: the CPU or the GPU, by the setting `DEVICE` |
 | `calibration.py` | `training calibrate`: derives the reward weights |
 | `collection.py` | `training collect`: fills the data store with episodes of the baselines |

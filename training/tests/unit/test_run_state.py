@@ -12,8 +12,8 @@ from mnetcast_training.model import ModelFileError, load_model
 from mnetcast_training.run import RunError
 from mnetcast_training.run.directory import RunDirectory
 from mnetcast_training.run.schedules import exploration_rate, largest_network
-from mnetcast_training.run.state import TrainingState
 from mnetcast_training.settings import ModelSettings, load_settings
+from mnetcast_training.state import TrainingState
 from tests.unit.memory_store import MemoryStore, random_episode
 from tests.unit.random_network import random_network
 

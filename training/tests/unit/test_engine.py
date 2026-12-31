@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import signal
 from contextlib import ExitStack
 from typing import TYPE_CHECKING
 
@@ -13,6 +14,7 @@ import mnetcast_training.engine as engine_module
 from mnetcast_training.engine import TrainingEngine
 from mnetcast_training.settings import load_settings
 from mnetcast_training.simulator import CatalogueStatus
+from mnetcast_training.simulator.errors import SimulatorUnavailableError
 from mnetcast_training.simulator.scenarios import CATALOGUE_FILENAME, ScenarioCatalogue
 from tests.unit.fake_simulator import FakeSimulator, Reply, session_info
 
@@ -23,6 +25,7 @@ if TYPE_CHECKING:
     from mnetcast_training.simulator.client import SimulatorClient
     from mnetcast_training.simulator.session import SimulatorSessions
 
+_HEALTHY = Reply({"status": "UP"})
 _STREAM: dict[str, object] = {
     "index": 0,
     "id": "s1",
@@ -75,7 +78,7 @@ def _settings(server_url: str, tmp_path: Path) -> Settings:
 
 def test_engine_samples_and_reuses_catalogued_request(tmp_path: Path) -> None:
     """Compose configured resources, persist measurements and allow explicit session reuse."""
-    with FakeSimulator(*_CREATED, _DELETED, *_CREATED, _DELETED) as server:
+    with FakeSimulator(_HEALTHY, *_CREATED, _DELETED, *_CREATED, _DELETED) as server:
         settings = _settings(server.url, tmp_path)
         with TrainingEngine(settings) as engine:
             assert engine.client.settings == settings.simulator
@@ -102,7 +105,7 @@ def test_engine_closes_session_when_caller_raises(tmp_path: Path) -> None:
         ValueError: the simulated error raised inside the session.
 
     """
-    with FakeSimulator(*_CREATED, _DELETED) as server:
+    with FakeSimulator(_HEALTHY, *_CREATED, _DELETED) as server:
         settings = _settings(server.url, tmp_path)
         with (
             TrainingEngine(settings) as engine,
@@ -116,29 +119,69 @@ def test_engine_closes_session_when_caller_raises(tmp_path: Path) -> None:
 
 def test_resources_are_only_available_while_active(tmp_path: Path) -> None:
     """Reject resource access outside the context and nested entry without disturbing the active engine."""
-    settings = load_settings()
-    engine = TrainingEngine(
-        settings.model_copy(
-            update={"paths": settings.paths.model_copy(update={"data": tmp_path / "data", "runs": tmp_path / "runs"})}
-        )
-    )
-    for resource in ("client", "sessions", "catalogue", "sampler"):
-        with pytest.raises(RuntimeError, match="only inside"):
-            getattr(engine, resource)
+    with FakeSimulator(_HEALTHY) as server:
+        engine = TrainingEngine(_settings(server.url, tmp_path))
+        for resource in ("client", "sessions", "catalogue", "sampler", "state", "stop_requested"):
+            with pytest.raises(RuntimeError, match="only inside"):
+                getattr(engine, resource)
 
-    with engine:
-        with pytest.raises(RuntimeError, match="already active"):
-            ExitStack().enter_context(engine)
-        assert engine.catalogue.entries == ()
+        with engine:
+            with pytest.raises(RuntimeError, match="already active"):
+                ExitStack().enter_context(engine)
+            assert engine.catalogue.entries == ()
 
     with pytest.raises(RuntimeError, match="only inside"):
         _ = engine.sampler
+
+
+@pytest.mark.usefixtures("one_thread")
+def test_training_prepares_a_state_and_listens_to_ctrl_c(tmp_path: Path) -> None:
+    """Take Ctrl+C as a request, and give the signal back if there was none."""
+    before = signal.getsignal(signal.SIGINT)
+    with FakeSimulator(_HEALTHY, _HEALTHY) as server:
+        settings = _settings(server.url, tmp_path)
+        with TrainingEngine(settings, training=True) as engine:
+            assert engine.state.steps == 0
+            assert not engine.stop_requested
+        assert signal.getsignal(signal.SIGINT) is before
+
+        try:
+            with TrainingEngine(settings, training=True) as engine:
+                signal.raise_signal(signal.SIGINT)
+                assert engine.stop_requested
+        finally:
+            signal.signal(signal.SIGINT, before)
+
+
+def test_other_work_leaves_ctrl_c_alone(tmp_path: Path) -> None:
+    """Interrupt the caller as usual, and prepare no network."""
+    before = signal.getsignal(signal.SIGINT)
+    with FakeSimulator(_HEALTHY) as server, TrainingEngine(_settings(server.url, tmp_path)) as engine:
+        assert signal.getsignal(signal.SIGINT) is before
+        for resource in ("state", "stop_requested"):
+            with pytest.raises(RuntimeError, match="training=True"):
+                getattr(engine, resource)
+
+
+def test_nothing_starts_without_a_simulator(tmp_path: Path) -> None:
+    """Fail before anything is written, and give the signals back."""
+    before = signal.getsignal(signal.SIGINT)
+    with FakeSimulator() as server:
+        url = server.url
+    with pytest.raises(SimulatorUnavailableError), TrainingEngine(_settings(url, tmp_path), training=True):
+        pytest.fail("engine startup should fail")
+
+    assert not list(tmp_path.iterdir())
+    assert signal.getsignal(signal.SIGINT) is before
 
 
 def test_session_startup_error_is_not_hidden_by_client_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
     """Close the client after session startup fails and preserve the original error."""
     client_closed = False
     startup_error = ValueError("session startup failed")
+
+    def skip_health_check(_client: SimulatorClient) -> None:
+        pass
 
     def fail_session_start(_sessions: SimulatorSessions) -> SimulatorSessions:
         raise startup_error
@@ -148,6 +191,7 @@ def test_session_startup_error_is_not_hidden_by_client_cleanup(monkeypatch: pyte
         client_closed = True
         raise RuntimeError
 
+    monkeypatch.setattr(engine_module.SimulatorClient, "check_health", skip_health_check)
     monkeypatch.setattr(engine_module.SimulatorSessions, "__enter__", fail_session_start)
     monkeypatch.setattr(engine_module.SimulatorClient, "close", fail_client_close)
 

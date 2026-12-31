@@ -282,8 +282,8 @@ uv run training-plot [RUN]            # draw the metrics (separate script)
 
 `training/src/mnetcast_training/`: `cli.py`, `settings.py`, `defaults.toml`, `calibration.py`, `simulator/` (client, response models,
 scenarios), `store/` (writer, reader, replay buffer), `graph/` (observation to `HeteroData`, action table), `model/`
-(network, action heads, model file), `rl/` (agent, loss, exploration, baselines), `run/` (commands, trainer, state, directory with checkpoints, schedules,
-signals; later metrics and console), `plot.py`.
+(network, action heads, model file), `rl/` (agent, loss, exploration, baselines), `run/` (commands, trainer, directory with checkpoints, schedules;
+later metrics and console), `engine.py`, `state.py` and `signals.py` (the resources, state and stop signal of a run), `plot.py`.
 
 ## Tasks
 
@@ -648,3 +648,6 @@ None.
   - **CPU threads:** 8. An update of 32 samples from all 40 networks took 0.58 s with 1 thread, 0.29 with 4, 0.23 with 8, 0.26 with 12 and 0.37 with 24; on the GPU
     0.085 s with 1 to 8 threads and 0.11 with 24.
   - **Restoring the buffer** reads every episode again: 1.2 s for the 120 collected ones. A full buffer has about 5,000, on many more networks.
+- **2026-12-31** `TrainingEngine` checks the simulator's health on entry and, with `training=True`, also owns the `StopSignal` and the new `TrainingState`
+  of a run; `start_run` and `resume_run` only open it. `state.py` and `signals.py` moved out of `run`, because the engine needs them and `run` needs the
+  engine. `training collect` uses the engine without `training=True`, so Ctrl+C still interrupts it.

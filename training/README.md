@@ -131,7 +131,7 @@ Everything a use case needs is in `mnetcast_training.simulator`. The interfaces 
 | `NetworkSession` | `observe`, `mask`, `try_action`, `step`, `reset` | a session behind the REST API |
 
 `TrainingEngine` puts the implementations together and offers both providers, as `engine.sampler` and `engine.sessions`.
-It expects a running simulator, see [Docker image](../simulator/README.md#docker-image):
+It needs a running simulator, see [Docker image](../simulator/README.md#docker-image), and checks that it answers:
 
 ```python
 from mnetcast_training.engine import TrainingEngine
@@ -186,6 +186,10 @@ avoids an ambiguous positional argument and leaves future options from silently 
 resources are available only inside the context; leaving it closes sessions before the client. The catalogue is stored at
 `PATHS__DATA/scenario-catalogue.jsonl`. Code that needs different resource ownership, such as the calibration, imports the implementations
 from their modules and puts them together itself.
+
+For a training run, `TrainingEngine(settings, training=True)` also prepares `engine.state`, which is a new network with everything
+that trains it, and takes Ctrl+C or SIGTERM as a request to stop, which `engine.stop_requested` shows. Without it, Ctrl+C
+interrupts the program as usual.
 
 ```python
 from mnetcast_training.engine import TrainingEngine

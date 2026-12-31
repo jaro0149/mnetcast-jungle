@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from mnetcast_training.settings import Settings
+    from mnetcast_training.simulator.client import SimulatorClient
 
 _USAGE_ERROR = 2
 
@@ -79,6 +80,7 @@ def test_collect_compares_the_policies_by_size(
 ) -> None:
     """Average within the size groups, and leave a group without networks empty."""
     _use_directories(monkeypatch, tmp_path)
+    _skip_health_check(monkeypatch)
     networks = tuple(
         CollectedNetwork(seed, "id", routers, {"noop": 0.0, "greedy": gain})
         for seed, routers, gain in ((0, 20, 1.0), (1, 25, 2.0), (2, 300, 6.0))
@@ -106,6 +108,7 @@ def test_collect_ends_early_without_a_traceback(
 ) -> None:
     """Exit with the reason, and say what happens to the data."""
     _use_directories(monkeypatch, tmp_path)
+    _skip_health_check(monkeypatch)
 
     def fail(*_: object, **__: object) -> None:
         raise error
@@ -177,6 +180,13 @@ def test_a_run_that_did_not_begin_cannot_be_resumed(monkeypatch: pytest.MonkeyPa
 def _use_directories(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
     monkeypatch.setenv("MNETCAST_TRAINING_PATHS__DATA", str(path / "data"))
     monkeypatch.setenv("MNETCAST_TRAINING_PATHS__RUNS", str(path / "runs"))
+
+
+def _skip_health_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    def skip(_: SimulatorClient) -> None:
+        pass
+
+    monkeypatch.setattr("mnetcast_training.simulator.client.SimulatorClient.check_health", skip)
 
 
 def _cells(line: str) -> list[str]:
