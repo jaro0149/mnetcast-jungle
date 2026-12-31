@@ -3,7 +3,7 @@
 This Python package is the starting point for training reinforcement-learning agents using the
 [simulator](../simulator/README.md). It is one component of [mnetcast-jungle](../README.md).
 It fills a data store from the simulator's [REST API](../simulator/README.md#rest-api), but the `training` command without
-arguments still prints a placeholder, and no training loop or RL algorithm is implemented yet.
+arguments still prints a placeholder. The learning algorithm exists, but no command runs it yet.
 
 Paths here are relative to this directory, `training/`, and commands are run from it.
 
@@ -99,6 +99,13 @@ The simulator ignores these variables.
 | `LEARNING__BATCH_SIZE` | `32` | Samples per update |
 | `LEARNING__MAX_BATCH_ELEMENTS` | `1000000` | Most nodes, edges and actions that the network reads at once; lower it if the GPU runs out of memory |
 | `LEARNING__UPDATES_PER_STEP` | `1.0` | Updates of the network per action carried out in any session; `0.25` is one update every four actions |
+| `LEARNING__REPLAY_CAPACITY` | `100000` | Actions kept to learn from; the oldest episodes are dropped |
+| `LEARNING__DISCOUNT` | `0.95` | How much a reward counts if it comes one action later |
+| `LEARNING__RETURN_STEPS` | `3` | Actions whose rewards are added up before the network's own estimate |
+| `LEARNING__LEARNING_RATE` | `3e-4` | Step size of the optimizer |
+| `LEARNING__HUBER_DELTA` | `1.0` | Error of a score, in units of the reward, above which the loss grows only linearly |
+| `LEARNING__MAX_GRADIENT_NORM` | `10.0` | Length that the gradient of an update is cut to |
+| `LEARNING__TARGET_RATE` | `0.005` | How far the target network moves towards the trained one after every update |
 
 ## Simulator client
 
@@ -345,6 +352,46 @@ At the end, the command prints what an episode of each policy improved on averag
 - Every run adds other networks: it continues with the seed after the highest known training seed.
 - After Ctrl+C or a failure, complete episodes are kept and the sessions are deleted.
 - The number of sessions at the same time is `SIMULATOR__PARALLEL_SESSIONS`.
+
+## Learning
+
+`mnetcast_training.rl` trains the network from stored episodes with double deep Q-learning:
+
+```python
+import numpy as np
+
+from mnetcast_training.device import choose_device
+from mnetcast_training.model import ActionValueNetwork
+from mnetcast_training.rl import DqnLearner, ReplayBuffer
+from mnetcast_training.settings import load_settings
+from mnetcast_training.store import open_store
+
+settings = load_settings()
+store = open_store(settings.paths.data)  # filled by "training collect"
+buffer = ReplayBuffer(store, settings.learning, settings.reward)
+for scenario_id in store.scenario_ids:
+    for episode_id in store.episode_ids(scenario_id):
+        buffer.add(scenario_id, episode_id)
+
+network = ActionValueNetwork(settings.model).to(choose_device(settings.device))
+learner = DqnLearner(network, settings.learning)
+random = np.random.default_rng(1)
+for _ in range(10):
+    print(learner.update(buffer.sample(settings.learning.batch_size, random)))
+```
+
+1. **Sample.** The buffer draws a network and then one of the actions stored for it, so networks with many steps do not count more than others.
+2. **Target.** The score of an action should be what it and the next actions earned (`LEARNING__RETURN_STEPS` together), plus the best
+   score in the state after them. Each later step counts `LEARNING__DISCOUNT` times as much as the one before. If the policy ended the episode,
+   nothing follows; if the episode was only cut off, its last state still counts.
+3. **Two networks.** The trained network chooses that best action, and the *target network* rates it. One network alone would choose the action
+   that it overrates most. The target network follows the trained one slowly, by `LEARNING__TARGET_RATE` per update.
+4. **Update.** Most actions change the reward by about 0.01, but a few by more than 100. Errors above `LEARNING__HUBER_DELTA` therefore
+   count only linearly, and the gradient is cut to `LEARNING__MAX_GRADIENT_NORM`.
+
+The reward weights are applied when the buffer reads an episode, so new weights also apply to old data. The buffer is in memory, and drops its
+oldest episodes above `LEARNING__REPLAY_CAPACITY` actions. 100,000 take about 5 GB with networks like those of `training collect`.
+`UpdateSchedule` says how many updates are due after actions in the simulator, for any `LEARNING__UPDATES_PER_STEP`.
 
 ## Reward weights
 

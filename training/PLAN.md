@@ -3,7 +3,7 @@
 The shared memory of the training work. It says what is decided, what is done and what comes next, so that any agent
 can continue without the earlier conversation.
 
-**Now:** dependencies, settings, the simulator client, the scenario sampler, calibrated reward weights with the `training calibrate` command, the data store, `training collect` with the baseline policies, the graphs and action tables, the network that scores actions, batches limited by size, the choice of CPU or GPU, and the `TrainingEngine` resource facade are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T4.1.
+**Now:** dependencies, settings, the simulator client, the scenario sampler, calibrated reward weights with the `training calibrate` command, the data store, `training collect` with the baseline policies, the graphs and action tables, the network that scores actions, batches limited by size, the choice of CPU or GPU, the replay buffer and the DQN learner, and the `TrainingEngine` resource facade are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T4.2.
 
 ## How to use this file
 
@@ -140,6 +140,7 @@ algorithm. PPO learns only from data its current policy produced, so it would th
 - Updates per simulator step are a setting; start with one update of 32 samples. A step is one action carried out in one
   session, so 8 sessions that each take a step count as 8. Fractions are allowed: 0.25 is one update every four steps. The
   learner carries the remainder over, so that the ratio holds over time.
+- Samples: draw a network first and then one of its stored actions, so that networks with more steps do not count more.
 - Exploration: with probability ε, pick an action **type** uniformly, then an allowed action of that type. Picking
   uniformly among all actions would choose `MoveRendezvousPoint` most of the time, because most actions are of that type.
 - Training on stored data only (T6.1) adds a conservative (CQL) penalty against overrating actions the data lacks.
@@ -298,7 +299,7 @@ console), `plot.py`.
 | T3.1 | Graph building | T2.1 | done |
 | T3.2 | Network | T3.1 | done |
 | T3.3 | Device handling and batching | T3.2 | done |
-| T4.1 | DQN learner and replay buffer | T3.3 | todo |
+| T4.1 | DQN learner and replay buffer | T3.3 | done |
 | T4.2 | Trainer, checkpoints, suspend and resume | T4.1, T2.2 | todo |
 | T4.3 | CLI and console output | T4.2 | todo |
 | T5.1 | Metrics and plots | T4.3 | todo |
@@ -367,7 +368,7 @@ renumbering routers only renumbers the scores, and that gradients reach every pa
 `updates_per_step` give the right number of updates, and the learner overfits a
 small stored data set.
 
-**T4.2 Trainer, checkpoints, suspend and resume.** As in D6.
+**T4.2 Trainer, checkpoints, suspend and resume.** As in D6. Includes the policy that explores with the network (D2).
 *Done when* a test shows that training on stored data for N updates equals N/2, save, load, N/2 on the CPU, and a real
 Ctrl+C under `uv run` followed by `resume` continues the counters without leaving sessions behind.
 *Also update:* new skill `resume-training`.
@@ -615,3 +616,17 @@ None.
   128 such states with gradients do not fit at width 128, so there the limit is needed.
   Actions count too, unlike in the first version of D3, because scoring all of them for the target needs memory as well. The gradients of split batches add up
   to those of the whole one, so an update larger than the limit can be split.
+- **2026-12-30** T4.1 done: `ReplayBuffer`, `DqnLearner` and `UpdateSchedule` in `rl/`. The buffer keeps whole episodes in memory and builds graphs when it
+  draws; its list of episode ids is enough to restore it. New settings, not tuned yet: discount 0.95, 3-step returns, learning rate 3e-4, Huber delta 1,
+  gradient norm 10, target rate 0.005 and capacity 100,000 steps. The policy that explores with the network is left to T4.2, because it depends on how
+  the trainer steps its sessions.
+  - **Rewards are very uneven.** Of 800 random actions the middle half earned between -0.04 and +0.02, but the extremes were -208 and +108; hence the Huber loss.
+  - **Speed** with 32 samples from all 40 networks: 20 ms to draw them and 61 ms to update, on the RTX 5080, with 0.6 GiB at most. That is about 12 updates per
+    second, not the 36 of the prototype, which left out building and joining the graphs. With one update per step the learner is therefore
+    slower than 8 sessions up to 524 routers (55 steps/s). Building the samples in the background would save up to a third.
+  - **Learning works:** on two networks (120 steps) the mean loss fell from 0.016 to 0.005 between the first and second 200 updates; the unit test learns
+    two episodes by heart.
+  - **To watch:** on all 40 networks, the mean score rose from 0.45 to 2.4 within 600 updates, while the stored actions earned -0.13 on average (discounted). Good actions
+    are worth more than the stored ones, so some rise is right, but overrating actions that the data lacks looks the same. New
+    episodes should correct that in a run; training on stored data only needs the CQL penalty of T6.1.
+  - **CPU threads:** with the default of 24 threads, the tests' small networks learned about 10 times slower than with one. The trainer should set the number.

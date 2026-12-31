@@ -84,6 +84,8 @@ def test_environment_wins_over_env_file_and_defaults(monkeypatch: pytest.MonkeyP
         ("LEARNING__UPDATES_PER_STEP", "0", "learning.updates_per_step"),
         ("LEARNING__UPDATES_PER_STEP", "inf", "learning.updates_per_step"),
         ("LEARNING__MAX_BATCH_ELEMENTS", "0", "learning.max_batch_elements"),
+        ("LEARNING__DISCOUNT", "1", "learning.discount"),
+        ("LEARNING__TARGET_RATE", "0", "learning.target_rate"),
         ("DEVICE", "tpu", "device"),
         ("SIMULATOR__URL", "localhost", "simulator.url"),
         ("SCENARIOS__MEAN_INTERFACE_LOAD", "0", "scenarios.mean_interface_load"),

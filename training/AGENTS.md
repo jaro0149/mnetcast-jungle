@@ -1,7 +1,7 @@
 # Training
 
 Python component for developing reinforcement-learning agents against the multicast network simulator. It can collect
-data and score actions with a neural network, but nothing trains that network yet. `README.md` in this directory covers
+data, score actions with a neural network and train that network on stored data, but no command trains it yet. `README.md` in this directory covers
 setup, settings and how to use each part.
 
 ## Layout
@@ -25,7 +25,7 @@ interfaces in `api.py`; `graph/` and `model/` have only classes.
 |---|---|
 | `simulator/` | The only access to the simulator, over its REST API: `SessionProvider`, `ScenarioProvider`, `NetworkSession` |
 | `store/` | Scenarios and episodes on disk, to train any later network on: `DataStore`, `EpisodeRecorder` |
-| `rl/` | What chooses actions and what they earn: `Policy`, the baselines that learn nothing, `improvement` |
+| `rl/` | What chooses actions, what they earn, and learning from it: `Policy` and the baselines, `ReplayBuffer`, `DqnLearner` |
 | `graph/` | States as graphs for the neural network, and actions by the nodes they touch: `GraphBuilder`, `ActionTable`, `ModelInput`, `batches` |
 | `model/` | The neural network that scores actions, for networks of any size: `ActionValueNetwork` |
 

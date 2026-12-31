@@ -204,6 +204,23 @@ class LearningSettings(Section):
     updates_per_step: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(
         description="Updates per action carried out in any session; 0.25 = one update every four actions"
     )
+    replay_capacity: PositiveInt = Field(description="Actions kept to learn from; the oldest episodes are dropped")
+    discount: Annotated[float, Field(ge=0, lt=1)] = Field(
+        description="How much a reward counts if it comes one action later"
+    )
+    return_steps: PositiveInt = Field(
+        description="Actions whose rewards are added up before the network's own estimate"
+    )
+    learning_rate: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(description="Step size of the optimizer")
+    huber_delta: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(
+        description="Error of a score, in units of the reward, above which the loss grows only linearly"
+    )
+    max_gradient_norm: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(
+        description="Length that the gradient of an update is cut to"
+    )
+    target_rate: Annotated[float, Field(gt=0, le=1)] = Field(
+        description="How far the target network moves towards the trained one after every update"
+    )
 
 
 class Settings(BaseSettings):
