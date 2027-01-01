@@ -19,7 +19,7 @@ from mnetcast_training.simulator.api import (
     ScenarioSplit,
     SessionProvider,
 )
-from mnetcast_training.simulator.errors import ScenarioSamplingError, SimulatorError
+from mnetcast_training.simulator.errors import ScenarioSamplingError, SimulatorError, SimulatorUnavailableError
 from mnetcast_training.simulator.models import (
     ActionMask,
     ActionSpace,
@@ -66,6 +66,7 @@ __all__ = [
     "SessionInfo",
     "SessionProvider",
     "SimulatorError",
+    "SimulatorUnavailableError",
     "State",
     "StateRequest",
     "Stream",

@@ -85,6 +85,11 @@ class RunDirectory:
         """What the run is called on the command line."""
         return self._path.name
 
+    @property
+    def log(self) -> Path:
+        """Where the command writes what it shows."""
+        return self._path / "train.log"
+
     @contextmanager
     def locked(self) -> Generator[None]:
         """Keep other processes from continuing the run during a ``with`` block.

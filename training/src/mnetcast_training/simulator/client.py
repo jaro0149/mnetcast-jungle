@@ -381,7 +381,9 @@ def _failure(call: str, error: httpx.TransportError) -> SimulatorError:
 
     """
     if isinstance(error, httpx.ConnectError | httpx.ConnectTimeout):
-        return SimulatorUnavailableError(f"{call}: cannot connect to the simulator ({error}); is it running?")
+        return SimulatorUnavailableError(
+            f"{call}: cannot connect to the simulator at {error.request.url.netloc.decode()} ({error}); is it running?"
+        )
     if isinstance(error, httpx.TimeoutException):
         return SimulatorTimeoutError(f"{call}: no answer from the simulator in time")
     return SimulatorConnectionLostError(f"{call}: the connection broke before the answer ({error})")

@@ -20,6 +20,7 @@ import torch
 from mnetcast_training.graph import GraphBuilder, ModelInput
 from mnetcast_training.rl import improvement
 from mnetcast_training.run.schedules import exploration_rate, largest_network
+from mnetcast_training.run.speed import SpeedMeter
 from mnetcast_training.simulator import ScenarioSamplingError, SimulatorError, next_seed
 from mnetcast_training.store import EpisodeRecorder, StaticNetwork
 
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
 
     from mnetcast_training.engine import TrainingState
     from mnetcast_training.rl import UpdateResult
+    from mnetcast_training.run.speed import Speed
     from mnetcast_training.simulator import CatalogueEntry, NetworkSession, ScenarioProvider
     from mnetcast_training.store import DataStore
 
@@ -44,9 +46,12 @@ class EpisodeReport(NamedTuple):
         updates: the updates so far.
         routers: the size of the episode's network.
         length: the actions of the episode.
-        improvement: what they earned together.
+        reward: of the state at its end.
+        improvement: what its actions earned together.
         exploration_rate: the current share of random actions.
-        loss: of the latest update since the run was started or resumed, if there was one.
+        latest: the latest update since the run was started or resumed, if there was one.
+        speed: of the last while.
+        seconds_to_checkpoint: until the next one is due.
 
     """
 
@@ -55,9 +60,12 @@ class EpisodeReport(NamedTuple):
     updates: int
     routers: int
     length: int
+    reward: float
     improvement: float
     exploration_rate: float
-    loss: float | None
+    latest: UpdateResult | None
+    speed: Speed
+    seconds_to_checkpoint: float
 
 
 class _Question(NamedTuple):
@@ -76,6 +84,7 @@ class _EpisodeStored(NamedTuple):
     episode_id: str
     routers: int
     length: int
+    reward: float
     improvement: float
 
 
@@ -123,6 +132,8 @@ class Trainer:
         self._due_updates = 0
         self._failure: Exception | None = None
         self._latest: UpdateResult | None = None
+        self._speed = SpeedMeter(self._settings.run.speed_seconds, state.steps, state.updates)
+        self._saved = time.monotonic()
 
     def run(
         self, *, stopped: Callable[[], bool], save: Callable[[], None], report: Callable[[EpisodeReport], None]
@@ -156,7 +167,6 @@ class Trainer:
         save: Callable[[], None],
         report: Callable[[EpisodeReport], None],
     ) -> None:
-        saved = time.monotonic()
         while not (stopped() or self._state.finished or self._failure):
             while self._open_sessions < self._settings.simulator.parallel_sessions:
                 self._open_session(workers)
@@ -164,9 +174,12 @@ class Trainer:
             self._note_events(report)
             self._answer()
             self._update()
-            if time.monotonic() - saved >= self._settings.run.checkpoint_seconds:
+            if not self._seconds_to_checkpoint():
                 save()
-                saved = time.monotonic()
+                self._saved = time.monotonic()
+
+    def _seconds_to_checkpoint(self) -> float:
+        return max(0.0, self._saved + self._settings.run.checkpoint_seconds - time.monotonic())
 
     def _open_session(self, workers: ThreadPoolExecutor) -> None:
         ceiling = largest_network(self._settings.curriculum, self._settings.scenarios, self._state.steps)
@@ -177,7 +190,8 @@ class Trainer:
 
     def _receive(self) -> None:
         """Wait for a message, and take those that are there too."""
-        messages = [self._messages.get()]
+        with self._speed.waiting():
+            messages = [self._messages.get()]
         with suppress(Empty):
             while True:
                 messages.append(self._messages.get_nowait())
@@ -217,9 +231,12 @@ class Trainer:
                     updates=state.updates,
                     routers=message.routers,
                     length=message.length,
+                    reward=message.reward,
                     improvement=message.improvement,
                     exploration_rate=exploration_rate(self._settings.exploration, state.steps),
-                    loss=self._latest.loss if self._latest else None,
+                    latest=self._latest,
+                    speed=self._speed.measure(state.steps, state.updates),
+                    seconds_to_checkpoint=self._seconds_to_checkpoint(),
                 )
             )
         else:
@@ -288,5 +305,5 @@ class Trainer:
                 )
                 episode_id = self._store.add_episode(scenario_id, episode)
                 self._messages.put(
-                    _EpisodeStored(scenario_id, episode_id, session.info.routers, recorder.length, earned)
+                    _EpisodeStored(scenario_id, episode_id, session.info.routers, recorder.length, reward.total, earned)
                 )

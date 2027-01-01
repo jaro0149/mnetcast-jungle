@@ -3,9 +3,51 @@
 This Python package trains reinforcement-learning agents using the
 [simulator](../simulator/README.md). It is one component of [mnetcast-jungle](../README.md).
 It lets a neural network act in the simulator over its [REST API](../simulator/README.md#rest-api) and trains it with what
-happens there, see [Training runs](#training-runs).
+happens there, see [Training runs](#training-runs). To try it, follow [First training run](#first-training-run).
 
 Paths here are relative to this directory, `training/`, and commands are run from it.
+
+## First training run
+
+You need Linux or macOS, Docker and `uv`. A GPU is used if there is one.
+
+1. Start the simulator, from the root of the repository. 1 GB of heap is enough for networks of about 120 routers; give it more for a full
+   run, such as `-Xmx48g` for networks of up to 500:
+
+   ```shell
+   docker build -t mnetcast-simulator simulator
+   docker run --rm -d --name mnetcast-simulator -p 127.0.0.1:8080:8080 -e JAVA_TOOL_OPTIONS=-Xmx8g mnetcast-simulator
+   ```
+
+2. Start training, from `training/`. The first time, this also installs Python and the packages. Networks have up to 64 routers at first and grow later:
+
+   ```shell
+   uv run training train
+   ```
+
+   It shows what it works with, and then a line per episode:
+
+   ```
+   Run 20270101-081823-607668 started
+     device:    cuda (NVIDIA GeForce RTX 5080 Laptop GPU)
+     simulator: http://127.0.0.1:8080/, 8 sessions
+     networks:  12 to 500 routers, small ones first
+     steps:     0 of 200000, updates begin after 1000
+     files:     runs/20270101-081823-607668
+   ...
+   step 1540, episode 73, update 532: 19 routers, reward -9.04, improvement -0.24, exploration 0.97, loss 0.416, mean score -0.04
+   ⠋ ━━━━━━━━━━━━━━━━ 1540/200000 steps, 12.8 steps/s, 12.2 updates/s, 1% waiting for the simulator, checkpoint in 0:09:48, about 4:18:09 left
+   ```
+
+3. Press Ctrl+C once. The run is suspended, and the command that continues it is printed:
+
+   ```shell
+   uv run training resume
+   ```
+
+4. Stop the simulator with `docker stop mnetcast-simulator`.
+
+[Training runs](#training-runs) explains the output, the files and what happens inside. If something is missing, such as the simulator, the command says so.
 
 ## Setup and checks
 
@@ -36,7 +78,7 @@ switches the environment back to the default build:
 
 ```shell
 uv sync --locked --extra cpu
-uv run --extra cpu training
+uv run --extra cpu training train
 ```
 
 ## Settings
@@ -117,6 +159,7 @@ The simulator ignores these variables.
 | `RUN__WARMUP_STEPS` | `1000` | Actions before the first update |
 | `RUN__CPU_THREADS` | `8` | Threads that PyTorch calculates with on the CPU |
 | `RUN__CHECKPOINT_SECONDS`, `RUN__CHECKPOINTS_KEPT` | `600.0`, `3` | Time between checkpoints, and how many of the latest are kept |
+| `RUN__SPEED_SECONDS` | `60.0` | Time over which the speed that the console shows is averaged |
 | `RUN__REPEATED_SIGNAL_SECONDS` | `1.0` | Time after the first Ctrl+C in which another one counts as the same key press, because `uv run` may deliver it twice |
 
 ## Simulator client
@@ -430,6 +473,21 @@ uv run training resume <run>     # continue another one
 3. Every episode goes to the data store and from there to the replay buffer. After `RUN__WARMUP_STEPS` actions, every action earns
    `LEARNING__UPDATES_PER_STEP` updates. The sessions wait for them if they take longer than the simulator.
 
+**Output.** Progress goes to stderr, and the last lines, which say how the run ended, to stdout. In a terminal, the speed is in a bar at the
+bottom; otherwise it is at the end of each line. `train.log` gets every line, with the time.
+
+| Shown | Meaning |
+|---|---|
+| `step`, `episode`, `update` | Actions, episodes and updates of the network so far, in all sessions together |
+| `routers` | Size of the episode's network |
+| `reward` | Of the state at the end of the episode; 0 would be perfect. It depends much on the network |
+| `improvement` | How much better the episode's actions made the reward, the cost of the changes included; above 0 is good |
+| `exploration` | Share of random actions. While it is high, the improvement says little about the network |
+| `loss`, `mean score` | Of the latest update: how wrong the scores were, and their average. A score that keeps growing while the improvement does not is a bad sign |
+| `steps/s`, `updates/s` | Speed over the last `RUN__SPEED_SECONDS` |
+| `waiting for the simulator` | Share of that time in which training had nothing to do. If it is high, the simulator limits the speed, otherwise the updates do |
+| `checkpoint in`, `left` | Time to the next checkpoint, and to the end of the run at the current speed; larger networks will be slower |
+
 **Suspend.** Ctrl+C or SIGTERM lets every session finish its current step, stores the open episodes as far as they went, deletes the
 sessions, writes a checkpoint and prints the command that resumes the run. If a network is just being created, this waits for it. A second Ctrl+C
 stops at once: the run goes on from its last checkpoint, and the next command deletes the sessions. A failure of the simulator suspends the run too.
@@ -444,6 +502,7 @@ runs/<run>/                    named after the time it was started (UTC)
   settings.json                the settings, to read
   checkpoints/step-<n>.pt      the latest checkpoints
   model.pt                     only the network, for `load_model`
+  train.log                    what the command showed, with times
 ```
 
 One process at a time can work on a run.

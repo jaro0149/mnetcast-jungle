@@ -253,6 +253,7 @@ class RunSettings(Section):
     cpu_threads: PositiveInt = Field(description="Threads that PyTorch calculates with on the CPU")
     checkpoint_seconds: PositiveFloat = Field(description="Time between checkpoints")
     checkpoints_kept: PositiveInt = Field(description="Latest checkpoints that are not deleted")
+    speed_seconds: PositiveFloat = Field(description="Time over which the shown speed is averaged")
     repeated_signal_seconds: NonNegativeFloat = Field(
         description="Time after the first Ctrl+C in which another one is taken for the same key press"
     )

@@ -10,9 +10,9 @@ from typing import TYPE_CHECKING
 from rich.console import Console
 from rich.table import Table
 
+from mnetcast_training.cli.common import explain, settings_or_exit
 from mnetcast_training.engine import TrainingEngine
 from mnetcast_training.preparation import collect_episodes, size_groups
-from mnetcast_training.settings import load_settings
 from mnetcast_training.simulator import ScenarioSamplingError, SimulatorError, next_seed
 from mnetcast_training.store import StoreError, open_store
 
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 def collect() -> None:
     """Store episodes and compare the policies; progress goes to stderr."""
-    settings = load_settings()
+    settings = settings_or_exit()
     progress = Console(stderr=True)
 
     def report(network: CollectedNetwork) -> None:
@@ -42,7 +42,7 @@ def collect() -> None:
                 report=report,
             )
     except (SimulatorError, ScenarioSamplingError, StoreError) as error:
-        sys.exit(f"Collection failed, complete episodes are kept: {error}")
+        sys.exit(f"Collection failed, complete episodes are kept: {explain(error)}")
     except KeyboardInterrupt:
         sys.exit("Collection stopped, complete episodes are kept")
     Console().print(_comparison(collected, settings))

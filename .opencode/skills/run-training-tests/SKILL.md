@@ -13,5 +13,6 @@ Run from `training/`:
 Unit tests are in `tests/unit/` and need nothing else running. Component tests are in `tests/component/` and are left out
 unless `-m component` is given, even when their path is. They need Docker: they build the simulator's image from the
 current sources, start it on a free port with Testcontainers and remove it afterwards. Run them after changing the simulator client or the simulator's API. The first run builds the image and takes longer.
+`tests/component/test_run.py` runs the real commands with `uv run`, also with Ctrl+C: run it after changing `cli/`, `run/` or `engine/`.
 
 The `dev` group is optional; the explicit `--group dev` includes pytest for each invocation.

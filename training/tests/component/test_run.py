@@ -72,6 +72,8 @@ def test_a_run_goes_on_after_ctrl_c(client: SimulatorClient, tmp_path: Path, env
         output = _rest(process)
     assert process.returncode == 0, output
     assert "keeps its own values of: run.steps" in output
+    assert "device:    cpu" in output
+    assert "waiting for the simulator" in output
     first = _numbers(PROGRESS, output)
     assert first[0] > steps
     assert first[1] == episodes + 1

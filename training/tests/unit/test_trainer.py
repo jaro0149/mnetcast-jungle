@@ -138,7 +138,14 @@ def test_a_run_trains_until_it_has_its_steps(tmp_path: Path) -> None:
     assert run.scenarios.open_now == 0
     assert sorted(run.scenarios.opened) == list(range(7, 7 + len(run.scenarios.opened)))
     assert run.reports[-1].steps == state.steps
-    assert run.reports[-1].loss is not None
+    last = run.reports[-1]
+    assert last.latest is not None
+    assert last.speed.steps_per_second > 0
+    assert 0 <= last.speed.waiting_share <= 1
+    session = _Session()
+    session.version = last.length
+    assert last.reward == session.reward().total
+    assert 0 < last.seconds_to_checkpoint <= run.settings.run.checkpoint_seconds
     assert {episode.info.policy for episode in episodes} == {"dqn"}
     assert all(episode.info.truncated for episode in episodes)
     assert {episode.info.model_version for episode in episodes} >= {"test:0"}

@@ -9,12 +9,37 @@ from mnetcast_training.engine import TrainingEngine
 from mnetcast_training.run.directory import RunDirectory, RunError
 from mnetcast_training.run.trainer import Trainer
 from mnetcast_training.store import open_store
+from mnetcast_training.utils.device import describe_device
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
     from mnetcast_training.run.trainer import EpisodeReport
     from mnetcast_training.settings import Settings
+
+
+class RunStart(NamedTuple):
+    """A run that begins to train, and can be resumed from now on.
+
+    Attributes:
+        name: of the run.
+        settings: of the run.
+        device: where the network is trained, in words.
+        log: the file for what the command shows.
+        resumed: whether it goes on from a checkpoint.
+        steps: the actions so far.
+        ignored: the settings whose current values differ from those of the run.
+
+    """
+
+    name: str
+    settings: Settings
+    device: str
+    log: Path
+    resumed: bool
+    steps: int
+    ignored: tuple[str, ...] = ()
 
 
 class RunOutcome(NamedTuple):
@@ -37,13 +62,13 @@ class RunOutcome(NamedTuple):
 
 
 def start_run(
-    settings: Settings, *, begin: Callable[[str], None], report: Callable[[EpisodeReport], None]
+    settings: Settings, *, begin: Callable[[RunStart], None], report: Callable[[EpisodeReport], None]
 ) -> RunOutcome:
     """Train a new network until the run is finished, or suspended by Ctrl+C.
 
     Args:
         settings: of the run.
-        begin: called with the name of the run, as soon as it can be resumed.
+        begin: called as soon as the run can be resumed.
         report: called after every episode.
 
     Returns:
@@ -55,7 +80,7 @@ def start_run(
         run = RunDirectory.create(settings.paths.runs, settings)
         with run.locked():
             run.save(engine.state)
-            begin(run.name)
+            begin(_start(run, engine))
             return _train(run, engine, report)
 
 
@@ -63,7 +88,7 @@ def resume_run(
     current: Settings,
     name: str | None,
     *,
-    begin: Callable[[str, tuple[str, ...]], None],
+    begin: Callable[[RunStart], None],
     report: Callable[[EpisodeReport], None],
 ) -> RunOutcome:
     """Go on with a run from its latest checkpoint, with the settings it was started with.
@@ -71,7 +96,7 @@ def resume_run(
     Args:
         current: the settings of this process, which only say where the runs are.
         name: the run, or None for the one started last.
-        begin: called with the name of the run, and the settings whose current values are ignored.
+        begin: called before the first action.
         report: called after every episode.
 
     Returns:
@@ -89,8 +114,14 @@ def resume_run(
             if engine.state.finished:
                 message = f"Run {run.name} is finished: it has all its {settings.run.steps} steps"
                 raise RunError(message)
-            begin(run.name, _different(current.model_dump(mode="json"), settings.model_dump(mode="json")))
+            ignored = _different(current.model_dump(mode="json"), settings.model_dump(mode="json"))
+            begin(_start(run, engine)._replace(resumed=True, ignored=ignored))
             return _train(run, engine, report)
+
+
+def _start(run: RunDirectory, engine: TrainingEngine) -> RunStart:
+    device = describe_device(next(engine.state.network.parameters()).device)
+    return RunStart(run.name, engine.settings, device, run.log, resumed=False, steps=engine.state.steps)
 
 
 def _train(run: RunDirectory, engine: TrainingEngine, report: Callable[[EpisodeReport], None]) -> RunOutcome:

@@ -3,7 +3,7 @@
 The shared memory of the training work. It says what is decided, what is done and what comes next, so that any agent
 can continue without the earlier conversation.
 
-**Now:** dependencies, settings, the simulator client, the scenario sampler, calibrated reward weights with the `training calibrate` command, the data store, `training collect` with the baseline policies, the graphs and action tables, the network that scores actions, batches limited by size, the choice of CPU or GPU, the replay buffer and the DQN learner, the `TrainingEngine` resource facade, and training runs with checkpoints that Ctrl+C suspends (`training train`, `training resume`) are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T4.3.
+**Now:** dependencies, settings, the simulator client, the scenario sampler, calibrated reward weights with the `training calibrate` command, the data store, `training collect` with the baseline policies, the graphs and action tables, the network that scores actions, batches limited by size, the choice of CPU or GPU, the replay buffer and the DQN learner, the `TrainingEngine` resource facade, and training runs with checkpoints that Ctrl+C suspends (`training train`, `training resume`), which show and log their progress, are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T5.1.
 
 ## How to use this file
 
@@ -284,7 +284,7 @@ uv run training-plot [RUN]            # draw the metrics (separate script)
 models, scenarios), `store/` (writer, reader), `graph/` (observation to `HeteroData`, action table), `model/` (network, action
 heads, model file), `rl/` (agent, loss, replay buffer, exploration, baselines), `engine/` (resources and state of a run), `run/` (commands, trainer,
 directory with checkpoints, schedules; later metrics and console), `preparation/` (calibration, collection), `cli/` (one module per command
-or related ones), `plot.py`.
+or related ones, the display of a run, errors), `plot.py`.
 
 ## Tasks
 
@@ -304,7 +304,7 @@ or related ones), `plot.py`.
 | T3.3 | Device handling and batching | T3.2 | done |
 | T4.1 | DQN learner and replay buffer | T3.3 | done |
 | T4.2 | Trainer, checkpoints, suspend and resume | T4.1, T2.2 | done |
-| T4.3 | CLI and console output | T4.2 | todo |
+| T4.3 | CLI and console output | T4.2 | done |
 | T5.1 | Metrics and plots | T4.3 | todo |
 | T5.2 | Evaluation and first real run on small networks | T5.1 | todo |
 | T5.3 | Networks up to 500 routers | T5.2 | todo |
@@ -654,3 +654,13 @@ None.
   engine. `training collect` uses the engine without `training=True`, so Ctrl+C still interrupts it.
 - **2026-12-31** The root modules are grouped into `cli/`, `engine/`, `preparation/` and `utils/`; only `settings.py` and `defaults.toml` stay at the root.
   `next_seed` moved to `simulator`, so that `run` does not depend on `preparation`. Imports between packages go one way, see `AGENTS.md`.
+- **2027-01-01** T4.3 done: `RunDisplay` in `cli/` prints what the run works with and a line per episode, with a bar for the speed in a terminal, and writes all of it to
+  `train.log`. `EpisodeReport` also has the reward, the latest update, the speed from `SpeedMeter` and the time to the next checkpoint, so T5.1 can write it to `metrics.jsonl`.
+  - **Trial on a fresh checkout** with the default settings and only the container started: trained on the GPU, Ctrl+C took 1.8 s, `resume` went on from
+    1,385 steps and 385 updates, and no session was left.
+  - **The updates limit the speed**, not the simulator: with networks up to 64 routers, 12.8 steps and 12.2 updates per second, and 1 % of the time waiting for the simulator.
+  - **Clear errors:** a simulator that does not run, no run to resume, wrong settings and a missing GPU end every command with what to do, without a traceback.
+  - **Reports come in bursts,** up to 12 s apart, because the 8 sessions run in step. The bar moves only with them.
+  - **Left as it is:** PyTorch Geometric prints a `FutureWarning` about `torch.jit.script` at every start. Python 3.14 causes it, and it is harmless.
+  - New setting `RUN__SPEED_SECONDS`. The rules had no "Status" section any more; they got one about console output instead.
+  - `pretrain`, `evaluate` and `training-plot` from D9 belong to T6.1, T5.2 and T5.1.

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import tomllib
 from typing import TYPE_CHECKING
 
@@ -10,9 +11,12 @@ import pytest
 
 from mnetcast_training.cli import main
 from mnetcast_training.preparation import CalibratedRewards, CalibrationError, CollectedNetwork, Measurement, SizeGroup
-from mnetcast_training.run import EpisodeReport, RunOutcome
+from mnetcast_training.rl import UpdateResult
+from mnetcast_training.run import EpisodeReport, RunOutcome, RunStart, Speed
 from mnetcast_training.settings import RewardShareSettings, load_settings
 from mnetcast_training.simulator.errors import SimulatorError, SimulatorUnavailableError
+from mnetcast_training.utils.device import DeviceError
+from tests.unit.fake_simulator import FakeSimulator
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -22,6 +26,7 @@ if TYPE_CHECKING:
     from mnetcast_training.simulator.client import SimulatorClient
 
 _USAGE_ERROR = 2
+_ESCAPE_SEQUENCE = re.compile(r"\x1b\[[?\d;]*[A-Za-z]")
 
 
 def test_a_missing_command_is_an_error_with_help(capsys: pytest.CaptureFixture[str]) -> None:
@@ -118,15 +123,40 @@ def test_collect_ends_early_without_a_traceback(
         main(["collect"])
 
 
-def test_train_tells_how_to_resume(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    """Print a line per episode, and the command that continues a suspended run."""
-    episode = EpisodeReport(
-        steps=20, episodes=1, updates=3, routers=34, length=20, improvement=1.5, exploration_rate=0.9, loss=None
+def _start(path: Path) -> RunStart:
+    return RunStart("today", load_settings(), "cpu", path / "train.log", resumed=False, steps=0)
+
+
+def _episode(latest: UpdateResult | None) -> EpisodeReport:
+    return EpisodeReport(
+        steps=20,
+        episodes=1,
+        updates=3,
+        routers=34,
+        length=20,
+        reward=-2.5,
+        improvement=1.5,
+        exploration_rate=0.9,
+        latest=latest,
+        speed=Speed(10.0, 2.5, 0.25),
+        seconds_to_checkpoint=90,
     )
 
-    def start(_: Settings, *, begin: Callable[[str], None], report: Callable[[EpisodeReport], None]) -> RunOutcome:
-        begin("today")
-        report(episode)
+
+@pytest.mark.parametrize("terminal", [False, True])
+def test_train_shows_the_run_and_how_to_resume(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, *, terminal: bool
+) -> None:
+    """Print a line per episode and the command that continues the run; the speed is in the line or in the bar."""
+    for variable, value in (("TTY_COMPATIBLE", str(int(terminal))), ("NO_COLOR", "1"), ("COLUMNS", "200")):
+        monkeypatch.setenv(variable, value)
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+
+    def start(_: Settings, *, begin: Callable[[RunStart], None], report: Callable[[EpisodeReport], None]) -> RunOutcome:
+        begin(_start(tmp_path))
+        report(_episode(None))
+        report(_episode(UpdateResult(loss=0.01234, mean_score=0.5, mean_target=0.0, gradient_norm=1.0)))
         return RunOutcome("today", finished=False, steps=20, episodes=1, updates=3)
 
     monkeypatch.setattr("mnetcast_training.cli.train.start_run", start)
@@ -134,46 +164,90 @@ def test_train_tells_how_to_resume(monkeypatch: pytest.MonkeyPatch, capsys: pyte
     main(["train"])
 
     output = capsys.readouterr()
-    assert "step 20, episode 1, update 3: 34 routers, improvement +1.50, exploration 0.90, loss -" in output.err
+    shown = _ESCAPE_SEQUENCE.sub("", output.err)
+    results = (
+        "step 20, episode 1, update 3: 34 routers, reward -2.50, improvement +1.50, exploration 0.90, "
+        "loss 0.0123, mean score +0.50"
+    )
+    speed = "10.0 steps/s, 2.5 updates/s, 25% waiting for the simulator, checkpoint in 0:01:30, about 5:33:18 left"
+    log = (tmp_path / "train.log").read_text(encoding="utf-8")
+    assert f"{results}; {speed}\n" in log
+    assert "no update yet" in log
+    assert "Run today suspended: 20 steps" in log
+    assert "device:    cpu" in shown
+    assert results in shown
+    assert (f"{results}; {speed}" in shown) is not terminal
+    assert (f"20/200000 steps, {speed}" in shown) is terminal
     assert output.out.splitlines()[-1] == "Resume it: uv run training resume today"
 
 
 @pytest.mark.parametrize("arguments", [["resume"], ["resume", "today"]])
 def test_resume_names_ignored_settings_and_failures(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], arguments: list[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, arguments: list[str]
 ) -> None:
     """Say that the run keeps its own values, and how to go on after the simulator failed."""
 
-    def resume(
-        _: Settings, run: str | None, *, begin: Callable[[str, tuple[str, ...]], None], report: object
-    ) -> RunOutcome:
+    def resume(_: Settings, run: str | None, *, begin: Callable[[RunStart], None], report: object) -> RunOutcome:
         assert run == (arguments[1] if len(arguments) > 1 else None)
         assert report
-        begin("today", ("model.layers",))
+        begin(_start(tmp_path)._replace(resumed=True, ignored=("model.layers",)))
         message = "gone"
         raise SimulatorUnavailableError(message)
 
     monkeypatch.setattr("mnetcast_training.cli.train.resume_run", resume)
 
-    with pytest.raises(SystemExit, match=r"(?s)gone.*training resume today"):
+    with pytest.raises(SystemExit, match=r"(?s)gone.*docker run.*training resume today"):
         main(arguments)
 
-    assert "keeps its own values of: model.layers" in capsys.readouterr().err
+    shown = capsys.readouterr().err
+    assert "Run today resumed" in shown
+    assert "keeps its own values of: model.layers" in shown
+    assert "Training stopped: gone" in (tmp_path / "train.log").read_text(encoding="utf-8")
 
 
 def test_a_run_that_did_not_begin_cannot_be_resumed(monkeypatch: pytest.MonkeyPatch) -> None:
     """Give only the reason if there is nothing to go on with."""
 
     def start(*_: object, **__: object) -> RunOutcome:
-        message = "is it running?"
-        raise SimulatorUnavailableError(message)
+        message = "no GPU"
+        raise DeviceError(message)
 
     monkeypatch.setattr("mnetcast_training.cli.train.start_run", start)
 
     with pytest.raises(SystemExit) as stopped:
         main(["train"])
 
-    assert stopped.value.code == "Training stopped: is it running?"
+    assert stopped.value.code == "Training stopped: no GPU"
+
+
+@pytest.mark.parametrize("command", ["calibrate", "collect", "train", "resume"])
+def test_wrong_settings_are_named_without_a_traceback(monkeypatch: pytest.MonkeyPatch, command: str) -> None:
+    """Exit with the name of the setting."""
+    monkeypatch.setenv("MNETCAST_TRAINING_RUN__STEPS", "many")
+
+    with pytest.raises(SystemExit, match=r"run\.steps"):
+        main([command])
+
+
+@pytest.mark.parametrize("command", ["calibrate", "collect", "train"])
+def test_a_missing_simulator_is_explained(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str) -> None:
+    """Say where it was expected and how to start it, and leave no run behind."""
+    with FakeSimulator() as server:
+        monkeypatch.setenv("MNETCAST_TRAINING_SIMULATOR__URL", server.url)
+    _use_directories(monkeypatch, tmp_path)
+
+    with pytest.raises(SystemExit, match=r"(?s)127\.0\.0\.1:\d+.*docker run"):
+        main([command])
+
+    assert not list(tmp_path.glob("runs/2*"))
+
+
+def test_resume_without_a_run_tells_how_to_start_one(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Need no simulator to say so."""
+    _use_directories(monkeypatch, tmp_path)
+
+    with pytest.raises(SystemExit, match=r"no run with a checkpoint.*uv run training train"):
+        main(["resume"])
 
 
 def _use_directories(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:

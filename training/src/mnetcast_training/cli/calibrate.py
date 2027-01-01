@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING
 from rich.console import Console
 from rich.table import Table
 
+from mnetcast_training.cli.common import explain, settings_or_exit
 from mnetcast_training.preparation import TERMS, CalibrationError, calibrate_rewards, pooled_change
-from mnetcast_training.settings import load_settings
 from mnetcast_training.simulator import SimulatorError
 
 if TYPE_CHECKING:
@@ -24,7 +24,7 @@ _TABLE_WIDTH = 120
 
 def calibrate() -> None:
     """Print the weights; progress goes to stderr, so that the output can be redirected."""
-    settings = load_settings()
+    settings = settings_or_exit()
     progress = Console(stderr=True)
 
     def report(measured: Measurement) -> None:
@@ -33,7 +33,7 @@ def calibrate() -> None:
     try:
         result = calibrate_rewards(settings, report)
     except (SimulatorError, CalibrationError) as error:
-        sys.exit(f"Calibration failed: {error}")
+        sys.exit(f"Calibration failed: {explain(error)}")
     console = Console()
     console.width = max(console.width, _TABLE_WIDTH)  # Numbers would be cut off in a narrower one.
     console.print(_spread(result, settings.calibration))

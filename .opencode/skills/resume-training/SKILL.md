@@ -4,7 +4,7 @@ description: Start, suspend and resume a training run with `training train` and 
 ---
 
 1. Start the simulator with a large heap (skill `run-simulator-container`).
-2. From `training/`, start a run with `uv run training train`. It prints the name of the run, and a line per episode on stderr.
+2. From `training/`, start a run with `uv run training train`. It prints the name of the run and a line per episode on stderr; the README explains each value.
 3. Suspend it with Ctrl+C or SIGTERM, once. It finishes the current steps, stores the open episodes, deletes its sessions, writes a
    checkpoint and prints the command that resumes it.
 4. Resume with `uv run training resume` (the run started last) or `uv run training resume <run>`.
@@ -14,7 +14,8 @@ description: Start, suspend and resume a training run with `training train` and 
 - **Settings.** A resumed run keeps the settings it was started with, also the address of the simulator and the device; the command names
   those that have another value now. To change one, start a new run.
 - **A failed simulator** suspends the run in the same way. Find the cause (`docker logs mnetcast-simulator`), then resume.
-- **Files** are in `training/runs/<run>/`: `settings.json` to read, `checkpoints/` to resume from, `model.pt` with only the network. Do not
+- **Files** are in `training/runs/<run>/`: `settings.json` to read, `checkpoints/` to resume from, `model.pt` with only the network,
+  `train.log` with everything the command showed. Read the log instead of starting a second command to see how a run does. Do not
   delete a run without asking.
 - A checkpoint lists the episodes to learn from, but does not contain them, so a run needs its data directory.
 - For a trial, use other directories (`MNETCAST_TRAINING_PATHS__DATA`, `MNETCAST_TRAINING_PATHS__RUNS`), few steps

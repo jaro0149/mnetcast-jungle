@@ -6,84 +6,51 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING
 
-from rich.console import Console
-
+from mnetcast_training.cli.common import explain, settings_or_exit
+from mnetcast_training.cli.display import RunDisplay
 from mnetcast_training.model import ModelFileError
 from mnetcast_training.run import RunError, resume_run, start_run
-from mnetcast_training.settings import load_settings
 from mnetcast_training.simulator import ScenarioSamplingError, SimulatorError
 from mnetcast_training.store import StoreError
+from mnetcast_training.utils.device import DeviceError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from mnetcast_training.run import EpisodeReport, RunOutcome
+    from mnetcast_training.run import RunOutcome
 
 
 def train() -> None:
     """Start a run; progress goes to stderr."""
-    settings = load_settings()
-    progress = Console(stderr=True)
-
-    def start(begun: list[str]) -> RunOutcome:
-        def begin(name: str) -> None:
-            begun.append(name)
-            progress.print(f"Run {name} started", soft_wrap=True)
-
-        return start_run(settings, begin=begin, report=_episode_printer(progress))
-
-    _follow(start)
+    settings = settings_or_exit()
+    _follow(lambda display: start_run(settings, begin=display.begin, report=display.report))
 
 
 def resume(run: str | None) -> None:
     """Continue a run; progress goes to stderr."""
-    settings = load_settings()
-    progress = Console(stderr=True)
-
-    def go_on(begun: list[str]) -> RunOutcome:
-        def begin(name: str, ignored: tuple[str, ...]) -> None:
-            begun.append(name)
-            progress.print(f"Run {name} resumed", soft_wrap=True)
-            if ignored:
-                progress.print(f"The run keeps its own values of: {', '.join(ignored)}", soft_wrap=True)
-
-        return resume_run(settings, run, begin=begin, report=_episode_printer(progress))
-
-    _follow(go_on)
+    settings = settings_or_exit()
+    _follow(lambda display: resume_run(settings, run, begin=display.begin, report=display.report))
 
 
-def _episode_printer(progress: Console) -> Callable[[EpisodeReport], None]:
-    def report(episode: EpisodeReport) -> None:
-        loss = episode.loss
-        shown_loss = "-" if loss is None else f"{loss:.3g}"
-        progress.print(
-            f"step {episode.steps}, episode {episode.episodes}, update {episode.updates}: {episode.routers} routers, "
-            f"improvement {episode.improvement:+.2f}, exploration {episode.exploration_rate:.2f}, loss {shown_loss}",
-            soft_wrap=True,  # One line per episode, also in a file.
+def _follow(training: Callable[[RunDisplay], RunOutcome]) -> None:
+    """Train, and say how the run ended and how to go on."""
+    with RunDisplay() as display:
+        try:
+            outcome = training(display)
+        except (SimulatorError, ScenarioSamplingError, StoreError, RunError, ModelFileError, DeviceError) as error:
+            message = f"Training stopped: {explain(error)}"
+            display.end(message)
+            run = display.run
+            sys.exit(message if run is None else f"{message}\n{_resume_hint(run)}")
+        except KeyboardInterrupt:
+            sys.exit("Training stopped before the run started")
+        ending = "finished" if outcome.finished else "suspended"
+        message = (
+            f"Run {outcome.name} {ending}: {outcome.steps} steps, {outcome.episodes} episodes, "
+            f"{outcome.updates} updates"
         )
-
-    return report
-
-
-def _follow(training: Callable[[list[str]], RunOutcome]) -> None:
-    """Train, and say how the run ended and how to go on.
-
-    Args:
-        training: adds the name of the run to the list once the run can be resumed.
-
-    """
-    begun: list[str] = []
-    try:
-        outcome = training(begun)
-    except (SimulatorError, ScenarioSamplingError, StoreError, RunError, ModelFileError) as error:
-        sys.exit("\n".join([f"Training stopped: {error}", *map(_resume_hint, begun)]))
-    except KeyboardInterrupt:
-        sys.exit("Training stopped before the run started")
-    counts = f"{outcome.steps} steps, {outcome.episodes} episodes, {outcome.updates} updates"
-    if outcome.finished:
-        sys.stdout.write(f"Run {outcome.name} finished: {counts}\n")
-    else:
-        sys.stdout.write(f"Run {outcome.name} suspended: {counts}\n{_resume_hint(outcome.name)}\n")
+        display.end(message)
+    sys.stdout.write(f"{message}\n" if outcome.finished else f"{message}\n{_resume_hint(outcome.name)}\n")
 
 
 def _resume_hint(run: str) -> str:

@@ -31,7 +31,7 @@ interfaces in `api.py`; the others have no interfaces. Only `utils/` exports not
 | `model/` | The neural network that scores actions, for networks of any size: `ActionValueNetwork`; `save_model` and `load_model` |
 | `engine/` | `TrainingEngine`: the simulator client, sessions and scenario sampler, opened and closed together; with `training=True` also the stop signal and the `TrainingState` of a run, which is what a checkpoint keeps |
 | `preparation/` | What is done before training: `calibrate_rewards` derives the reward weights, `collect_episodes` stores episodes of the baselines |
-| `cli/` | The console command `training`: `main.py` has the parser, the other modules the commands and their output |
+| `cli/` | The console command `training`: `main.py` has the parser, `display.py` what a run shows, `common.py` the explanation of errors, and the other modules the commands |
 | `utils/` | Helpers that know nothing about networks or training: `choose_device`, `write_atomically`, `StopSignal` |
 
 Imports go one way: `settings`, `utils`, `simulator`, `store`, `graph`, `model`, `rl`, `engine`, then `run` and `preparation`, then `cli`.

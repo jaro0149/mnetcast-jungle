@@ -37,7 +37,7 @@ def main(arguments: Sequence[str] | None = None) -> None:
     commands.add_parser(
         "train",
         help="start a training run",
-        description="Train a new network in the running simulator; Ctrl+C suspends the run.",
+        description="Train a new network in the running simulator. Ctrl+C suspends the run; `resume` continues it.",
     )
     resume_parser = commands.add_parser(
         "resume",
