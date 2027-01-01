@@ -48,6 +48,8 @@
 - **Console output.** Commands print results to stdout and progress to stderr. End a command that fails for a reason the user can fix with
   `sys.exit` and what to do about it (`explain` and `settings_or_exit` in `cli/common.py`), not with a traceback. A new value of a run belongs in
   `EpisodeReport`, and `cli/display.py` shows it; describe it in the table in `training/README.md`.
+- **Metrics.** What should be drawn or analysed later also belongs in `EpisodeMetrics` in `run/metrics.py`, which is a line of `metrics.jsonl`. Give a
+  new field a default, so that older runs can still be read. Drawing (`plot.py`) only reads the files of a run.
 - **Stored data.** Write and read simulator data only through the `DataStore` that `open_store` gives, and record it with
   `EpisodeRecorder`, both in `src/mnetcast_training/store/`. Penalties are stored at weight 1, and columns are read by name.
   When the meaning or the layout of stored files changes, raise `SCHEMA_VERSION`; added features do not need it.

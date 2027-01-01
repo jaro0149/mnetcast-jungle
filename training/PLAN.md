@@ -3,7 +3,7 @@
 The shared memory of the training work. It says what is decided, what is done and what comes next, so that any agent
 can continue without the earlier conversation.
 
-**Now:** dependencies, settings, the simulator client, the scenario sampler, calibrated reward weights with the `training calibrate` command, the data store, `training collect` with the baseline policies, the graphs and action tables, the network that scores actions, batches limited by size, the choice of CPU or GPU, the replay buffer and the DQN learner, the `TrainingEngine` resource facade, and training runs with checkpoints that Ctrl+C suspends (`training train`, `training resume`), which show and log their progress, are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T5.1.
+**Now:** dependencies, settings, the simulator client, the scenario sampler, calibrated reward weights with the `training calibrate` command, the data store, `training collect` with the baseline policies, the graphs and action tables, the network that scores actions, batches limited by size, the choice of CPU or GPU, the replay buffer and the DQN learner, the `TrainingEngine` resource facade, and training runs with checkpoints that Ctrl+C suspends (`training train`, `training resume`), which show and log their progress and write metrics that `training-plot` draws, are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T5.2.
 
 ## How to use this file
 
@@ -283,7 +283,7 @@ uv run training-plot [RUN]            # draw the metrics (separate script)
 `training/src/mnetcast_training/`: `settings.py`, `defaults.toml`, `utils/` (device, files, signals), `simulator/` (client, response
 models, scenarios), `store/` (writer, reader), `graph/` (observation to `HeteroData`, action table), `model/` (network, action
 heads, model file), `rl/` (agent, loss, replay buffer, exploration, baselines), `engine/` (resources and state of a run), `run/` (commands, trainer,
-directory with checkpoints, schedules; later metrics and console), `preparation/` (calibration, collection), `cli/` (one module per command
+directory with checkpoints, schedules, metrics), `preparation/` (calibration, collection), `cli/` (one module per command
 or related ones, the display of a run, errors), `plot.py`.
 
 ## Tasks
@@ -305,7 +305,7 @@ or related ones, the display of a run, errors), `plot.py`.
 | T4.1 | DQN learner and replay buffer | T3.3 | done |
 | T4.2 | Trainer, checkpoints, suspend and resume | T4.1, T2.2 | done |
 | T4.3 | CLI and console output | T4.2 | done |
-| T5.1 | Metrics and plots | T4.3 | todo |
+| T5.1 | Metrics and plots | T4.3 | done |
 | T5.2 | Evaluation and first real run on small networks | T5.1 | todo |
 | T5.3 | Networks up to 500 routers | T5.2 | todo |
 | T6.1 | Training on stored data and fine-tuning | T5.2 | todo |
@@ -664,3 +664,12 @@ None.
   - **Left as it is:** PyTorch Geometric prints a `FutureWarning` about `torch.jit.script` at every start. Python 3.14 causes it, and it is harmless.
   - New setting `RUN__SPEED_SECONDS`. The rules had no "Status" section any more; they got one about console output instead.
   - `pretrain`, `evaluate` and `training-plot` from D9 belong to T6.1, T5.2 and T5.1.
+- **2027-01-01** T5.1 done: every episode adds a line to `metrics.jsonl` (`EpisodeMetrics` in `run/metrics.py`), and `training-plot` (`plot.py`) draws improvement by size
+  group, mean score, loss, action types, exploration and network size into `plots/metrics.png`. New setting `PLOT__POINTS`; Matplotlib's own types fail the strict checks, so
+  `typings/matplotlib/` describes what is used.
+  - **Trial:** a real run of 2,008 steps was drawn while it worked, suspended, resumed, killed, resumed and finished. All 208 episodes are in the file once: a resumed
+    run removes the lines after its checkpoint.
+  - **Loss and scores are means** over all updates since the episode before. Episodes end together, so most lines have none.
+  - **The improvement is very uneven:** one network of 32 to 63 routers gained about 57 per episode, most others between -1 and 2. So its scale is logarithmic away from 0, and
+    T5.2 should not compare policies by the mean alone.
+  - **Not drawn yet:** the validation win rate and improvement against the baselines in D9, because they need `evaluate` (T5.2).

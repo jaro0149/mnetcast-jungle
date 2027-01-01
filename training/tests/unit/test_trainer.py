@@ -141,6 +141,10 @@ def test_a_run_trains_until_it_has_its_steps(tmp_path: Path) -> None:
     last = run.reports[-1]
     assert last.latest is not None
     assert last.speed.steps_per_second > 0
+    assert all(sum(report.actions.values()) == report.length for report in run.reports)
+    learned = [report.learned for report in run.reports if report.learned]
+    assert learned
+    assert run.reports[0].learned is None
     assert 0 <= last.speed.waiting_share <= 1
     session = _Session()
     session.version = last.length

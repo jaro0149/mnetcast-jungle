@@ -136,8 +136,10 @@ def _episode(latest: UpdateResult | None) -> EpisodeReport:
         length=20,
         reward=-2.5,
         improvement=1.5,
+        actions={"NoOp": 20},
         exploration_rate=0.9,
         latest=latest,
+        learned=latest,
         speed=Speed(10.0, 2.5, 0.25),
         seconds_to_checkpoint=90,
     )

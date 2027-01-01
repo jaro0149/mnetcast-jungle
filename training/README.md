@@ -47,6 +47,8 @@ You need Linux or macOS, Docker and `uv`. A GPU is used if there is one.
 
 4. Stop the simulator with `docker stop mnetcast-simulator`.
 
+To see how the run does, also while it works, draw it with `uv run training-plot`, see [Metrics and plots](#metrics-and-plots).
+
 [Training runs](#training-runs) explains the output, the files and what happens inside. If something is missing, such as the simulator, the command says so.
 
 ## Setup and checks
@@ -161,6 +163,7 @@ The simulator ignores these variables.
 | `RUN__CHECKPOINT_SECONDS`, `RUN__CHECKPOINTS_KEPT` | `600.0`, `3` | Time between checkpoints, and how many of the latest are kept |
 | `RUN__SPEED_SECONDS` | `60.0` | Time over which the speed that the console shows is averaged |
 | `RUN__REPEATED_SIGNAL_SECONDS` | `1.0` | Time after the first Ctrl+C in which another one counts as the same key press, because `uv run` may deliver it twice |
+| `PLOT__POINTS` | `50` | Points per line that `training-plot` draws; fewer are smoother |
 
 ## Simulator client
 
@@ -480,10 +483,11 @@ bottom; otherwise it is at the end of each line. `train.log` gets every line, wi
 |---|---|
 | `step`, `episode`, `update` | Actions, episodes and updates of the network so far, in all sessions together |
 | `routers` | Size of the episode's network |
-| `reward` | Of the state at the end of the episode; 0 would be perfect. It depends much on the network |
+| `reward` | Of the state at the end of the episode: minus the sum of its penalties, so closer to 0 is better. 0 itself is out of reach, because carrying traffic already costs something. Compare it only on the same network |
 | `improvement` | How much better the episode's actions made the reward, the cost of the changes included; above 0 is good |
 | `exploration` | Share of random actions. While it is high, the improvement says little about the network |
-| `loss`, `mean score` | Of the latest update: how wrong the scores were, and their average. A score that keeps growing while the improvement does not is a bad sign |
+| `loss` | Of the latest update: how far the scores were from their learning targets. The targets are partly the network's own estimates, so a low loss alone does not prove that it learns |
+| `mean score` | Of the latest update: how much improvement the network expects from an action and those after it, on average. If it keeps growing while `exploration` is low and `improvement` stays flat, the network overrates its actions |
 | `steps/s`, `updates/s` | Speed over the last `RUN__SPEED_SECONDS` |
 | `waiting for the simulator` | Share of that time in which training had nothing to do. If it is high, the simulator limits the speed, otherwise the updates do |
 | `checkpoint in`, `left` | Time to the next checkpoint, and to the end of the run at the current speed; larger networks will be slower |
@@ -503,9 +507,35 @@ runs/<run>/                    named after the time it was started (UTC)
   checkpoints/step-<n>.pt      the latest checkpoints
   model.pt                     only the network, for `load_model`
   train.log                    what the command showed, with times
+  metrics.jsonl                the numbers of every episode
+  plots/metrics.png            what `training-plot` drew
 ```
 
 One process at a time can work on a run.
+
+### Metrics and plots
+
+```shell
+uv run training-plot            # draw the run started last
+uv run training-plot <run>      # draw another one
+```
+
+The command draws the metrics into `runs/<run>/plots/metrics.png`, replaces the image that was there, and prints its path. It only reads files, so it
+needs no simulator and works while the run does. Each point is the mean of the episodes in one of `PLOT__POINTS` equal parts of the run.
+
+| Panel | What to look for |
+|---|---|
+| Improvement per episode | The actual result, by network size; 0 is doing nothing. It should rise as exploration falls. The scale is logarithmic away from 0, because a few networks gain far more than the others |
+| Mean score | How much improvement the network expects from an action and those after it. If it keeps growing while exploration is low and the improvement stays flat, the network overrates its actions |
+| Loss | How far the scores were from their learning targets. The targets are partly the network's own estimates, so a low loss alone does not prove that it learns. New, larger networks can raise it |
+| Action types | What the network does, random actions included. A single type taking over is worth a look |
+| Exploration | Share of random actions |
+| Network size | Mean routers, which grow with the curriculum |
+
+`metrics.jsonl` has one JSON object per episode, with these values and more: reward, length, learning targets, gradient norm and speed. The fields are described in
+`EpisodeMetrics` in [metrics.py](src/mnetcast_training/run/metrics.py). `loss`, `mean_score`, `mean_target` and `gradient_norm` are means over all updates since the
+episode before, and `null` if there were none, which is usual because episodes end together. A run that goes on from a checkpoint first
+removes the episodes after it, so each one is there once. Runs from before this file existed have metrics only from when they are resumed.
 
 ## Reward weights
 

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from mnetcast_training.run import load_metrics
 from mnetcast_training.store import open_store
 from tests.component.conftest import training_command
 
@@ -82,6 +83,7 @@ def test_a_run_goes_on_after_ctrl_c(client: SimulatorClient, tmp_path: Path, env
     assert "finished" in output
     assert total[0] >= STEPS
     assert _stored(tmp_path) == total[:2]
+    _check_metrics(tmp_path, total)
     assert client.sessions() == ()
 
     with training_command("resume", environment=environment) as process:
@@ -90,7 +92,7 @@ def test_a_run_goes_on_after_ctrl_c(client: SimulatorClient, tmp_path: Path, env
     assert "is finished" in output
 
 
-def test_a_second_ctrl_c_stops_at_once(client: SimulatorClient, environment: dict[str, str]) -> None:
+def test_a_second_ctrl_c_stops_at_once(client: SimulatorClient, tmp_path: Path, environment: dict[str, str]) -> None:
     """Go on from the last checkpoint, after deleting the sessions that were left."""
     impatient = environment | {"MNETCAST_TRAINING_RUN__REPEATED_SIGNAL_SECONDS": "0"}
     with training_command("train", environment=impatient) as process:
@@ -105,8 +107,18 @@ def test_a_second_ctrl_c_stops_at_once(client: SimulatorClient, environment: dic
     with training_command("resume", environment=environment) as process:
         output = _rest(process)
     assert process.returncode == 0, output
-    assert _numbers(COUNTS, output)[0] >= STEPS
+    total = _numbers(COUNTS, output)
+    assert total[0] >= STEPS
     assert client.sessions() == ()
+    _check_metrics(tmp_path, total)
+
+
+def _check_metrics(path: Path, total: tuple[int, ...]) -> None:
+    """Expect every episode once, in order, whatever interrupted the run."""
+    episodes = load_metrics(path / "runs", None).episodes
+    assert [episode.episodes for episode in episodes] == list(range(1, total[1] + 1))
+    assert sum(episode.length for episode in episodes) == episodes[-1].steps == total[0]
+    assert any(episode.loss is not None for episode in episodes)
 
 
 def _wait_for_updates(process: Popen[str]) -> None:

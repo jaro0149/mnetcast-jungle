@@ -9,16 +9,17 @@ the sessions wait when the updates take longer, which keeps the ratio of updates
 from __future__ import annotations
 
 import time
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from queue import Empty, SimpleQueue
+from statistics import fmean
 from typing import TYPE_CHECKING, NamedTuple
 
 import torch
 
 from mnetcast_training.graph import GraphBuilder, ModelInput
-from mnetcast_training.rl import improvement
+from mnetcast_training.rl import UpdateResult, improvement
 from mnetcast_training.run.schedules import exploration_rate, largest_network
 from mnetcast_training.run.speed import SpeedMeter
 from mnetcast_training.simulator import ScenarioSamplingError, SimulatorError, next_seed
@@ -29,7 +30,6 @@ if TYPE_CHECKING:
     from concurrent.futures import Future
 
     from mnetcast_training.engine import TrainingState
-    from mnetcast_training.rl import UpdateResult
     from mnetcast_training.run.speed import Speed
     from mnetcast_training.simulator import CatalogueEntry, NetworkSession, ScenarioProvider
     from mnetcast_training.store import DataStore
@@ -48,8 +48,10 @@ class EpisodeReport(NamedTuple):
         length: the actions of the episode.
         reward: of the state at its end.
         improvement: what its actions earned together.
+        actions: how many of them were of each type.
         exploration_rate: the current share of random actions.
         latest: the latest update since the run was started or resumed, if there was one.
+        learned: the mean of the updates since the episode before, if there were any.
         speed: of the last while.
         seconds_to_checkpoint: until the next one is due.
 
@@ -62,8 +64,10 @@ class EpisodeReport(NamedTuple):
     length: int
     reward: float
     improvement: float
+    actions: dict[str, int]
     exploration_rate: float
     latest: UpdateResult | None
+    learned: UpdateResult | None
     speed: Speed
     seconds_to_checkpoint: float
 
@@ -86,6 +90,7 @@ class _EpisodeStored(NamedTuple):
     length: int
     reward: float
     improvement: float
+    actions: dict[str, int]
 
 
 class _SessionOver(NamedTuple):
@@ -132,6 +137,7 @@ class Trainer:
         self._due_updates = 0
         self._failure: Exception | None = None
         self._latest: UpdateResult | None = None
+        self._unreported: list[UpdateResult] = []
         self._speed = SpeedMeter(self._settings.run.speed_seconds, state.steps, state.updates)
         self._saved = time.monotonic()
 
@@ -210,7 +216,9 @@ class Trainer:
 
     def _update(self) -> None:
         while self._due_updates:
-            self._latest = self._state.update()
+            result = self._state.update()
+            self._latest = result
+            self._unreported.append(result)
             self._due_updates -= 1
 
     def _note_events(self, report: Callable[[EpisodeReport], None]) -> None:
@@ -233,8 +241,10 @@ class Trainer:
                     length=message.length,
                     reward=message.reward,
                     improvement=message.improvement,
+                    actions=message.actions,
                     exploration_rate=exploration_rate(self._settings.exploration, state.steps),
                     latest=self._latest,
+                    learned=self._learned(),
                     speed=self._speed.measure(state.steps, state.updates),
                     seconds_to_checkpoint=self._seconds_to_checkpoint(),
                 )
@@ -246,6 +256,13 @@ class Trainer:
                 self._failure = self._failure or error
             elif error is not None:
                 raise error
+
+    def _learned(self) -> UpdateResult | None:
+        if not self._unreported:
+            return None
+        mean = UpdateResult(*(fmean(values) for values in zip(*self._unreported, strict=True)))
+        self._unreported.clear()
+        return mean
 
     def _close_sessions(self) -> None:
         """End every episode after its current step, and wait until the sessions are deleted.
@@ -283,6 +300,7 @@ class Trainer:
         recorder = EpisodeRecorder(session)
         reward = session.reward()
         earned = 0.0
+        types: Counter[str] = Counter()
         answer: SimpleQueue[int | None] = SimpleQueue()
         try:
             while recorder.length < self._settings.run.steps_per_episode:
@@ -295,6 +313,7 @@ class Trainer:
                 following = recorder.step(action).reward
                 self._messages.put(_StepDone())
                 earned += improvement(reward, following)
+                types[session.actions.actions[action].type] += 1
                 reward = following
             return True
         finally:
@@ -305,5 +324,13 @@ class Trainer:
                 )
                 episode_id = self._store.add_episode(scenario_id, episode)
                 self._messages.put(
-                    _EpisodeStored(scenario_id, episode_id, session.info.routers, recorder.length, reward.total, earned)
+                    _EpisodeStored(
+                        scenario_id,
+                        episode_id,
+                        session.info.routers,
+                        recorder.length,
+                        reward.total,
+                        earned,
+                        dict(types),
+                    )
                 )

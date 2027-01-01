@@ -259,6 +259,12 @@ class RunSettings(Section):
     )
 
 
+class PlotSettings(Section):
+    """How the metrics of a run are drawn."""
+
+    points: PositiveInt = Field(description="Points per line; each is the mean of the episodes in its part of the run")
+
+
 class Settings(BaseSettings):
     """All settings of the training component; get them with `load_settings`."""
 
@@ -284,6 +290,7 @@ class Settings(BaseSettings):
     exploration: ExplorationSettings
     curriculum: CurriculumSettings
     run: RunSettings
+    plot: PlotSettings
 
     @classmethod
     @override

@@ -90,6 +90,16 @@ class RunDirectory:
         """Where the command writes what it shows."""
         return self._path / "train.log"
 
+    @property
+    def metrics(self) -> Path:
+        """Where the numbers of every episode are."""
+        return self._path / "metrics.jsonl"
+
+    @property
+    def plots(self) -> Path:
+        """The directory for drawings of the metrics."""
+        return self._path / "plots"
+
     @contextmanager
     def locked(self) -> Generator[None]:
         """Keep other processes from continuing the run during a ``with`` block.

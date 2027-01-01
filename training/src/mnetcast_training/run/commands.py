@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from mnetcast_training.engine import TrainingEngine
 from mnetcast_training.run.directory import RunDirectory, RunError
+from mnetcast_training.run.metrics import MetricsLog, read_metrics
 from mnetcast_training.run.trainer import Trainer
 from mnetcast_training.store import open_store
 from mnetcast_training.utils.device import describe_device
@@ -15,6 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
+    from mnetcast_training.run.metrics import EpisodeMetrics
     from mnetcast_training.run.trainer import EpisodeReport
     from mnetcast_training.settings import Settings
 
@@ -59,6 +61,21 @@ class RunOutcome(NamedTuple):
     steps: int
     episodes: int
     updates: int
+
+
+class RunMetrics(NamedTuple):
+    """What a run has written down about its episodes.
+
+    Attributes:
+        name: of the run.
+        episodes: the oldest first.
+        plots: the directory for drawings of them; it may not exist yet.
+
+    """
+
+    name: str
+    episodes: tuple[EpisodeMetrics, ...]
+    plots: Path
 
 
 def start_run(
@@ -119,6 +136,28 @@ def resume_run(
             return _train(run, engine, report)
 
 
+def load_metrics(runs: Path, name: str | None) -> RunMetrics:
+    """Read the metrics of a run, which may be working at the moment.
+
+    Args:
+        runs: the directory of all runs.
+        name: the run, or None for the one started last.
+
+    Returns:
+        The metrics.
+
+    Raises:
+        RunError: if there is no such run, or its metrics cannot be read.
+
+    """
+    run = RunDirectory.find(runs, name)
+    try:
+        return RunMetrics(run.name, read_metrics(run.metrics), run.plots)
+    except ValueError as error:
+        message = f"{run.metrics} cannot be read: {error}"
+        raise RunError(message) from error
+
+
 def _start(run: RunDirectory, engine: TrainingEngine) -> RunStart:
     device = describe_device(next(engine.state.network.parameters()).device)
     return RunStart(run.name, engine.settings, device, run.log, resumed=False, steps=engine.state.steps)
@@ -126,6 +165,12 @@ def _start(run: RunDirectory, engine: TrainingEngine) -> RunStart:
 
 def _train(run: RunDirectory, engine: TrainingEngine, report: Callable[[EpisodeReport], None]) -> RunOutcome:
     state = engine.state
+    metrics = MetricsLog(run.metrics, state.episodes)
+
+    def note(episode: EpisodeReport) -> None:
+        metrics.add(episode)
+        report(episode)
+
     trainer = Trainer(
         state,
         engine.sampler,
@@ -133,7 +178,7 @@ def _train(run: RunDirectory, engine: TrainingEngine, report: Callable[[EpisodeR
         run_name=run.name,
         known=engine.catalogue.entries,
     )
-    trainer.run(stopped=lambda: engine.stop_requested, save=lambda: run.save(state), report=report)
+    trainer.run(stopped=lambda: engine.stop_requested, save=lambda: run.save(state), report=note)
     return RunOutcome(run.name, state.finished, state.steps, state.episodes, state.updates)
 
 

@@ -15,8 +15,8 @@ description: Start, suspend and resume a training run with `training train` and 
   those that have another value now. To change one, start a new run.
 - **A failed simulator** suspends the run in the same way. Find the cause (`docker logs mnetcast-simulator`), then resume.
 - **Files** are in `training/runs/<run>/`: `settings.json` to read, `checkpoints/` to resume from, `model.pt` with only the network,
-  `train.log` with everything the command showed. Read the log instead of starting a second command to see how a run does. Do not
-  delete a run without asking.
+  `train.log` with everything the command showed, `metrics.jsonl` with the numbers of every episode (skill `plot-training-metrics`).
+  Read the log instead of starting a second command to see how a run does. Do not delete a run without asking.
 - A checkpoint lists the episodes to learn from, but does not contain them, so a run needs its data directory.
 - For a trial, use other directories (`MNETCAST_TRAINING_PATHS__DATA`, `MNETCAST_TRAINING_PATHS__RUNS`), few steps
   (`MNETCAST_TRAINING_RUN__STEPS`) and small networks (`MNETCAST_TRAINING_SCENARIOS__MAX_ROUTERS=60`). Updates begin only after

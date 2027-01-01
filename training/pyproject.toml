@@ -24,6 +24,7 @@ cuda = ["torch>=2.15,<2.16"]
 
 [project.scripts]
 training = "mnetcast_training.cli:main"
+training-plot = "mnetcast_training.plot:main"
 
 [build-system]
 requires = ["uv_build>=0.14.0,<0.15.0"]

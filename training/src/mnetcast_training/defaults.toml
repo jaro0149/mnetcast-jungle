@@ -106,3 +106,7 @@ checkpoint_seconds = 600.0
 checkpoints_kept = 3
 speed_seconds = 60.0
 repeated_signal_seconds = 1.0
+
+# How "training-plot" draws the metrics of a run.
+[plot]
+points = 50
