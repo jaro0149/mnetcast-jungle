@@ -45,6 +45,8 @@
   the sessions send it messages. Whatever a run needs to go on exactly belongs in `TrainingState.state_dict`, in types that
   `torch.load` reads with `weights_only=True`; raise `_FORMAT` in `run/directory.py` when its layout changes. What depends only
   on the number of steps, such as the exploration rate, is a function in `run/schedules.py`.
+- **Validation networks.** Open them with `ScenarioProvider.open_same`, which gives the same network for a seed every time; `open` gives every network
+  only once. Never store episodes on validation or test networks in the data store: it does not know what they are for.
 - **Console output.** Commands print results to stdout and progress to stderr. End a command that fails for a reason the user can fix with
   `sys.exit` and what to do about it (`explain` and `settings_or_exit` in `cli/common.py`), not with a traceback. A new value of a run belongs in
   `EpisodeReport`, and `cli/display.py` shows it; describe it in the table in `training/README.md`.

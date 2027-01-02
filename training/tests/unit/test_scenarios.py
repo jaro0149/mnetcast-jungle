@@ -201,6 +201,27 @@ def test_catalogue_persists_requests_and_prevents_recreating_them(tmp_path: Path
     assert len(catalogue.entries) == 1
 
 
+def test_the_network_of_a_seed_can_be_opened_again(tmp_path: Path) -> None:
+    """Use the same request every time, without creating one again that is known to have the wrong size."""
+    routers = 40
+    sampler, sessions, catalogue = _sampler(tmp_path, [600, routers, routers])
+
+    for _ in range(2):
+        with sampler.open_same(7, ScenarioSplit.VALIDATION) as sampled:
+            assert sampled.entry.actual_routers == routers
+
+    rejected, first, second = sessions.requests
+    assert first == second != rejected
+    assert [entry.accepted for entry in catalogue.entries] == [False, True]
+
+    sampler, _, _ = _sampler(tmp_path, [600], max_attempts=1, catalogue_path=tmp_path / "other.jsonl")
+    with (
+        pytest.raises(ScenarioSamplingError, match=r"seed 7 fits 12\.\.500 routers"),
+        sampler.open_same(7, ScenarioSplit.VALIDATION),
+    ):
+        pytest.fail("No candidate fits")
+
+
 def test_scenario_models_round_trip_nested_requests_and_enums(tmp_path: Path) -> None:
     """Use Pydantic JSON methods to preserve nested simulator models and enum values."""
     sampler, _, _ = _sampler(tmp_path, [40])

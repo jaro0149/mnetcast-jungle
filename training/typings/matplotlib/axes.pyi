@@ -39,6 +39,17 @@ class Axes:
         marker: str | None,
         label: str | None,
     ) -> object: ...
+    def bar(
+        self,
+        x: Sequence[float],
+        height: Sequence[float],
+        *,
+        width: float,
+        label: str,
+        color: str,
+        edgecolor: str,
+    ) -> object: ...
+    def set_xticks(self, ticks: Sequence[float], labels: Sequence[str]) -> object: ...
     def stackplot(
         self,
         x: Sequence[float],

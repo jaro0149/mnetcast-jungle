@@ -9,20 +9,20 @@ import pytest
 import torch
 
 from mnetcast_training.engine import TrainingState
-from mnetcast_training.graph import EDGE_FEATURES, GLOBAL_FEATURES, NODE_FEATURES
 from mnetcast_training.run.trainer import EpisodeReport, Trainer
 from mnetcast_training.settings import ModelSettings, load_settings
-from mnetcast_training.simulator import FeatureTable, Observation, SessionInfo, SimulatorError
+from mnetcast_training.simulator import SimulatorError
 from mnetcast_training.store import open_store
 from tests.unit.fake_scenarios import FakeScenarios, entry_for
-from tests.unit.fake_session import FakeSession
+from tests.unit.fake_session import CompleteSession
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable
     from pathlib import Path
 
     from mnetcast_training.simulator import Transition
     from mnetcast_training.store import DataStore, Episode
+    from tests.unit.fake_session import FakeSession
 
 pytestmark = pytest.mark.usefixtures("one_thread")
 
@@ -33,37 +33,7 @@ WARMUP_STEPS = 20
 FAILING_SEED = 8
 
 
-class _Session(FakeSession):
-    """Has all features that a graph needs, and can be reset."""
-
-    info = SessionInfo.model_construct(routers=3)
-
-    @override
-    def observe(self) -> Observation:
-        links = [name for name in EDGE_FEATURES["router", "link", "router"] if not name.startswith("reverse_")]
-        return (
-            super()
-            .observe()
-            .model_copy(
-                update={
-                    "routers": self._features(3, [name for name in NODE_FEATURES["router"] if name != "log_degree"]),
-                    "links": self._features(4, links),
-                    "streams": self._features(2, [name.removeprefix("log_") for name in NODE_FEATURES["stream"]]),
-                    "global_": self._features(1, GLOBAL_FEATURES),
-                }
-            )
-        )
-
-    def _features(self, rows: int, names: Sequence[str]) -> FeatureTable:
-        values = (0.1 * self.version,) * (rows * len(names))
-        return FeatureTable(names=tuple(names), rows=rows, columns=len(names), values=values)
-
-    def reset(self) -> None:
-        """Go back to the start."""
-        self.version = 0
-
-
-class _FailingSession(_Session):
+class _FailingSession(CompleteSession):
     """Loses the simulator in the second step."""
 
     @override
@@ -77,10 +47,18 @@ class _FailingSession(_Session):
 class _Run:
     """A trainer with everything around it."""
 
-    def __init__(self, path: Path, session_for: Callable[[int], FakeSession] = lambda _: _Session()) -> None:
+    def __init__(
+        self,
+        path: Path,
+        session_for: Callable[[int], FakeSession] = lambda _: CompleteSession(),
+        *,
+        every_steps: int = 0,
+        patience: int = 0,
+    ) -> None:
         settings = load_settings()
         self.settings = settings.model_copy(
             update={
+                "evaluation": settings.evaluation.model_copy(update={"every_steps": every_steps, "patience": patience}),
                 "simulator": settings.simulator.model_copy(update={"parallel_sessions": SESSIONS}),
                 "model": ModelSettings(hidden_size=16, layers=1, attention_heads=2),
                 "learning": settings.learning.model_copy(update={"batch_size": 2, "updates_per_step": 0.5}),
@@ -101,12 +79,18 @@ class _Run:
         self.saved: list[int] = []
 
     def train(
-        self, stopped: Callable[[], bool] = lambda: False, report: Callable[[EpisodeReport], None] | None = None
+        self,
+        stopped: Callable[[], bool] = lambda: False,
+        report: Callable[[EpisodeReport], None] | None = None,
+        evaluate: Callable[[], None] = lambda: None,
     ) -> None:
         """Run a trainer to its end."""
         trainer = Trainer(self.state, self.scenarios, self.store, run_name="test", known=[entry_for(6)])
         trainer.run(
-            stopped=stopped, save=lambda: self.saved.append(self.state.steps), report=report or self.reports.append
+            stopped=stopped,
+            save=lambda: self.saved.append(self.state.steps),
+            report=report or self.reports.append,
+            evaluate=evaluate,
         )
 
     def episodes(self) -> list[Episode]:
@@ -130,7 +114,8 @@ def test_a_run_trains_until_it_has_its_steps(tmp_path: Path) -> None:
     run.train()
 
     state, episodes = run.state, run.episodes()
-    assert STEPS <= state.steps < STEPS + SESSIONS
+    # Every session may finish a step, and then the one that it was just told, before the end is noticed.
+    assert STEPS <= state.steps < STEPS + 2 * SESSIONS
     assert state.steps == sum(episode.info.length for episode in episodes) == len(state.buffer)
     assert state.updates == (state.steps - WARMUP_STEPS) // 2
     assert state.episodes == len(episodes) == len(run.reports) == len(state.buffer.episodes)
@@ -146,7 +131,7 @@ def test_a_run_trains_until_it_has_its_steps(tmp_path: Path) -> None:
     assert learned
     assert run.reports[0].learned is None
     assert 0 <= last.speed.waiting_share <= 1
-    session = _Session()
+    session = CompleteSession()
     session.version = last.length
     assert last.reward == session.reward().total
     assert 0 < last.seconds_to_checkpoint <= run.settings.run.checkpoint_seconds
@@ -174,7 +159,7 @@ def test_a_stopped_run_keeps_open_episodes(tmp_path: Path) -> None:
 
 def test_a_failure_of_the_simulator_suspends_the_run(tmp_path: Path) -> None:
     """Save the complete steps of all sessions before the error is raised."""
-    run = _Run(tmp_path, lambda seed: _FailingSession() if seed == FAILING_SEED else _Session())
+    run = _Run(tmp_path, lambda seed: _FailingSession() if seed == FAILING_SEED else CompleteSession())
 
     with pytest.raises(SimulatorError, match="gone"):
         run.train()
@@ -198,6 +183,56 @@ def test_another_error_deletes_the_sessions_and_saves_nothing(tmp_path: Path) ->
 
     assert not run.saved
     assert run.scenarios.open_now == 0
+
+
+def test_the_run_is_evaluated_on_the_way_and_at_its_end(tmp_path: Path) -> None:
+    """Write a checkpoint after each evaluation, so that it counts after a crash."""
+    every = 25
+    run = _Run(tmp_path, every_steps=every)
+    evaluated: list[int] = []
+
+    def evaluate() -> None:
+        run.state.validation.add(1.0, run.state.steps, run.state.updates)
+        evaluated.append(run.state.steps)
+
+    run.train(evaluate=evaluate)
+
+    for steps, earliest in zip(evaluated, (every, 2 * every, STEPS), strict=True):
+        assert earliest <= steps < earliest + 2 * SESSIONS
+    assert run.saved == [*evaluated, run.state.steps]
+
+
+def test_a_run_ends_early_without_gains(tmp_path: Path) -> None:
+    """Count only evaluations in a row that are not better than the best."""
+    run = _Run(tmp_path, every_steps=10, patience=2)
+    results = iter([1.0, 0.5, 2.0, 2.0, 1.5, 9.0])
+
+    run.train(evaluate=lambda: _ignore(run.state.validation.add(next(results), run.state.steps, run.state.updates)))
+
+    assert run.state.stopped_improving
+    assert run.state.finished
+    assert (run.state.validation.best, run.state.validation.without_gain) == (2.0, 2)
+    assert next(results) == pytest.approx(9.0)
+
+
+def test_a_failed_evaluation_suspends_the_run(tmp_path: Path) -> None:
+    """Keep what was learned, and evaluate again when the run goes on."""
+    run = _Run(tmp_path, every_steps=25)
+
+    def fail() -> None:
+        message = "gone"
+        raise SimulatorError(message)
+
+    with pytest.raises(SimulatorError, match="gone"):
+        run.train(evaluate=fail)
+
+    assert run.saved == [run.state.steps]
+    assert run.state.evaluation_due
+    assert run.scenarios.open_now == 0
+
+
+def _ignore(_: object) -> None:
+    pass
 
 
 def test_checkpoints_are_written_on_the_way(tmp_path: Path) -> None:

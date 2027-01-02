@@ -47,7 +47,8 @@ You need Linux or macOS, Docker and `uv`. A GPU is used if there is one.
 
 4. Stop the simulator with `docker stop mnetcast-simulator`.
 
-To see how the run does, also while it works, draw it with `uv run training-plot`, see [Metrics and plots](#metrics-and-plots).
+To see whether the network has become better than simple policies, use `uv run training evaluate`, see [Evaluation](#evaluation). To see how the run does,
+also while it works, draw it with `uv run training-plot`, see [Metrics and plots](#metrics-and-plots).
 
 [Training runs](#training-runs) explains the output, the files and what happens inside. If something is missing, such as the simulator, the command says so.
 
@@ -137,28 +138,33 @@ The simulator ignores these variables.
 | `COLLECTION__NETWORKS` | `40` | New networks that one `training collect` adds |
 | `COLLECTION__STEPS_PER_EPISODE` | `20` | Actions per collected episode |
 | `COLLECTION__GREEDY_TRIES` | `16` | Different actions that the greedy policy tries in every state |
+| `EVALUATION__NETWORKS` | `100` | Validation networks in every evaluation |
+| `EVALUATION__STEPS_PER_EPISODE` | `20` | Actions of every policy on each of them |
+| `EVALUATION__GREEDY_TRIES` | `16` | Different actions that the greedy policy tries in every state |
+| `EVALUATION__EVERY_STEPS` | `10000` | Actions between the evaluations that a run does itself; `0` turns them off |
+| `EVALUATION__PATIENCE` | `0` | Evaluations in a row without a new best result after which a run ends early; `0` never ends it |
 | `MODEL__HIDDEN_SIZE` | `64` | Width of the embeddings |
 | `MODEL__LAYERS` | `3` | Number of graph layers |
 | `MODEL__ATTENTION_HEADS` | `4` | Attention heads per edge type; they share the width, which must be a multiple |
 | `LEARNING__BATCH_SIZE` | `32` | Samples per update |
 | `LEARNING__MAX_BATCH_ELEMENTS` | `1000000` | Most nodes, edges and actions that the network reads at once; lower it if the GPU runs out of memory |
-| `LEARNING__UPDATES_PER_STEP` | `1.0` | Updates of the network per action carried out in any session; `0.25` is one update every four actions |
+| `LEARNING__UPDATES_PER_STEP` | `0.25` | Updates of the network per action carried out in any session; `0.25` is one update every four actions |
 | `LEARNING__REPLAY_CAPACITY` | `100000` | Actions kept to learn from; the oldest episodes are dropped |
-| `LEARNING__DISCOUNT` | `0.95` | How much a reward counts if it comes one action later |
+| `LEARNING__DISCOUNT` | `0.8` | How much a reward counts if it comes one action later |
 | `LEARNING__RETURN_STEPS` | `3` | Actions whose rewards are added up before the network's own estimate |
 | `LEARNING__LEARNING_RATE` | `3e-4` | Step size of the optimizer |
-| `LEARNING__HUBER_DELTA` | `1.0` | Error of a score, in units of the reward, above which the loss grows only linearly |
+| `LEARNING__HUBER_DELTA` | `1.0` | Error of a score, on the compressed scale of [Learning](#learning), above which the loss grows only linearly |
 | `LEARNING__MAX_GRADIENT_NORM` | `10.0` | Length that the gradient of an update is cut to |
 | `LEARNING__TARGET_RATE` | `0.005` | How far the target network moves towards the trained one after every update |
 
-| `EXPLORATION__FIRST_RATE`, `EXPLORATION__LAST_RATE` | `1.0`, `0.05` | Share of random actions at the start of a run and after the decay |
-| `EXPLORATION__DECAY_STEPS` | `50000` | Actions until the share has fallen, evenly, from the first to the last |
+| `EXPLORATION__FIRST_RATE`, `EXPLORATION__LAST_RATE` | `1.0`, `0.1` | Share of random actions at the start of a run and after the decay |
+| `EXPLORATION__DECAY_STEPS` | `30000` | Actions until the share has fallen, evenly, from the first to the last |
 | `CURRICULUM__FIRST_MAX_ROUTERS` | `64` | Largest network at the start of a run, kept within the `SCENARIOS__*` limits |
 | `CURRICULUM__GROWTH_STEPS` | `100000` | Actions until networks up to `SCENARIOS__MAX_ROUTERS` are allowed |
 | `RUN__SEED` | `1` | Seed of the first weights, the exploration and the samples |
 | `RUN__STEPS` | `200000` | Actions, in all sessions together, after which a run is finished |
-| `RUN__STEPS_PER_EPISODE`, `RUN__EPISODES_PER_SESSION` | `20`, `4` | Actions per episode, and episodes on each network; more episodes save time for creating networks, fewer give more different ones |
-| `RUN__WARMUP_STEPS` | `1000` | Actions before the first update |
+| `RUN__STEPS_PER_EPISODE`, `RUN__EPISODES_PER_SESSION` | `20`, `1` | Actions per episode, and episodes on each network; more episodes save time for creating networks, fewer give more different ones |
+| `RUN__WARMUP_STEPS` | `2000` | Actions before the first update |
 | `RUN__CPU_THREADS` | `8` | Threads that PyTorch calculates with on the CPU |
 | `RUN__CHECKPOINT_SECONDS`, `RUN__CHECKPOINTS_KEPT` | `600.0`, `3` | Time between checkpoints, and how many of the latest are kept |
 | `RUN__SPEED_SECONDS` | `60.0` | Time over which the speed that the console shows is averaged |
@@ -451,8 +457,11 @@ for _ in range(10):
    nothing follows; if the episode was only cut off, its last state still counts.
 3. **Two networks.** The trained network chooses that best action, and the *target network* rates it. One network alone would choose the action
    that it overrates most. The target network follows the trained one slowly, by `LEARNING__TARGET_RATE` per update.
-4. **Update.** Most actions change the reward by about 0.01, but a few by more than 100. Errors above `LEARNING__HUBER_DELTA` therefore
-   count only linearly, and the gradient is cut to `LEARNING__MAX_GRADIENT_NORM`.
+4. **Compress.** Most actions change the reward by about 0.01, but a few by more than 100, and those few would decide nearly every update. The
+   network therefore learns scores on a compressed scale, `sign(x) * log(1 + |x|)`: 0.01 stays 0.01, and 100 becomes 4.6. The order of actions
+   stays the same. The rating in step 3 is converted back before it is added to what was earned. It is also limited to the
+   penalties that are left in that state, because no action can earn more than a perfect network. Without this limit, a few scores grew without end.
+5. **Update.** Errors above `LEARNING__HUBER_DELTA` count only linearly, and the gradient is cut to `LEARNING__MAX_GRADIENT_NORM`.
 
 The reward weights are applied when the buffer reads an episode, so new weights also apply to old data. The buffer is in memory, and drops its
 oldest episodes above `LEARNING__REPLAY_CAPACITY` actions. 100,000 take about 5 GB with networks like those of `training collect`.
@@ -486,7 +495,7 @@ bottom; otherwise it is at the end of each line. `train.log` gets every line, wi
 | `reward` | Of the state at the end of the episode: minus the sum of its penalties, so closer to 0 is better. 0 itself is out of reach, because carrying traffic already costs something. Compare it only on the same network |
 | `improvement` | How much better the episode's actions made the reward, the cost of the changes included; above 0 is good |
 | `exploration` | Share of random actions. While it is high, the improvement says little about the network |
-| `loss` | Of the latest update: how far the scores were from their learning targets. The targets are partly the network's own estimates, so a low loss alone does not prove that it learns |
+| `loss` | Of the latest update: how far the scores were from their learning targets, on the compressed scale of [Learning](#learning). The targets are partly the network's own estimates, so a low loss alone does not prove that it learns |
 | `mean score` | Of the latest update: how much improvement the network expects from an action and those after it, on average. If it keeps growing while `exploration` is low and `improvement` stays flat, the network overrates its actions |
 | `steps/s`, `updates/s` | Speed over the last `RUN__SPEED_SECONDS` |
 | `waiting for the simulator` | Share of that time in which training had nothing to do. If it is high, the simulator limits the speed, otherwise the updates do |
@@ -505,13 +514,60 @@ directory, so keep it.
 runs/<run>/                    named after the time it was started (UTC)
   settings.json                the settings, to read
   checkpoints/step-<n>.pt      the latest checkpoints
-  model.pt                     only the network, for `load_model`
+  model.pt                     only the latest network, for `load_model`
+  best.pt                      the network with the best evaluation of the run, likewise
   train.log                    what the command showed, with times
   metrics.jsonl                the numbers of every episode
+  evaluations.jsonl            the results of all evaluations
   plots/metrics.png            what `training-plot` drew
 ```
 
 One process at a time can work on a run.
+
+### Evaluation
+
+`training evaluate` shows whether a run has learned something useful. It lets the network of the run's latest checkpoint act on validation networks, which
+training never uses, and compares it with the baseline policies. It needs a running simulator:
+
+```shell
+uv run training evaluate            # the run started last, which may still be working
+uv run training evaluate <run>      # another one
+uv run training evaluate --best     # its best network so far instead of the latest one
+```
+
+Every policy gets an episode of `EVALUATION__STEPS_PER_EPISODE` steps from the same initial state of each network. The model always takes the
+action with the best score, and never a random one. The table has a row per size group:
+
+| Column | Meaning |
+|---|---|
+| `random`, `greedy`, `model` | Improvement per episode: mean, and the median in parentheses. Look at both, because a few networks gain far more than the others. Doing nothing earns 0 |
+| `vs noop`, `vs random`, `vs greedy` | Share of the networks on which the model was better / worse than this policy; the rest are draws |
+
+`greedy` tries `EVALUATION__GREEDY_TRIES` actions in the simulator before every step, while the model tries none, so it is a strong opponent.
+
+The validation networks depend on the current `SCENARIOS__*` settings and not on the run, so different runs are compared on the same ones. If a run was
+trained with other limits, such as `SCENARIOS__MAX_ROUTERS=128`, set them here too. Results are added to `evaluations.jsonl` of the run, and
+`training-plot` draws them. The episodes are not stored, so that they cannot be trained on.
+
+**While it trains,** a run evaluates itself every `EVALUATION__EVERY_STEPS` steps and at its end, on the networks of its own settings.
+
+Training pauses during an evaluation and continues after it. Every evaluation compares the model with three simple strategies that don't learn: doing nothing,
+random actions and a greedy rule. Their results on the validation networks never change, so the program runs them once after a start or resume, remembers the
+results and compares the model with them in every later evaluation too.
+
+The sessions of the run stay open during an evaluation, so for that time the simulator has up to twice as many.
+After each evaluation, the run prints a line and writes a checkpoint:
+
+```
+Evaluation at step 20003: median improvement +0.16 (random -0.40, greedy +0.72), mean +0.36, worst -14.23, better than noop on 59%; the best so far
+```
+
+- **The best network** is kept in `best.pt`, because later ones can be worse. It is the one with the highest **median** improvement: a few networks can change
+  by hundreds and would decide the mean. Look at `worst` too, which the median hides.
+- **How long to train:** until the median has stopped rising over several evaluations. `EVALUATION__PATIENCE=5` ends a run by itself after five in a row
+  without a new best result, and it cannot be resumed then. Choose it so that the run gets well past the decay of the exploration and the growth of the networks.
+- **Small differences are chance.** With 100 networks, a share such as 60 % is uncertain by about 10 points. The best of many evaluations also looks a little
+  better than it is, because luck helps to be chosen.
 
 ### Metrics and plots
 
@@ -531,6 +587,8 @@ needs no simulator and works while the run does. Each point is the mean of the e
 | Action types | What the network does, random actions included. A single type taking over is worth a look |
 | Exploration | Share of random actions |
 | Network size | Mean routers, which grow with the curriculum |
+| Validation: won, Validation: improvement | The latest [evaluation](#evaluation) by network size, if there is one |
+| Validation over time | All evaluations on the same networks as the latest one. When the line of the model has stopped rising, more training will hardly help |
 
 `metrics.jsonl` has one JSON object per episode, with these values and more: reward, length, learning targets, gradient norm and speed. The fields are described in
 `EpisodeMetrics` in [metrics.py](src/mnetcast_training/run/metrics.py). `loss`, `mean_score`, `mean_target` and `gradient_norm` are means over all updates since the

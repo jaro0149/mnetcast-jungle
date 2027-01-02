@@ -233,7 +233,7 @@ class SampledScenario:
 
 
 class ScenarioProvider(ABC):
-    """Opens sessions on new networks, which it generates from seeds."""
+    """Opens sessions on networks that it generates from seeds."""
 
     @abstractmethod
     def open(
@@ -255,6 +255,25 @@ class ScenarioProvider(ABC):
 
         Raises:
             ScenarioSamplingError: if no newly generated candidate fits after the allowed number of attempts; raised on
+                entering the block.
+
+        """
+
+    @abstractmethod
+    def open_same(self, seed: int, split: ScenarioSplit) -> AbstractContextManager[SampledScenario]:
+        """Open the network that belongs to a seed, whether it was used before or not.
+
+        It is the same every time, as long as the settings of the scenarios are.
+
+        Args:
+            seed: says which network.
+            split: the disjoint training, validation or test seed set.
+
+        Returns:
+            The context of the scenario with its live session.
+
+        Raises:
+            ScenarioSamplingError: if no candidate of the seed fits after the allowed number of attempts; raised on
                 entering the block.
 
         """

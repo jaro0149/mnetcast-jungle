@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, override
 
 import numpy as np
@@ -45,16 +46,39 @@ def _network(seed: int = 1) -> ActionValueNetwork:
     return ActionValueNetwork(SETTINGS)
 
 
+def _compressed(value: float) -> float:
+    """Calculate the score that stands for an improvement.
+
+    Returns:
+        The score.
+
+    """
+    return math.copysign(math.log1p(abs(value)), value)
+
+
+def _expanded(score: float) -> float:
+    """Calculate the improvement that a score stands for.
+
+    Returns:
+        The improvement.
+
+    """
+    return math.copysign(math.expm1(abs(score)), score)
+
+
 def _learning(**changes: float) -> LearningSettings:
     return load_settings().learning.model_copy(update=changes)
 
 
-def _experience(gain: float, discount: float, allowed: list[int], *, routers: int = 12) -> Experience:
+def _experience(
+    gain: float, discount: float, allowed: list[int], *, routers: int = 12, limit: float = math.inf
+) -> Experience:
     sample = random_network(routers)
     builder = GraphBuilder(sample.network)
     graph = builder.from_observation(sample.observation)
     before = ModelInput(graph, builder.actions_in(graph, torch.tensor([1])))
-    return Experience(before, gain, ModelInput(graph, builder.actions_in(graph, torch.tensor(allowed))), discount)
+    after = ModelInput(graph, builder.actions_in(graph, torch.tensor(allowed)))
+    return Experience(before, gain, after, discount, limit)
 
 
 def _samples() -> list[Experience]:
@@ -80,7 +104,7 @@ def _samples() -> list[Experience]:
 def test_one_network_chooses_and_the_other_one_rates(max_batch_elements: int) -> None:
     """Calculate double-DQN targets by hand, all at once and in parts."""
     trained = _KnownScores(0, 3, 2, 9)
-    target = _KnownScores(1, 5, 8, 7)
+    target = _KnownScores(*map(_compressed, (1, 5, 8, 7)))
     samples = [
         _experience(1.0, 0.25, [0, 1, 2]),  # the trained one prefers 1, which the target rates 5, though 2 has 8
         _experience(-2.0, 0.5, [0, 2]),  # only 0 and 2 are allowed: 2, rated 8
@@ -89,7 +113,17 @@ def test_one_network_chooses_and_the_other_one_rates(max_batch_elements: int) ->
 
     scores = expected_scores(trained, target, samples, max_batch_elements)
 
-    assert values(scores) == pytest.approx([1 + 0.25 * 5, -2 + 0.5 * 8, 4])
+    assert values(scores) == pytest.approx([_compressed(value) for value in (1 + 0.25 * 5, -2 + 0.5 * 8, 4)])
+
+
+def test_a_later_state_is_worth_at_most_what_is_left_to_gain() -> None:
+    """Ignore the part of an estimate that no action could earn, even if it is too large for a number."""
+    network = _KnownScores(_compressed(10), 1000.0, _compressed(-10))
+    samples = [_experience(1.0, 0.5, [action], limit=30.0) for action in range(3)]
+
+    scores = expected_scores(network, network, samples, NO_LIMIT)
+
+    assert values(scores) == pytest.approx([_compressed(value) for value in (1 + 0.5 * 10, 1 + 0.5 * 30, 1 - 0.5 * 10)])
 
 
 def test_the_learner_overfits_a_few_episodes() -> None:
@@ -104,7 +138,7 @@ def test_the_learner_overfits_a_few_episodes() -> None:
     assert last.loss < first.loss / 1000
     assert last.mean_score == pytest.approx(last.mean_target, abs=0.05)
     with torch.no_grad():
-        scores = [values(network(*sample.before))[0] for sample in samples]
+        scores = [_expanded(values(network(*sample.before))[0]) for sample in samples]
     assert scores == pytest.approx([sample.gain for sample in samples], abs=0.1)
 
 
@@ -126,7 +160,7 @@ def test_later_rewards_reach_earlier_actions_through_the_estimate() -> None:
         learner.update(samples)
 
     with torch.no_grad():
-        scores = {sample.gain: values(model(*sample.before))[0] for sample in samples}
+        scores = {sample.gain: _expanded(values(model(*sample.before))[0]) for sample in samples}
     assert scores == pytest.approx({0: 2, 4: 4}, abs=0.2)
 
 
@@ -154,23 +188,23 @@ def test_the_target_network_follows_slowly() -> None:
 
     learner.update([sample._replace(gain=10.0)])
     unmoved = learner.update([sample]).mean_target
-    assert unmoved == pytest.approx(before, abs=1e-3)
+    assert unmoved == pytest.approx(_expanded(before), abs=1e-3)
     assert values(network(*sample.after))[0] != pytest.approx(before, abs=1e-2)
 
     copying = DqnLearner(network, _learning(learning_rate=0.01, target_rate=1.0))
     copying.update([sample._replace(gain=10.0)])
     current = values(network(*sample.after))[0]
-    assert copying.update([sample]).mean_target == pytest.approx(current, abs=1e-4)
+    assert copying.update([sample]).mean_target == pytest.approx(_expanded(current), abs=1e-4)
 
 
 def test_rare_large_rewards_do_not_take_over() -> None:
-    """Let the loss grow linearly above the delta, and cut the gradient."""
+    """Compress the target, and let the loss grow linearly above the delta."""
     network = _network()
     score = values(network(*_experience(0, 0, [0]).before))[0]
 
-    result = DqnLearner(network, _learning(huber_delta=1.0)).update([_experience(200 + score, 0.0, [0])])
+    result = DqnLearner(network, _learning(huber_delta=1.0)).update([_experience(1000.0, 0.0, [0])])
 
-    assert result.loss == pytest.approx(200 - 0.5, abs=1e-3)
+    assert result.loss == pytest.approx(math.log1p(1000) - score - 0.5, abs=1e-3)
     assert result.gradient_norm > 0
 
 

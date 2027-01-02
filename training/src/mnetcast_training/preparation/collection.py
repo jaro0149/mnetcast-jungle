@@ -3,13 +3,12 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from threading import Event
 from typing import TYPE_CHECKING
 
 from mnetcast_training.rl import baseline_policies, improvement
 from mnetcast_training.store import EpisodeRecorder
+from mnetcast_training.utils.parallel import work_in_parallel
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -38,10 +37,6 @@ class CollectedNetwork:
     improvements: dict[str, float]
 
 
-class _StoppedError(Exception):
-    """The collection ends early, so an unfinished episode is given up."""
-
-
 def collect_episodes(
     scenarios: ScenarioProvider,
     store: DataStore,
@@ -66,35 +61,26 @@ def collect_episodes(
         The networks, in the order of the seeds.
 
     """
-    stopped = Event()
     collection = settings.collection
 
-    def collect(seed: int) -> CollectedNetwork:
-        _check(stopped)
+    def collect(seed: int, check: Callable[[], None]) -> CollectedNetwork:
         with scenarios.open(seed) as sampled:
             session = sampled.session
             scenario_id = store.add_scenario(sampled.entry.request, session)
             improvements: dict[str, float] = {}
             for policy in baseline_policies(seed, greedy_tries=collection.greedy_tries):
                 session.reset()
-                episode, improvements[policy.name] = _run(session, policy, seed, collection.steps_per_episode, stopped)
+                episode, improvements[policy.name] = _run(session, policy, seed, collection.steps_per_episode, check)
                 store.add_episode(scenario_id, episode)
             return CollectedNetwork(seed, scenario_id, session.info.routers, improvements)
 
-    collected: list[CollectedNetwork] = []
-    parallel = settings.simulator.parallel_sessions
     seeds = range(first_seed, first_seed + collection.networks)
-    with ThreadPoolExecutor(max_workers=parallel) as workers:
-        try:
-            for network in workers.map(collect, seeds, buffersize=parallel):
-                collected.append(network)
-                report(network)
-        finally:
-            stopped.set()  # Before the executor waits for its threads.
-    return tuple(collected)
+    return work_in_parallel(collect, seeds, workers=settings.simulator.parallel_sessions, report=report)
 
 
-def _run(session: NetworkSession, policy: Policy, seed: int, steps: int, stopped: Event) -> tuple[Episode, float]:
+def _run(
+    session: NetworkSession, policy: Policy, seed: int, steps: int, check: Callable[[], None]
+) -> tuple[Episode, float]:
     """Record an episode from the initial state.
 
     Returns:
@@ -105,13 +91,8 @@ def _run(session: NetworkSession, policy: Policy, seed: int, steps: int, stopped
     reward = session.reward()
     earned = 0.0
     for _ in range(steps):
-        _check(stopped)
+        check()
         following = recorder.step(policy.choose(session, recorder.observation, recorder.mask)).reward
         earned += improvement(reward, following)
         reward = following
     return recorder.episode(policy=policy.name, seed=seed, truncated=True), earned
-
-
-def _check(stopped: Event) -> None:
-    if stopped.is_set():
-        raise _StoppedError

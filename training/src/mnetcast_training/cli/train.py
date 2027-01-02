@@ -23,13 +23,19 @@ if TYPE_CHECKING:
 def train() -> None:
     """Start a run; progress goes to stderr."""
     settings = settings_or_exit()
-    _follow(lambda display: start_run(settings, begin=display.begin, report=display.report))
+    _follow(
+        lambda display: start_run(settings, begin=display.begin, report=display.report, evaluated=display.evaluated)
+    )
 
 
 def resume(run: str | None) -> None:
     """Continue a run; progress goes to stderr."""
     settings = settings_or_exit()
-    _follow(lambda display: resume_run(settings, run, begin=display.begin, report=display.report))
+    _follow(
+        lambda display: resume_run(
+            settings, run, begin=display.begin, report=display.report, evaluated=display.evaluated
+        )
+    )
 
 
 def _follow(training: Callable[[RunDisplay], RunOutcome]) -> None:
@@ -45,10 +51,17 @@ def _follow(training: Callable[[RunDisplay], RunOutcome]) -> None:
         except KeyboardInterrupt:
             sys.exit("Training stopped before the run started")
         ending = "finished" if outcome.finished else "suspended"
+        if outcome.stopped_improving:
+            ending = "finished early, because it stopped improving"
         message = (
             f"Run {outcome.name} {ending}: {outcome.steps} steps, {outcome.episodes} episodes, "
             f"{outcome.updates} updates"
         )
+        if best := outcome.best:
+            message += (
+                f"\nBest model: {best.path}, after {best.steps} steps, "
+                f"with a median improvement of {best.improvement:+.2f} on validation networks"
+            )
         display.end(message)
     sys.stdout.write(f"{message}\n" if outcome.finished else f"{message}\n{_resume_hint(outcome.name)}\n")
 

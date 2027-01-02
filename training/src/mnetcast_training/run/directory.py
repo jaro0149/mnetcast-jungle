@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
     from mnetcast_training.engine import TrainingState
 
-_FORMAT = 1
+_FORMAT = 2  # 2: the network gives compressed scores.
 _CHECKPOINTS = "checkpoints"
 _PATTERN = "step-*.pt"
 
@@ -96,6 +96,16 @@ class RunDirectory:
         return self._path / "metrics.jsonl"
 
     @property
+    def evaluations(self) -> Path:
+        """Where the comparisons with the baselines are."""
+        return self._path / "evaluations.jsonl"
+
+    @property
+    def best(self) -> Path:
+        """The network that had the best result on the validation networks, if the run was evaluated on the way."""
+        return self._path / "best.pt"
+
+    @property
     def plots(self) -> Path:
         """The directory for drawings of the metrics."""
         return self._path / "plots"
@@ -128,6 +138,10 @@ class RunDirectory:
         save_model(self._path / "model.pt", state.network, settings.model)
         for old in self._checkpoints()[: -settings.run.checkpoints_kept]:
             old.unlink()
+
+    def save_best(self, state: TrainingState) -> None:
+        """Keep the current network apart from the checkpoints, which are deleted after a while."""
+        save_model(self.best, state.network, state.settings.model)
 
     def load(self) -> tuple[Settings, dict[str, Any]]:
         """Read the latest checkpoint.

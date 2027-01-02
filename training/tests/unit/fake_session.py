@@ -6,8 +6,9 @@ Its reward is the given penalties times the weights of its settings, as in the s
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, cast, override
 
+from mnetcast_training.graph import EDGE_FEATURES, GLOBAL_FEATURES, NODE_FEATURES
 from mnetcast_training.simulator import NetworkSession, Receiver
 from mnetcast_training.simulator.models import (
     Action,
@@ -22,6 +23,7 @@ from mnetcast_training.simulator.models import (
     Reconfiguration,
     Reward,
     Router,
+    SessionInfo,
     State,
     StateRequest,
     Stream,
@@ -31,6 +33,8 @@ from mnetcast_training.simulator.models import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from pydantic import JsonValue
 
 TERMS = ("loss", "delay", "jitter", "efficiency", "headroom", "reconfiguration", "protection", "switchover")
@@ -252,3 +256,33 @@ class FakeSession:
             ),
             metrics=self._summary(),
         )
+
+
+class CompleteSession(FakeSession):
+    """Has all features that a graph needs, and can be reset."""
+
+    info = SessionInfo.model_construct(routers=3)
+
+    @override
+    def observe(self) -> Observation:
+        links = [name for name in EDGE_FEATURES["router", "link", "router"] if not name.startswith("reverse_")]
+        return (
+            super()
+            .observe()
+            .model_copy(
+                update={
+                    "routers": self._features(3, [name for name in NODE_FEATURES["router"] if name != "log_degree"]),
+                    "links": self._features(4, links),
+                    "streams": self._features(2, [name.removeprefix("log_") for name in NODE_FEATURES["stream"]]),
+                    "global_": self._features(1, GLOBAL_FEATURES),
+                }
+            )
+        )
+
+    def _features(self, rows: int, names: Sequence[str]) -> FeatureTable:
+        values = (0.1 * self.version,) * (rows * len(names))
+        return FeatureTable(names=tuple(names), rows=rows, columns=len(names), values=values)
+
+    def reset(self) -> None:
+        """Go back to the start."""
+        self.version = 0

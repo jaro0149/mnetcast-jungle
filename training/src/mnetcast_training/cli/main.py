@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from mnetcast_training.cli.calibrate import calibrate
 from mnetcast_training.cli.collect import collect
+from mnetcast_training.cli.evaluate import evaluate
 from mnetcast_training.cli.train import resume, train
 
 if TYPE_CHECKING:
@@ -45,6 +46,15 @@ def main(arguments: Sequence[str] | None = None) -> None:
         description="Continue a run from its latest checkpoint, with the settings it was started with.",
     )
     resume_parser.add_argument("run", nargs="?", help="name of the run; by default the one started last")
+    evaluate_parser = commands.add_parser(
+        "evaluate",
+        help="compare a training run with simple policies",
+        description="Let the network of a run and the baseline policies act on validation networks in the simulator.",
+    )
+    evaluate_parser.add_argument("run", nargs="?", help="name of the run; by default the one started last")
+    evaluate_parser.add_argument(
+        "--best", action="store_true", help="use the best network of the run instead of the latest one"
+    )
     options = parser.parse_args(arguments)
     if options.command == "calibrate":
         calibrate()
@@ -54,6 +64,8 @@ def main(arguments: Sequence[str] | None = None) -> None:
         train()
     elif options.command == "resume":
         resume(options.run)
+    elif options.command == "evaluate":
+        evaluate(options.run, best=options.best)
     else:
         parser.print_help(sys.stderr)
         parser.exit(2, f"\n{parser.prog}: error: a command is required\n")

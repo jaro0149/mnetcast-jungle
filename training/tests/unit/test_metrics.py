@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
 
 from mnetcast_training.plot import main
 from mnetcast_training.rl import UpdateResult
-from mnetcast_training.run import EpisodeReport, RunError, Speed, load_metrics
+from mnetcast_training.run import EpisodeReport, EvaluatedNetwork, Evaluation, RunError, Speed, load_metrics
 from mnetcast_training.run.metrics import MetricsLog, read_metrics
 
 if TYPE_CHECKING:
@@ -17,6 +18,16 @@ if TYPE_CHECKING:
 
 _PNG = b"\x89PNG"
 _LEARNED = UpdateResult(loss=0.5, mean_score=1.5, mean_target=1.25, gradient_norm=2.0)
+
+
+def _image_height(path: Path) -> int:
+    """Read the height from the header of a PNG.
+
+    Returns:
+        The pixels.
+
+    """
+    return int.from_bytes(path.read_bytes()[20:24], "big")
 
 
 def _report(episode: int, learned: UpdateResult | None = None) -> EpisodeReport:
@@ -100,6 +111,27 @@ def test_plot_draws_a_run_of_any_length(run: Path, capsys: pytest.CaptureFixture
     assert list(path.parent.iterdir()) == [path]
 
 
+def test_plot_adds_the_latest_evaluation(run: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Draw more panels when the run was compared with the baselines."""
+    MetricsLog(run / "metrics.jsonl", 0).add(_report(1))
+    main([])
+    path = run / "plots" / "metrics.png"
+    without = _image_height(path)
+    networks = tuple(
+        EvaluatedNetwork(
+            seed=seed, routers=20 * seed, improvements={"noop": 0, "random": -1, "greedy": 2, "model": seed}
+        )
+        for seed in (1, 2, 3)
+    )
+    evaluation = Evaluation(time=datetime.now(tz=UTC), run="today", steps=20, updates=3, networks=networks)
+    (run / "evaluations.jsonl").write_text(f"{evaluation.model_dump_json()}\n" * 2, encoding="utf-8")
+
+    main([])
+
+    assert _image_height(path) > without
+    assert capsys.readouterr().out == f"{path}\n" * 2
+
+
 def test_plot_tells_what_is_missing(run: Path) -> None:
     """Exit without a traceback if there is no such run, or nothing to draw yet."""
     with pytest.raises(SystemExit, match="Run today has no metrics yet"):
@@ -110,8 +142,8 @@ def test_plot_tells_what_is_missing(run: Path) -> None:
 
 
 def test_a_broken_file_is_named(run: Path) -> None:
-    """Say which file it is."""
+    """Say which run it belongs to."""
     (run / "metrics.jsonl").write_text("{}\n", encoding="utf-8")
 
-    with pytest.raises(RunError, match=r"metrics\.jsonl cannot be read"):
+    with pytest.raises(RunError, match="metrics of run today cannot be read"):
         load_metrics(run.parent, None)

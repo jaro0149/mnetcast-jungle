@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 import tomllib
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -12,7 +13,16 @@ import pytest
 from mnetcast_training.cli import main
 from mnetcast_training.preparation import CalibratedRewards, CalibrationError, CollectedNetwork, Measurement, SizeGroup
 from mnetcast_training.rl import UpdateResult
-from mnetcast_training.run import EpisodeReport, RunOutcome, RunStart, Speed
+from mnetcast_training.run import (
+    BestModel,
+    EpisodeReport,
+    EvaluatedNetwork,
+    Evaluation,
+    RunEvaluation,
+    RunOutcome,
+    RunStart,
+    Speed,
+)
 from mnetcast_training.settings import RewardShareSettings, load_settings
 from mnetcast_training.simulator.errors import SimulatorError, SimulatorUnavailableError
 from mnetcast_training.utils.device import DeviceError
@@ -155,11 +165,26 @@ def test_train_shows_the_run_and_how_to_resume(
     monkeypatch.setenv("TERM", "xterm")
     monkeypatch.delenv("FORCE_COLOR", raising=False)
 
-    def start(_: Settings, *, begin: Callable[[RunStart], None], report: Callable[[EpisodeReport], None]) -> RunOutcome:
+    best = BestModel(tmp_path / "best.pt", 10, 0.4)
+    networks = tuple(
+        EvaluatedNetwork(seed=seed, routers=20, improvements={"noop": 0, "random": -1, "greedy": 2, "model": earned})
+        for seed, earned in enumerate((-8.0, 0.25, 1.0))
+    )
+    evaluation = Evaluation(time=datetime.now(tz=UTC), run="today", steps=20, updates=3, networks=networks)
+
+    def start(
+        _: Settings,
+        *,
+        begin: Callable[[RunStart], None],
+        report: Callable[[EpisodeReport], None],
+        evaluated: Callable[[RunEvaluation], None],
+    ) -> RunOutcome:
         begin(_start(tmp_path))
         report(_episode(None))
         report(_episode(UpdateResult(loss=0.01234, mean_score=0.5, mean_target=0.0, gradient_norm=1.0)))
-        return RunOutcome("today", finished=False, steps=20, episodes=1, updates=3)
+        evaluated(RunEvaluation(evaluation, best))
+        evaluated(RunEvaluation(evaluation, best._replace(steps=20)))
+        return RunOutcome("today", finished=False, steps=20, episodes=1, updates=3, best=best)
 
     monkeypatch.setattr("mnetcast_training.cli.train.start_run", start)
 
@@ -176,6 +201,12 @@ def test_train_shows_the_run_and_how_to_resume(
     assert f"{results}; {speed}\n" in log
     assert "no update yet" in log
     assert "Run today suspended: 20 steps" in log
+    assert (
+        "Evaluation at step 20: median improvement +0.25 (random -1.00, greedy +2.00), mean -2.25, worst -8.00, "
+        "better than noop on 67%; the best was +0.40 at step 10\n"
+    ) in shown
+    assert "better than noop on 67%; the best so far\n" in log
+    assert f"Best model: {best.path}, after 10 steps, with a median improvement of +0.40" in output.out
     assert "device:    cpu" in shown
     assert results in shown
     assert (f"{results}; {speed}" in shown) is not terminal
@@ -189,7 +220,10 @@ def test_resume_names_ignored_settings_and_failures(
 ) -> None:
     """Say that the run keeps its own values, and how to go on after the simulator failed."""
 
-    def resume(_: Settings, run: str | None, *, begin: Callable[[RunStart], None], report: object) -> RunOutcome:
+    def resume(
+        _: Settings, run: str | None, *, begin: Callable[[RunStart], None], report: object, evaluated: object
+    ) -> RunOutcome:
+        assert evaluated
         assert run == (arguments[1] if len(arguments) > 1 else None)
         assert report
         begin(_start(tmp_path)._replace(resumed=True, ignored=("model.layers",)))

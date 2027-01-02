@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 from mnetcast_training.graph import GraphBuilder, ModelInput
-from mnetcast_training.rl.reward import improvements
+from mnetcast_training.rl.reward import improvements, most_to_gain
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -28,6 +28,7 @@ class Experience(NamedTuple):
         gain: what the actions earned together, the later ones discounted.
         after: the state after them, with all actions that are allowed there.
         discount: how much the best score in that state counts; 0 if the policy ended the episode there.
+        limit: the most that actions can still earn from that state.
 
     """
 
@@ -35,12 +36,14 @@ class Experience(NamedTuple):
     gain: float
     after: ModelInput
     discount: float
+    limit: float
 
 
 @dataclass(frozen=True)
 class _StoredEpisode:
     episode: Episode
     earned: NDArray[np.float64]
+    limits: NDArray[np.float64]
 
 
 @dataclass(frozen=True)
@@ -99,7 +102,11 @@ class ReplayBuffer:
             message = f"Episode {episode_id} of scenario {scenario_id} is in the replay buffer already"
             raise ValueError(message)
         episode = self._store.episode(scenario_id, episode_id)
-        stored = _StoredEpisode(episode, improvements(episode.rewards, self._weights))
+        stored = _StoredEpisode(
+            episode,
+            earned=improvements(episode.rewards, self._weights),
+            limits=most_to_gain(episode.rewards, self._weights),
+        )
         network = self._networks.get(scenario_id)
         if network is None:
             network = _Network(GraphBuilder(self._store.scenario(scenario_id).network))
@@ -158,4 +165,5 @@ class ReplayBuffer:
             gain=gain,
             after=ModelInput(after, builder.actions_in(after, torch.as_tensor(episode.mask(last)))),
             discount=0.0 if ended else discount ** (last - step),
+            limit=float(stored.limits[last]),
         )

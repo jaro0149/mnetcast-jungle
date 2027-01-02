@@ -66,6 +66,16 @@ class ScenarioCatalogue:
         with self._locked() as handle:
             return tuple(_read_entries(handle).values())
 
+    def find(self, request_id: str) -> CatalogueEntry | None:
+        """Look a request up.
+
+        Returns:
+            What is known about it, or None if it was never made.
+
+        """
+        with self._locked() as handle:
+            return _read_entries(handle).get(request_id)
+
     def reserve(self, candidate: ScenarioRequest) -> bool:
         """Record a request before creating it.
 
@@ -226,24 +236,57 @@ class ScenarioSampler(ScenarioProvider):
             candidate = self._request_for_seed(seed, split, attempt=attempt, max_routers=ceiling)
             if not self._catalogue.reserve(candidate):
                 continue
-            recorded = False
-            try:
-                with self._sessions.open(candidate.request) as session:
-                    entry, within_ceiling = self._measure(candidate, session.info.routers, ceiling)
-                    recorded = True
-                    if within_ceiling:
-                        yield SampledScenario(entry, session)
-                        return
-            except BaseException:
-                if not recorded:
-                    self._record(candidate, CatalogueStatus.FAILED)
-                raise
-
-        message = (
-            f"No new scenario fit {self._settings.min_routers}..{ceiling} routers "
-            f"in {self._settings.max_attempts} attempts"
-        )
+            with self._measured(candidate) as sampled:
+                if self._fits(sampled.entry, ceiling):
+                    yield sampled
+                    return
+        message = f"No new scenario fit {self._tried(ceiling)}"
         raise ScenarioSamplingError(message)
+
+    @override
+    @contextmanager
+    def open_same(self, seed: int, split: ScenarioSplit) -> Generator[SampledScenario]:
+        _check_seed(seed)
+        _check_split(split)
+        ceiling = self._settings.max_routers
+        for attempt in range(self._settings.max_attempts):
+            candidate = self._request_for_seed(seed, split, attempt=attempt)
+            known = self._catalogue.find(candidate.request_id)
+            if known is None:
+                self._catalogue.reserve(candidate)
+            elif known.actual_routers is not None and not self._fits(known, ceiling):
+                continue  # Creating it again would only give the same size.
+            with self._measured(candidate) as sampled:
+                if self._fits(sampled.entry, ceiling):
+                    yield sampled
+                    return
+        message = f"No scenario of seed {seed} fits {self._tried(ceiling)}"
+        raise ScenarioSamplingError(message)
+
+    @contextmanager
+    def _measured(self, candidate: ScenarioRequest) -> Generator[SampledScenario]:
+        """Open a reserved candidate, and record its size or that it failed.
+
+        Yields:
+            The candidate, whatever its size.
+
+        """
+        recorded = False
+        try:
+            with self._sessions.open(candidate.request) as session:
+                entry = self._measure(candidate, session.info.routers)
+                recorded = True
+                yield SampledScenario(entry, session)
+        except BaseException:
+            if not recorded:
+                self._record(candidate, CatalogueStatus.FAILED)
+            raise
+
+    def _fits(self, entry: CatalogueEntry, ceiling: int) -> bool:
+        return entry.actual_routers is not None and self._settings.min_routers <= entry.actual_routers <= ceiling
+
+    def _tried(self, ceiling: int) -> str:
+        return f"{self._settings.min_routers}..{ceiling} routers in {self._settings.max_attempts} attempts"
 
     def _record(
         self, candidate: ScenarioRequest, status: CatalogueStatus, routers: int | None = None
@@ -261,11 +304,10 @@ class ScenarioSampler(ScenarioProvider):
             )
         )
 
-    def _measure(self, candidate: ScenarioRequest, routers: int, ceiling: int) -> tuple[CatalogueEntry, bool]:
+    def _measure(self, candidate: ScenarioRequest, routers: int) -> CatalogueEntry:
         accepted = self._settings.min_routers <= routers <= self._settings.max_routers
         status = CatalogueStatus.ACCEPTED if accepted else CatalogueStatus.REJECTED
-        entry = self._record(candidate, status, routers)
-        return entry, accepted and routers <= ceiling
+        return self._record(candidate, status, routers)
 
     def _ceiling(self, max_routers: int | None) -> int:
         ceiling = self._settings.max_routers if max_routers is None else max_routers

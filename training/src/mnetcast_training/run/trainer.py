@@ -142,7 +142,12 @@ class Trainer:
         self._saved = time.monotonic()
 
     def run(
-        self, *, stopped: Callable[[], bool], save: Callable[[], None], report: Callable[[EpisodeReport], None]
+        self,
+        *,
+        stopped: Callable[[], bool],
+        save: Callable[[], None],
+        report: Callable[[EpisodeReport], None],
+        evaluate: Callable[[], None],
     ) -> None:
         """Train; afterwards all sessions are deleted and the state is saved.
 
@@ -153,11 +158,12 @@ class Trainer:
             stopped: whether to stop early.
             save: writes a checkpoint; called from time to time and at the end.
             report: called after every episode.
+            evaluate: called when an evaluation is due, and followed by a checkpoint; the open sessions wait for it.
 
         """
         with ThreadPoolExecutor(max_workers=self._settings.simulator.parallel_sessions) as workers:
             try:
-                self._train(workers, stopped, save, report)
+                self._train(workers, stopped, save, report, evaluate)
             finally:
                 self._close_sessions()  # Before the executor waits for its threads.
         self._note_events(report)
@@ -172,6 +178,7 @@ class Trainer:
         stopped: Callable[[], bool],
         save: Callable[[], None],
         report: Callable[[EpisodeReport], None],
+        evaluate: Callable[[], None],
     ) -> None:
         while not (stopped() or self._state.finished or self._failure):
             while self._open_sessions < self._settings.simulator.parallel_sessions:
@@ -180,9 +187,26 @@ class Trainer:
             self._note_events(report)
             self._answer()
             self._update()
-            if not self._seconds_to_checkpoint():
+            evaluated = self._evaluate(evaluate)
+            if evaluated or not self._seconds_to_checkpoint():
                 save()
                 self._saved = time.monotonic()
+
+    def _evaluate(self, evaluate: Callable[[], None]) -> bool:
+        """Evaluate the network if it is time to.
+
+        Returns:
+            Whether it was; a failure of the simulator ends the run like one during training.
+
+        """
+        if not self._state.evaluation_due:
+            return False
+        try:
+            with self._speed.leaving_out():
+                evaluate()
+        except (SimulatorError, ScenarioSamplingError) as error:
+            self._failure = error
+        return not self._state.evaluation_due
 
     def _seconds_to_checkpoint(self) -> float:
         return max(0.0, self._saved + self._settings.run.checkpoint_seconds - time.monotonic())

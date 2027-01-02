@@ -24,3 +24,4 @@ start it if it does not answer (skill `run-simulator-container`). `uv run traini
 continues one, see the skill `resume-training`. `uv run training calibrate`
 derives the reward weights, see the skill `calibrate-reward-weights`; `uv run training collect` fills the data store, see the
 skill `collect-training-data`. `uv run training-plot` draws a run, see the skill `plot-training-metrics`.
+`uv run training evaluate` compares a run with the baselines, see the skill `evaluate-training-run`.

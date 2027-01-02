@@ -25,14 +25,14 @@ interfaces in `api.py`; the others have no interfaces. Only `utils/` exports not
 |---|---|
 | `simulator/` | The only access to the simulator, over its REST API: `SessionProvider`, `ScenarioProvider`, `NetworkSession` |
 | `store/` | Scenarios and episodes on disk, to train any later network on: `DataStore`, `EpisodeRecorder` |
-| `rl/` | What chooses actions, what they earn, and learning from it: `Policy` and the baselines, `ExploringAgent`, `ReplayBuffer`, `DqnLearner` |
-| `run/` | Training runs with checkpoints: `start_run`, `resume_run`, and `load_metrics` for what they write down; inside, `Trainer` steps the sessions |
+| `rl/` | What chooses actions, what they earn, and learning from it: `Policy`, the baselines and `ModelPolicy`, `ExploringAgent`, `ReplayBuffer`, `DqnLearner` |
+| `run/` | Training runs with checkpoints: `start_run`, `resume_run`, `evaluate_run` for the comparison with the baselines, and `load_metrics` for what they write down; inside, `Trainer` steps the sessions |
 | `graph/` | States as graphs for the neural network, and actions by the nodes they touch: `GraphBuilder`, `ActionTable`, `ModelInput`, `batches` |
 | `model/` | The neural network that scores actions, for networks of any size: `ActionValueNetwork`; `save_model` and `load_model` |
 | `engine/` | `TrainingEngine`: the simulator client, sessions and scenario sampler, opened and closed together; with `training=True` also the stop signal and the `TrainingState` of a run, which is what a checkpoint keeps |
 | `preparation/` | What is done before training: `calibrate_rewards` derives the reward weights, `collect_episodes` stores episodes of the baselines |
 | `cli/` | The console command `training`: `main.py` has the parser, `display.py` what a run shows, `common.py` the explanation of errors, and the other modules the commands |
-| `utils/` | Helpers that know nothing about networks or training: `choose_device`, `write_atomically`, `StopSignal` |
+| `utils/` | Helpers that know nothing about networks or training: `choose_device`, `write_atomically`, `work_in_parallel`, `StopSignal` |
 
 Imports go one way: `settings`, `utils`, `simulator`, `store`, `graph`, `model`, `rl`, `engine`, then `run` and `preparation`, then `cli`, then `plot.py`.
 A package imports only from those before it.

@@ -179,6 +179,16 @@ class CollectionSettings(Section):
     greedy_tries: PositiveInt = Field(description="Different actions that the greedy policy tries in every state")
 
 
+class EvaluationSettings(Section):
+    """How a run is compared with the baseline policies, by `training evaluate` and while it trains."""
+
+    networks: PositiveInt = Field(description="Validation networks, always the same ones for the same scenarios")
+    steps_per_episode: PositiveInt = Field(description="Actions of every policy on each network")
+    greedy_tries: PositiveInt = Field(description="Different actions that the greedy policy tries in every state")
+    every_steps: NonNegativeInt = Field(description="Actions of a run between its own evaluations; 0 = none")
+    patience: NonNegativeInt = Field(description="Evaluations in a row without a gain that end a run early; 0 = never")
+
+
 class ModelSettings(Section):
     """Architecture of the network; changing it needs a new run."""
 
@@ -213,7 +223,7 @@ class LearningSettings(Section):
     )
     learning_rate: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(description="Step size of the optimizer")
     huber_delta: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(
-        description="Error of a score, in units of the reward, above which the loss grows only linearly"
+        description="Error of a score, on the compressed scale, above which the loss grows only linearly"
     )
     max_gradient_norm: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(
         description="Length that the gradient of an update is cut to"
@@ -285,6 +295,7 @@ class Settings(BaseSettings):
     reward: RewardSettings
     calibration: CalibrationSettings
     collection: CollectionSettings
+    evaluation: EvaluationSettings
     model: ModelSettings
     learning: LearningSettings
     exploration: ExplorationSettings

@@ -56,6 +56,8 @@ def test_the_rewards_of_the_next_steps_are_added_up(*, truncated: bool) -> None:
     # The last state counts only if the episode could have gone on; one step before it is only one step away.
     at_the_end = {4: 0.25, 5: 0.5} if truncated else {4: 0, 5: 0}
     assert {action: drawn[action].discount for action in ACTIONS} == {3: 0.25, 1: 0.25} | at_the_end
+    # The penalty starts at 100 and falls by what is earned; the later state is two steps on, or the last one.
+    assert {action: drawn[action].limit for action in ACTIONS} == pytest.approx({3: 97, 1: 93, 4: 85, 5: 85})
 
 
 def test_a_sample_has_the_states_of_its_step() -> None:

@@ -251,7 +251,11 @@ score of an action = value of doing nothing + advantage of the action
 ```
 
 A score is meant to estimate the **total improvement from now on**: the reward of the action plus the discounted rewards of the steps
-after it, if the agent goes on well. In reinforcement learning this is the Q-value. It has the unit of the reward.
+after it, if the agent goes on well. In reinforcement learning this is the Q-value.
+
+The network gives it on a compressed scale, `sign(x) * log(1 + |x|)`, because rewards range from about 0.01 to several hundred. A
+score of 0.01 means a reward of 0.01, but a score of 4.6 means 100. The action with the highest score is the same on both scales.
+[Learning](../README.md#learning) explains why.
 
 ### Value of doing nothing
 

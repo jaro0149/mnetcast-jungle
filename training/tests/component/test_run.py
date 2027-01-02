@@ -45,6 +45,9 @@ def environment(client: SimulatorClient, tmp_path: Path) -> dict[str, str]:
         "SCENARIOS__MAX_ROUTERS": 40,
         "MODEL__HIDDEN_SIZE": 16,
         "LEARNING__BATCH_SIZE": 4,
+        "EVALUATION__NETWORKS": 2,
+        "EVALUATION__STEPS_PER_EPISODE": 3,
+        "EVALUATION__EVERY_STEPS": STEPS // 2,
         "RUN__STEPS": STEPS,
         "RUN__STEPS_PER_EPISODE": 5,
         "RUN__WARMUP_STEPS": 10,
@@ -85,6 +88,11 @@ def test_a_run_goes_on_after_ctrl_c(client: SimulatorClient, tmp_path: Path, env
     assert _stored(tmp_path) == total[:2]
     _check_metrics(tmp_path, total)
     assert client.sessions() == ()
+    assert output.count("Evaluation at step") >= 1
+    assert "Best model" in output
+    evaluations = load_metrics(tmp_path / "runs", None).evaluations
+    assert [evaluation.steps // (STEPS // 2) for evaluation in evaluations] == [1, 2]
+    assert len(list(tmp_path.glob("runs/*/best.pt"))) == 1
 
     with training_command("resume", environment=environment) as process:
         output = _rest(process)
@@ -111,6 +119,33 @@ def test_a_second_ctrl_c_stops_at_once(client: SimulatorClient, tmp_path: Path, 
     assert total[0] >= STEPS
     assert client.sessions() == ()
     _check_metrics(tmp_path, total)
+
+
+def test_a_run_is_compared_on_the_same_networks_every_time(
+    client: SimulatorClient, tmp_path: Path, environment: dict[str, str]
+) -> None:
+    """Get the same results again, and keep the validation networks out of the training data."""
+    changed = environment | {"MNETCAST_TRAINING_RUN__STEPS": "40", "MNETCAST_TRAINING_EVALUATION__NETWORKS": "3"}
+    with training_command("train", environment=changed) as process:
+        output = _rest(process)
+    assert process.returncode == 0, output
+    stored = _stored(tmp_path)
+
+    for options in ((), (), ("--best",)):
+        with training_command("evaluate", *options, environment=changed) as process:
+            output = _rest(process)
+        assert process.returncode == 0, output
+
+    own, first, second, best = load_metrics(tmp_path / "runs", None).evaluations
+    assert best.networks == own.networks  # The run evaluated itself once, so that was the best.
+    assert [network.seed for network in first.networks] == [0, 1, 2]
+    assert first.networks == second.networks
+    for network in first.networks:
+        assert network.improvements["noop"] == pytest.approx(0, abs=1e-9)
+        assert network.improvements["greedy"] >= 0
+    assert first.steps >= int(changed["MNETCAST_TRAINING_RUN__STEPS"])
+    assert _stored(tmp_path) == stored
+    assert client.sessions() == ()
 
 
 def _check_metrics(path: Path, total: tuple[int, ...]) -> None:

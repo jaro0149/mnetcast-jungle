@@ -3,7 +3,7 @@
 The shared memory of the training work. It says what is decided, what is done and what comes next, so that any agent
 can continue without the earlier conversation.
 
-**Now:** dependencies, settings, the simulator client, the scenario sampler, calibrated reward weights with the `training calibrate` command, the data store, `training collect` with the baseline policies, the graphs and action tables, the network that scores actions, batches limited by size, the choice of CPU or GPU, the replay buffer and the DQN learner, the `TrainingEngine` resource facade, and training runs with checkpoints that Ctrl+C suspends (`training train`, `training resume`), which show and log their progress and write metrics that `training-plot` draws, are in place; Ruff exceptions remain only for intentional patterns. **Next task:** T5.2.
+**Now:** dependencies, settings, the simulator client, the scenario sampler, calibrated reward weights with the `training calibrate` command, the data store, `training collect` with the baseline policies, the graphs and action tables, the network that scores actions, batches limited by size, the choice of CPU or GPU, the replay buffer and the DQN learner, the `TrainingEngine` resource facade, and training runs with checkpoints that Ctrl+C suspends (`training train`, `training resume`), which show and log their progress and write metrics that `training-plot` draws, and `training evaluate`, which compares a run with the baselines on validation networks, are in place; a run also evaluates itself on the way and keeps its best network; Ruff exceptions remain only for intentional patterns. **Next task:** T5.3.
 
 ## How to use this file
 
@@ -137,7 +137,11 @@ train a new network. That needs an off-policy
 algorithm. PPO learns only from data its current policy produced, so it would throw stored transitions away.
 
 - Double DQN with a dueling head, n-step returns, a target network and Huber loss.
-- Updates per simulator step are a setting; start with one update of 32 samples. A step is one action carried out in one
+- The network learns **compressed scores**, `sign(x) * log(1 + |x|)`: gains range from about 0.01 to several hundred, and the rare huge
+  ones decided nearly every update (log of T5.2). The value of the later state is limited to the penalties left in it, which no action can
+  exceed; without that, some scores grew without end (log of 2027-01-02).
+- Discount 0.8 with 3-step returns. 0.95 was less stable on the same data.
+- Updates per simulator step are a setting; 0.25 updates of 32 samples, because more varied data per update helped more than more updates. A step is one action carried out in one
   session, so 8 sessions that each take a step count as 8. Fractions are allowed: 0.25 is one update every four steps. The
   learner carries the remainder over, so that the ratio holds over time.
 - Samples: draw a network first and then one of its stored actions, so that networks with more steps do not count more.
@@ -176,7 +180,7 @@ each allowed action from the embeddings of what the action touches. One model th
 - **Heads:** one small MLP per action type over the stream and router embeddings, the action's argument and the global
   embedding. `MoveRendezvousPoint` also gets routing distances (source to RP, RP to receivers), computed once per
   topology from the link metrics.
-- **Start with** width 64 and 3 layers; compare with width 128 and 4 layers in T5.2.
+- **Width 64 and 3 layers.** Width 128 and 4 layers was not better up to 128 routers (T5.2).
 - **Batches** are limited by total nodes, edges and actions, not by graph count, so large graphs do not exhaust memory. The loss
   scores only the taken action; scoring all actions is needed only without gradients, for the target.
 
@@ -253,7 +257,7 @@ prefix. A task adds the settings its code needs, to both files and the README ta
   within a step, so sessions are what fills the cores. The measurements used one process per session; if threads fall well
   behind them, JSON parsing under Python's lock is the first suspect.
 - A session runs several episodes on its scenario, with `POST /session/reset` in between (setting: episodes per session).
-  More episodes save creation time, fewer give more varied networks.
+  More episodes save creation time, fewer give more varied networks. One, since T5.2: creating networks does not hold up training.
 - Simulator changes need a measured reason. Candidate: a faster background evaluation (T6.3).
 
 ### D9. Commands, output and metrics
@@ -268,8 +272,8 @@ uv run training evaluate [RUN]        # compare a model with the baselines
 uv run training-plot [RUN]            # draw the metrics (separate script)
 ```
 
-- `training/runs/<run>/` (ignored by Git) holds `settings.json`, `metrics.jsonl`, `train.log`, `checkpoints/`,
-  `model.pt` and `plots/`.
+- `training/runs/<run>/` (ignored by Git) holds `settings.json`, `metrics.jsonl`, `evaluations.jsonl`, `train.log`, `checkpoints/`,
+  `model.pt`, `best.pt` and `plots/`.
 - The console shows the device, step, episode, topology size, ε, loss, mean Q, reward, improvement since the start of
   the episode, simulator and learner speed, share of time spent waiting for the simulator, and time to the next
   checkpoint.
@@ -306,7 +310,7 @@ or related ones, the display of a run, errors), `plot.py`.
 | T4.2 | Trainer, checkpoints, suspend and resume | T4.1, T2.2 | done |
 | T4.3 | CLI and console output | T4.2 | done |
 | T5.1 | Metrics and plots | T4.3 | done |
-| T5.2 | Evaluation and first real run on small networks | T5.1 | todo |
+| T5.2 | Evaluation and first real run on small networks | T5.1 | done |
 | T5.3 | Networks up to 500 routers | T5.2 | todo |
 | T6.1 | Training on stored data and fine-tuning | T5.2 | todo |
 | T6.2 | More RPF overrides and failure scenarios (optional) | T5.3 | todo |
@@ -392,7 +396,7 @@ network sizes in D3. Measure the share of time spent creating sessions.
 log, whatever it is. If it does not, find out why before T5.3.
 *Also update:* new agent `.opencode/agents/training-analyst.md`, which reads a run's metrics and explains problems.
 
-**T5.3 Networks up to 500 routers.** Extend the curriculum from 128 to 500 routers. Start the
+**T5.3 Networks up to 500 routers.** First find out why the model does not beat `NoOp` on 64–127 routers (log of T5.2). Extend the curriculum from 128 to 500 routers. Start the
 container with `JAVA_TOOL_OPTIONS=-Xmx48g` and 8 sessions: 16 sessions with 524 routers and background load ran with that
 heap. Then set the batch limits from the measured GPU memory. No simulator change is needed for memory.
 *Done when* validation covers every size group up to 500, reported separately, with the test seeds used once at the end,
@@ -673,3 +677,46 @@ None.
   - **The improvement is very uneven:** one network of 32 to 63 routers gained about 57 per episode, most others between -1 and 2. So its scale is logarithmic away from 0, and
     T5.2 should not compare policies by the mean alone.
   - **Not drawn yet:** the validation win rate and improvement against the baselines in D9, because they need `evaluate` (T5.2).
+- **2027-01-01** T5.2 done: `training evaluate` (`run/evaluation.py`) lets the model, `NoOp`, random and greedy act on the same validation networks and adds the
+  result to `evaluations.jsonl`; `training-plot` draws it. New: skill `evaluate-training-run`, agent `training-analyst`.
+  - **Result** on 100 validation networks of 12–127 routers, after 80,000 steps; improvement per episode as mean (median), then networks better / worse:
+
+    | | Improvement | vs `NoOp` | vs random | vs greedy |
+    |---|---|---|---|---|
+    | Width 64, 3 layers | +0.61 (+0.30) | 65 % / 35 % | 92 % / 8 % | 16 % / 84 % |
+    | Width 128, 4 layers | +0.45 (+0.38) | 65 % / 34 % | 89 % / 11 % | 15 % / 85 % |
+    | Random | -0.45 (-0.40) | | | |
+    | Greedy | +1.06 (+0.72) | | | |
+
+  - **Both sizes are equal:** the large one was better on 50 networks and worse on 49. Its worst result was -9.6, against -1.1. The small one stays.
+  - **Not solved: 64–127 routers.** Both beat `NoOp` there on only 41 % and 44 % of 27 networks. Many of the losses are small; the models hardly ever choose
+    `NoOp`, and every useless action costs a little. Few large networks in the data is another possible cause. Neither is proven.
+  - **Checkpoints differ a lot:** on the same networks, one of the small run had a worst result of -161 and one of the large run -884, with good ones before and
+    after. The last checkpoint is not always the best, so keeping the one with the best validation result is worth trying.
+  - **Some scores grow without limit** (solved on 2027-01-02). The median of the mean score stayed near 1, but from about step 45,000 single updates of the small run had
+    means above 1,000, 19 % of them at the end and up to 6e7; the large run had 4 % and up to 7e10. The largest real gain was about 1,600. So the
+    defaults are not safe for longer runs yet, and `RUN__STEPS` is 200,000. Likely cause, not tested: on the logarithmic scale a discount only subtracts a
+    constant from a large score, so it no longer shrinks errors. Try first: limit the later value to what rewards can reach, or a square-root scale.
+  - **The first settings failed** (one update per step, discount 0.95, scores not compressed, about 27,000 steps): 46 % and 44 % better than `NoOp`. Several
+    settings changed together, and the new runs were longer, so the share of each is known only from trials on stored data, where compression with discount 0.8
+    did best. Those trials used the same validation networks, so the results may be slightly flattering; the test networks are still unused.
+  - **New defaults:** discount 0.8, 0.25 updates per step, one episode per session, 2,000 warm-up steps, exploration down to 0.1 in 30,000 steps. The runs
+    also used networks up to 128 routers, `CURRICULUM__GROWTH_STEPS=20000` and `RUN__STEPS=80000`, which are not defaults.
+  - **Creating sessions** took 0.7 % of the session time up to 128 routers, measured before the change to one episode per session. In the final runs training waited
+    for the simulator 0–2 % of the time; the updates limit the speed.
+  - Checkpoints have format 2, because older ones hold scores that are not compressed.
+- **2027-01-02** Scores no longer grow without limit: the later value in a learning target is at most the penalties left in that state (`most_to_gain` in `rl/reward.py`).
+  - **Cause:** states that lead to each other raised each other's scores, though their actions earned almost nothing. Of 3,000 sampled actions, only 2 in each run
+    of T5.2 had such scores (up to e^28).
+  - **Check on stored data,** from the broken checkpoint: after 1,000 updates the largest mean score was 118 with the limit and 2.4e7 without it.
+  - **Check in a new run** (width 64, 80,000 steps, same seed and settings as in T5.2): the largest mean score was 121, against 6.3e7.
+  - **The results did not change clearly:** median +0.20, 59 % better than `NoOp`, 90 % better than random, 9 % better than greedy. It was better than the run of
+    T5.2 on 44 networks and worse on 55, which can be chance. On 64–127 routers it beat `NoOp` on only 6 of 27.
+  - **Its last checkpoint was worse than earlier ones:** one network lost 161 and the mean was -1.05; about 4,000 steps before, the worst was -0.6 and the mean +0.65.
+  - A test of the trainer failed at times, because it allowed too few steps after the end; the limit in the test was wrong, not the trainer.
+- **2027-01-02** A run evaluates itself every `EVALUATION__EVERY_STEPS` steps and at its end (`Validator` in `run/evaluation.py`), keeps the network with the best
+  median in `best.pt` (`training evaluate --best`), and can end early with `EVALUATION__PATIENCE` (off by default). `ValidationProgress` in the checkpoint
+  remembers the best result; `training-plot` draws the evaluations over time.
+  - **Trial** on the GPU: Ctrl+C during an evaluation suspended the run in 0.9 s, and the resumed run began with that evaluation.
+  - **The median is a weak measure early on:** in the trial of 4,000 steps, a network that was better than `NoOp` on only 2 % of the networks stayed the best, because
+    it also lost little. So a patience must not take effect before exploration has fallen.

@@ -54,8 +54,35 @@ def improvements(penalties: Table, weights: RewardSettings) -> NDArray[np.float6
         What each action earned.
 
     """
+    costs, of_action = _costs(penalties, weights)
+    return np.asarray(costs[:-1] - (costs[1:] + of_action[1:]), dtype=np.float64)
+
+
+def most_to_gain(penalties: Table, weights: RewardSettings) -> NDArray[np.float64]:
+    """Limit what all later actions together can earn from each state of a stored episode.
+
+    A network without any penalty is perfect, so nothing can earn more than the penalties that are left. This also holds
+    if later actions count less.
+
+    Args:
+        penalties: the penalties per state at weight 1, as an episode has them.
+        weights: what a unit of each penalty costs.
+
+    Returns:
+        The weighted penalties per state, without the cost of the action that led to it.
+
+    """
+    return _costs(penalties, weights)[0]
+
+
+def _costs(penalties: Table, weights: RewardSettings) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Weigh the penalties.
+
+    Returns:
+        What each state costs, and what the action that led to it cost.
+
+    """
     by_term = weights.model_dump()
-    costs = penalties.select(penalties.names) * np.array([by_term[name] for name in penalties.names])
-    of_action = costs[:, penalties.names.index(_COST)]
-    totals = costs.sum(axis=1)
-    return np.asarray((totals[:-1] - of_action[:-1]) - totals[1:], dtype=np.float64)
+    weighted = penalties.select(penalties.names) * np.array([by_term[name] for name in penalties.names])
+    of_action = weighted[:, penalties.names.index(_COST)]
+    return np.asarray(weighted.sum(axis=1) - of_action, dtype=np.float64), np.asarray(of_action, dtype=np.float64)

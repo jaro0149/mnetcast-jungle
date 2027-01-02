@@ -5,15 +5,18 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
+from statistics import fmean
 from typing import TYPE_CHECKING, Self, TextIO
 
 from rich.console import Console
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
 
+from mnetcast_training.run import compare, typical_improvement
+
 if TYPE_CHECKING:
     from types import TracebackType
 
-    from mnetcast_training.run import EpisodeReport, RunStart
+    from mnetcast_training.run import EpisodeReport, RunEvaluation, RunStart
 
 _BAR_WIDTH = 16
 
@@ -72,6 +75,11 @@ class RunDisplay:
         self._print(f"  simulator: {settings.simulator.url}, {settings.simulator.parallel_sessions} sessions")
         self._print(f"  networks:  {scenarios.min_routers} to {scenarios.max_routers} routers, small ones first")
         self._print(f"  steps:     {start.steps} of {self._steps}, updates begin after {settings.run.warmup_steps}")
+        evaluation = settings.evaluation
+        if evaluation.every_steps:
+            text = f"every {evaluation.every_steps} steps on {evaluation.networks} validation networks"
+            patience = f", ends after {evaluation.patience} without a gain" if evaluation.patience else ""
+            self._print(f"  evaluated: {text}{patience}")
         self._print(f"  files:     {start.log.parent}")
         if start.ignored:
             self._print(f"The run keeps its own values of: {', '.join(start.ignored)}")
@@ -88,6 +96,10 @@ class RunDisplay:
         self._write(f"{line}; {speed}")
         self._show(line if self._console.is_terminal else f"{line}; {speed}")
         self._progress.update(self._task, completed=episode.steps, description=speed)
+
+    def evaluated(self, result: RunEvaluation) -> None:
+        """Show an evaluation."""
+        self._print(_evaluation(result))
 
     def end(self, text: str) -> None:
         """Write to the log how the run ended; the command prints it when the bar is gone."""
@@ -116,6 +128,20 @@ def _results(episode: EpisodeReport) -> str:
         f"reward {episode.reward:+.2f}, improvement {episode.improvement:+.2f}, "
         f"exploration {episode.exploration_rate:.2f}, {learned}"
     )
+
+
+def _evaluation(result: RunEvaluation) -> str:
+    evaluation, best = result
+    networks = evaluation.networks
+    earned = [network.improvements["model"] for network in networks]
+    others = ", ".join(f"{name} {typical_improvement(networks, name):+.2f}" for name in ("random", "greedy"))
+    text = (
+        f"Evaluation at step {evaluation.steps}: median improvement {typical_improvement(networks):+.2f} ({others}), "
+        f"mean {fmean(earned):+.2f}, worst {min(earned):+.2f}, better than noop on {compare(networks, 'noop')[0]:.0%}"
+    )
+    if best.steps == evaluation.steps:
+        return f"{text}; the best so far"
+    return f"{text}; the best was {best.improvement:+.2f} at step {best.steps}"
 
 
 def _speed(episode: EpisodeReport, steps: int) -> str:

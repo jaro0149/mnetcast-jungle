@@ -18,6 +18,7 @@ from tests.unit.fake_session import WEIGHTS, request_with
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
+    from contextlib import AbstractContextManager
 
     from tests.unit.fake_session import FakeSession
 
@@ -45,6 +46,10 @@ class FakeScenarios(ScenarioProvider):
         finally:
             with self._lock:
                 self.open_now -= 1
+
+    @override
+    def open_same(self, seed: int, split: ScenarioSplit) -> AbstractContextManager[SampledScenario]:
+        return self.open(seed, split)
 
 
 def entry_for(seed: int, split: ScenarioSplit = ScenarioSplit.TRAINING) -> CatalogueEntry:

@@ -48,6 +48,7 @@ class SpeedMeter:
         """
         self._seconds = seconds
         self._waited = 0.0
+        self._left_out = 0.0
         self._marks = deque([_Mark(monotonic(), steps, updates, 0.0)])
 
     @contextmanager
@@ -64,6 +65,20 @@ class SpeedMeter:
         finally:
             self._waited += monotonic() - started
 
+    @contextmanager
+    def leaving_out(self) -> Generator[None]:
+        """Do not count the time of a ``with`` block at all, because something else than training is done in it.
+
+        Yields:
+            Nothing.
+
+        """
+        started = monotonic()
+        try:
+            yield
+        finally:
+            self._left_out += monotonic() - started
+
     def measure(self, steps: int, updates: int) -> Speed:
         """Average from the start, or from the latest measurement that is old enough.
 
@@ -71,7 +86,7 @@ class SpeedMeter:
             The speed, all 0 if no time has passed.
 
         """
-        now = _Mark(monotonic(), steps, updates, self._waited)
+        now = _Mark(monotonic() - self._left_out, steps, updates, self._waited)
         self._marks.append(now)
         while self._marks[1].time <= now.time - self._seconds:
             self._marks.popleft()

@@ -30,6 +30,16 @@ evaluates it. For example, with rewards `2`, `1`, and `-1`, a discount of
 `2 + 0.95 * 1 + 0.95**2 * -1 = 2.0475`; the target is
 `2.0475 + 0.95**3 * 5 = 6.334375`. These are illustrative values.
 
+The network learns this number on a compressed scale, `sign(x) * log(1 + |x|)`,
+here `1.99`. Most actions earn about 0.01 but a few earn hundreds, and without
+it those few would decide nearly every update. Small numbers hardly change and
+the order of actions stays the same. Before a later value is added to a gain,
+it is converted back, and limited to what can still be gained: a network
+without penalties is perfect, so later actions cannot earn more than the
+penalties that are left. Without this limit, states that lead to each other
+raise each other's scores forever, because on this scale a discount only
+subtracts a constant from a large score instead of shrinking it.
+
 The target is held fixed while an update compares it with the online
 prediction. Recorded rewards anchor that comparison, while the future value
 is an estimate that changes as the networks learn. A truly ended episode has
@@ -63,7 +73,7 @@ class UpdateResult(NamedTuple):
     """Summary of one optimizer update.
 
     Attributes:
-        loss: the mean Huber loss between online scores and learning targets.
+        loss: the mean Huber loss between online scores and learning targets, on the compressed scale.
         mean_score: the mean online score of the sampled actions before the update.
         mean_target: the mean estimated score used as the learning target.
         gradient_norm: the length of the gradient before it was clipped.
@@ -85,6 +95,9 @@ class DqnLearner:
     by `discount`. The target network evaluates the later action selected by
     the online network (Double DQN). It follows the online network gradually,
     so the reference target does not move along with every optimizer update.
+
+    Both networks give compressed scores; `UpdateResult` has means in units of
+    the reward.
 
     Targets are estimates, not known true values. The recorded rewards provide
     a learning signal from the first update, although both predictions and
@@ -137,8 +150,8 @@ class DqnLearner:
         self._follow()
         return UpdateResult(
             loss=float(torch.stack(losses).sum()),
-            mean_score=float(torch.cat(scores).mean()),
-            mean_target=float(targets.mean()),
+            mean_score=float(_expand(torch.cat(scores)).mean()),
+            mean_target=float(_expand(targets).mean()),
             gradient_norm=float(norm),
         )
 
@@ -179,7 +192,8 @@ def expected_scores(
     later_value`; `gain` already contains the discounted rewards collected
     before the later state, and `discount` weights its bootstrap value. A zero
     discount removes that future term, as for a true episode end. A truncated
-    episode can retain it. Targets are calculated without gradients and remain
+    episode can retain it. The later value is at most the `limit` of the
+    sample. Targets are calculated without gradients and remain
     fixed during the corresponding online-network update.
 
     Args:
@@ -189,7 +203,7 @@ def expected_scores(
         max_batch_elements: how much the networks read at once.
 
     Returns:
-        A score per sample, on the device of the network.
+        A compressed score per sample, on the device of the network.
 
     """
     device = next(network.parameters()).device
@@ -200,7 +214,16 @@ def expected_scores(
             later.append(target(graph, allowed.select(network.best_rows(graph, allowed))))
     gains = torch.tensor([sample.gain for sample in samples], dtype=torch.float32, device=device)
     discounts = torch.tensor([sample.discount for sample in samples], dtype=torch.float32, device=device)
-    return gains + discounts * torch.cat(later)
+    limits = torch.tensor([sample.limit for sample in samples], dtype=torch.float32, device=device)
+    return _compress(gains + discounts * torch.minimum(_expand(torch.cat(later)), limits))
+
+
+def _compress(values: Tensor) -> Tensor:
+    return values.sign() * values.abs().log1p()
+
+
+def _expand(scores: Tensor) -> Tensor:
+    return scores.sign() * scores.abs().expm1()
 
 
 class UpdateSchedule:

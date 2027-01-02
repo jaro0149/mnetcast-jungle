@@ -1,19 +1,23 @@
 # Copyright (c) 2026 Jaroslav Tóth
-"""Chooses actions with the network that is being trained, and sometimes at random."""
+"""Chooses actions with a network, and sometimes at random while it is being trained."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar, override
 
 import numpy as np
+import torch
 
-from mnetcast_training.graph import batches
+from mnetcast_training.graph import GraphBuilder, ModelInput, batches
+from mnetcast_training.rl.api import Policy
+from mnetcast_training.store import StaticNetwork
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from mnetcast_training.graph import ActionTable, ModelInput
+    from mnetcast_training.graph import ActionTable
     from mnetcast_training.model import ActionValueNetwork
+    from mnetcast_training.simulator import ActionMask, NetworkSession, Observation
 
 
 class ExploringAgent:
@@ -48,20 +52,70 @@ class ExploringAgent:
 
         """
         explored = [bool(self._random.random() < exploration_rate) for _ in states]
-        best = iter(self._best([state for state, random in zip(states, explored, strict=True) if not random]))
+        best = iter(
+            _best_actions(
+                self._network,
+                [state for state, random in zip(states, explored, strict=True) if not random],
+                self._max_batch_elements,
+            )
+        )
         return [
             self._draw(state.actions) if random else next(best) for state, random in zip(states, explored, strict=True)
         ]
-
-    def _best(self, states: Sequence[ModelInput]) -> list[int]:
-        device = next(self._network.parameters()).device
-        chosen: list[int] = []
-        for batch in batches(states, self._max_batch_elements):
-            graph, allowed = batch.to(device)
-            chosen.extend(map(int, allowed.index[self._network.best_rows(graph, allowed)].cpu().numpy()))
-        return chosen
 
     def _draw(self, allowed: ActionTable) -> int:
         types = allowed.type.numpy()
         rows = np.flatnonzero(types == self._random.choice(np.unique(types)))
         return int(allowed.index[int(self._random.choice(rows))])
+
+
+class ModelPolicy(Policy):
+    """Always takes the action that a trained network scores best; for one session at a time."""
+
+    NAME: ClassVar = "model"
+
+    def __init__(self, network: ActionValueNetwork, max_batch_elements: int) -> None:
+        """Use a network, which several policies may share.
+
+        Args:
+            network: scores the actions.
+            max_batch_elements: how much the network reads at once.
+
+        """
+        self._network = network
+        self._max_batch_elements = max_batch_elements
+        self._builder: tuple[NetworkSession, GraphBuilder] | None = None
+
+    @property
+    @override
+    def name(self) -> str:
+        return self.NAME
+
+    @override
+    def choose(self, session: NetworkSession, observation: Observation, mask: ActionMask) -> int:
+        builder = self._builder_for(session)
+        graph = builder.from_observation(observation)
+        state = ModelInput(graph, builder.actions_in(graph, torch.tensor(mask.mask)))
+        return _best_actions(self._network, [state], self._max_batch_elements)[0]
+
+    def _builder_for(self, session: NetworkSession) -> GraphBuilder:
+        """Prepare a network only once, because that takes longer than a choice.
+
+        Returns:
+            The builder.
+
+        """
+        if self._builder is not None and self._builder[0] is session:
+            return self._builder[1]
+        builder = GraphBuilder(StaticNetwork.of(session))
+        self._builder = session, builder
+        return builder
+
+
+def _best_actions(network: ActionValueNetwork, states: Sequence[ModelInput], max_batch_elements: int) -> list[int]:
+    device = next(network.parameters()).device
+    chosen: list[int] = []
+    for batch in batches(states, max_batch_elements):
+        graph, allowed = batch.to(device)
+        chosen.extend(map(int, allowed.index[network.best_rows(graph, allowed)].cpu().numpy()))
+    return chosen

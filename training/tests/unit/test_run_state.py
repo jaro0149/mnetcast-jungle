@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 import torch
 
-from mnetcast_training.engine import TrainingState
+from mnetcast_training.engine import TrainingState, ValidationProgress
 from mnetcast_training.model import ModelFileError, load_model
 from mnetcast_training.run import RunError
 from mnetcast_training.run.directory import RunDirectory
@@ -133,6 +133,67 @@ def test_the_last_run_is_found_by_default(tmp_path: Path) -> None:
     assert RunDirectory.find(tmp_path, runs[0].name).name == runs[0].name
     with pytest.raises(RunError, match=runs[1].name):
         RunDirectory.find(tmp_path, "zzz")
+
+
+def test_the_best_evaluation_is_remembered(tmp_path: Path) -> None:
+    """Keep the result and the network, whatever comes later; older checkpoints have no evaluations."""
+    settings = _settings()
+    run, state = RunDirectory.create(tmp_path, settings), TrainingState(settings, MemoryStore(), CPU)
+    assert state.validation.add(0.5, 100, 10)
+    run.save_best(state)
+    best = {name: weights.clone() for name, weights in state.network.state_dict().items()}
+    for weights in state.network.parameters():
+        weights.data += 1
+    assert not state.validation.add(0.5, 200, 20)
+    run.save(state)
+
+    resumed = TrainingState(settings, MemoryStore(), CPU)
+    stored = run.load()[1]
+    resumed.load_state_dict(stored)
+
+    assert resumed.validation == ValidationProgress(
+        steps=200, best=0.5, best_steps=100, best_updates=10, without_gain=1
+    )
+    for name, weights in load_model(run.best).state_dict().items():
+        torch.testing.assert_close(weights, best[name])
+    del stored["validation"]
+    resumed.load_state_dict(stored)
+    assert resumed.validation == ValidationProgress()
+
+
+@pytest.mark.parametrize(
+    ("every", "last", "steps", "due"),
+    [
+        (50, 0, 49, False),
+        (50, 0, 52, True),
+        (50, 52, 99, False),
+        (50, 52, 103, True),
+        (70, 70, 120, True),
+        (70, 120, 120, False),
+        (0, 0, 120, False),
+    ],
+)
+def test_evaluations_are_due_at_intervals_and_at_the_end(every: int, last: int, steps: int, *, due: bool) -> None:
+    """Allow for steps that arrive together, in a run of 120 steps."""
+    settings = _settings(steps=120)
+    evaluation = settings.evaluation.model_copy(update={"every_steps": every})
+    state = TrainingState(settings.model_copy(update={"evaluation": evaluation}), MemoryStore(), CPU)
+    state.steps, state.validation.steps = steps, last
+
+    assert state.evaluation_due is due
+
+
+def test_a_checkpoint_of_another_version_is_refused(tmp_path: Path) -> None:
+    """Its scores may have another meaning, so it must not be continued."""
+    settings = _settings()
+    run = RunDirectory.create(tmp_path, settings)
+    run.save(TrainingState(settings, MemoryStore(), CPU))
+    (path,) = (tmp_path / run.name).glob("checkpoints/*.pt")
+    document = torch.load(path, weights_only=True)
+    torch.save({**document, "format": 1}, path)
+
+    with pytest.raises(RunError, match="has format 1"):
+        run.load()
 
 
 def test_a_run_works_in_one_process_only(tmp_path: Path) -> None:

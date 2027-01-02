@@ -52,3 +52,14 @@ def test_old_measurements_are_forgotten(clock: _Clock) -> None:
     clock.now += 10
 
     assert meter.measure(70, 50) == pytest.approx((5, 5, 0))
+
+
+def test_other_work_does_not_count(clock: _Clock) -> None:
+    """Leave out the time, as if the clock had stood still."""
+    meter = SpeedMeter(60, steps=0, updates=0)
+    clock.now += 5
+    with meter.leaving_out():
+        clock.now += 100
+    clock.now += 5
+
+    assert meter.measure(20, 10) == pytest.approx((2, 1, 0))
