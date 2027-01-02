@@ -139,12 +139,12 @@ def test_the_best_evaluation_is_remembered(tmp_path: Path) -> None:
     """Keep the result and the network, whatever comes later; older checkpoints have no evaluations."""
     settings = _settings()
     run, state = RunDirectory.create(tmp_path, settings), TrainingState(settings, MemoryStore(), CPU)
-    assert state.validation.add(0.5, 100, 10)
+    assert state.validation.note_evaluation(0.5, 100, 10)
     run.save_best(state)
     best = {name: weights.clone() for name, weights in state.network.state_dict().items()}
     for weights in state.network.parameters():
         weights.data += 1
-    assert not state.validation.add(0.5, 200, 20)
+    assert not state.validation.note_evaluation(0.5, 200, 20)
     run.save(state)
 
     resumed = TrainingState(settings, MemoryStore(), CPU)

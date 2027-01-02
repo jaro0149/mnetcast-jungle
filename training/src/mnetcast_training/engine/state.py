@@ -37,7 +37,7 @@ class ValidationProgress:
     best_updates: int = 0
     without_gain: int = 0
 
-    def add(self, result: float, steps: int, updates: int) -> bool:
+    def note_evaluation(self, result: float, steps: int, updates: int) -> bool:
         """Note an evaluation.
 
         Returns:

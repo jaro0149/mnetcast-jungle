@@ -192,7 +192,7 @@ def test_the_run_is_evaluated_on_the_way_and_at_its_end(tmp_path: Path) -> None:
     evaluated: list[int] = []
 
     def evaluate() -> None:
-        run.state.validation.add(1.0, run.state.steps, run.state.updates)
+        run.state.validation.note_evaluation(1.0, run.state.steps, run.state.updates)
         evaluated.append(run.state.steps)
 
     run.train(evaluate=evaluate)
@@ -207,7 +207,11 @@ def test_a_run_ends_early_without_gains(tmp_path: Path) -> None:
     run = _Run(tmp_path, every_steps=10, patience=2)
     results = iter([1.0, 0.5, 2.0, 2.0, 1.5, 9.0])
 
-    run.train(evaluate=lambda: _ignore(run.state.validation.add(next(results), run.state.steps, run.state.updates)))
+    run.train(
+        evaluate=lambda: _ignore(
+            run.state.validation.note_evaluation(next(results), run.state.steps, run.state.updates)
+        )
+    )
 
     assert run.state.stopped_improving
     assert run.state.finished

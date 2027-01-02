@@ -238,7 +238,7 @@ def _train(
             time=datetime.now(tz=UTC), run=run.name, steps=state.steps, updates=state.updates, networks=networks
         )
         add_evaluation(run.evaluations, evaluation)
-        if state.validation.add(typical_improvement(networks), state.steps, state.updates):
+        if state.validation.note_evaluation(typical_improvement(networks), state.steps, state.updates):
             run.save_best(state)
         if best := _best(run, state):
             evaluated(RunEvaluation(evaluation, best))
