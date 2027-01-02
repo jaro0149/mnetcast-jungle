@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from torch import Tensor
     from torch_geometric.data import HeteroData
 
-SETTINGS = ModelSettings(hidden_size=16, layers=1, attention_heads=2)
+SETTINGS = ModelSettings(hidden_size=16, layers=1, attention_heads=2, score_unit=1.0)
 NO_LIMIT = 10**9
 
 pytestmark = pytest.mark.usefixtures("one_thread")

@@ -41,8 +41,8 @@ NETWORKS = (_network(0, 20, 3.0), _network(1, 25, 2.0 + 1e-12), _network(2, 300,
 @pytest.mark.usefixtures("one_thread")
 def test_the_model_policy_takes_the_best_action() -> None:
     """Choose like the agent of a run without exploration, also after a change of the session."""
-    network = ActionValueNetwork(ModelSettings(hidden_size=16, layers=1, attention_heads=2))
-    policy = ModelPolicy(network, 1000)
+    network = ActionValueNetwork(ModelSettings(hidden_size=16, layers=1, attention_heads=2, score_unit=1.0))
+    policy = ModelPolicy(network, 1000, min_advantage=0.0)
     agent = ExploringAgent(network, np.random.default_rng(1), 1000)
     for fake in (CompleteSession(), CompleteSession()):
         session = fake.network_session
@@ -53,6 +53,11 @@ def test_the_model_policy_takes_the_best_action() -> None:
             action = policy.choose(session, session.observe(), session.mask())
             assert [action] == agent.choose([state], 0.0)
             session.step(action)
+
+    careful = ModelPolicy(network, 1000, min_advantage=1e9)
+    session = CompleteSession().network_session
+    action = careful.choose(session, session.observe(), session.mask())
+    assert session.actions.actions[action].type == "NoOp"
 
 
 @pytest.mark.usefixtures("one_thread")
@@ -68,7 +73,7 @@ def test_the_baselines_act_only_once() -> None:
     chosen = settings.evaluation.model_copy(update={"networks": 3, "steps_per_episode": 2})
     scenarios = FakeScenarios(session_for)
     validator = Validator(settings.model_copy(update={"evaluation": chosen}), scenarios)
-    network = ActionValueNetwork(ModelSettings(hidden_size=16, layers=1, attention_heads=2))
+    network = ActionValueNetwork(ModelSettings(hidden_size=16, layers=1, attention_heads=2, score_unit=1.0))
 
     first, second = validator.evaluate(network), validator.evaluate(network)
 

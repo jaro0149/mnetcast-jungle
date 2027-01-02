@@ -10,6 +10,7 @@ description: Compare the network of a training run with doing nothing, random ac
 
 - **Use the scenario settings of the run.** The networks come from the current settings. Look at `scenarios` in `runs/<run>/settings.json` and set what
   differs, for example `MNETCAST_TRAINING_SCENARIOS__MAX_ROUTERS=128`.
+- **The model does nothing** unless it expects to gain more than `EVALUATION__MIN_ADVANTAGE`. Each result has it as `min_advantage` (older ones: 0).
 - **To compare two runs**, evaluate both with the same settings; they then get the same networks. Compare the results per seed in `evaluations.jsonl`.
 - **A run also evaluates itself** every `EVALUATION__EVERY_STEPS` steps; the lines `Evaluation at step` in `train.log` and `evaluations.jsonl` have the results.
 - `noop` always earns 0, and `greedy` is never negative. Anything else is a bug.

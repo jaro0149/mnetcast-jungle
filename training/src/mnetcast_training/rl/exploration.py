@@ -70,20 +70,23 @@ class ExploringAgent:
 
 
 class ModelPolicy(Policy):
-    """Always takes the action that a trained network scores best; for one session at a time."""
+    """Takes the action that a trained network scores best, if it is worth it; for one session at a time."""
 
     NAME: ClassVar = "model"
 
-    def __init__(self, network: ActionValueNetwork, max_batch_elements: int) -> None:
+    def __init__(self, network: ActionValueNetwork, max_batch_elements: int, *, min_advantage: float) -> None:
         """Use a network, which several policies may share.
 
         Args:
             network: scores the actions.
             max_batch_elements: how much the network reads at once.
+            min_advantage: what an action must be worth more than doing nothing, in units of the reward. Small
+                differences are mostly errors of the network, and every useless action costs something.
 
         """
         self._network = network
         self._max_batch_elements = max_batch_elements
+        self._min_advantage = min_advantage
         self._builder: tuple[NetworkSession, GraphBuilder] | None = None
 
     @property
@@ -96,7 +99,7 @@ class ModelPolicy(Policy):
         builder = self._builder_for(session)
         graph = builder.from_observation(observation)
         state = ModelInput(graph, builder.actions_in(graph, torch.tensor(mask.mask)))
-        return _best_actions(self._network, [state], self._max_batch_elements)[0]
+        return _best_actions(self._network, [state], self._max_batch_elements, self._min_advantage)[0]
 
     def _builder_for(self, session: NetworkSession) -> GraphBuilder:
         """Prepare a network only once, because that takes longer than a choice.
@@ -112,10 +115,13 @@ class ModelPolicy(Policy):
         return builder
 
 
-def _best_actions(network: ActionValueNetwork, states: Sequence[ModelInput], max_batch_elements: int) -> list[int]:
+def _best_actions(
+    network: ActionValueNetwork, states: Sequence[ModelInput], max_batch_elements: int, min_advantage: float = 0.0
+) -> list[int]:
     device = next(network.parameters()).device
     chosen: list[int] = []
     for batch in batches(states, max_batch_elements):
         graph, allowed = batch.to(device)
-        chosen.extend(map(int, allowed.index[network.best_rows(graph, allowed)].cpu().numpy()))
+        rows = network.best_rows(graph, allowed, min_advantage=min_advantage)
+        chosen.extend(map(int, allowed.index[rows].cpu().numpy()))
     return chosen

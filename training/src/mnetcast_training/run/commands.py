@@ -235,7 +235,12 @@ def _train(
         except EvaluationStoppedError:
             return  # It is still due, so the resumed run begins with it.
         evaluation = Evaluation(
-            time=datetime.now(tz=UTC), run=run.name, steps=state.steps, updates=state.updates, networks=networks
+            time=datetime.now(tz=UTC),
+            run=run.name,
+            steps=state.steps,
+            updates=state.updates,
+            networks=networks,
+            min_advantage=engine.settings.evaluation.min_advantage,
         )
         add_evaluation(run.evaluations, evaluation)
         if state.validation.note_evaluation(typical_improvement(networks), state.steps, state.updates):

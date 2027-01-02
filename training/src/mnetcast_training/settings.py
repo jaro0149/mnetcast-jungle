@@ -186,6 +186,9 @@ class EvaluationSettings(Section):
     steps_per_episode: PositiveInt = Field(description="Actions of every policy on each network")
     greedy_tries: PositiveInt = Field(description="Different actions that the greedy policy tries in every state")
     every_steps: NonNegativeInt = Field(description="Actions of a run between its own evaluations; 0 = none")
+    min_advantage: Annotated[float, Field(ge=0, allow_inf_nan=False)] = Field(
+        description="What the model must expect to gain over doing nothing, in units of the reward, or it does nothing"
+    )
     patience: NonNegativeInt = Field(description="Evaluations in a row without a gain that end a run early; 0 = never")
 
 
@@ -195,6 +198,9 @@ class ModelSettings(Section):
     hidden_size: PositiveInt = Field(description="Width of the embeddings")
     layers: PositiveInt = Field(description="Number of graph layers")
     attention_heads: PositiveInt = Field(description="Attention heads per edge type; they share the width")
+    score_unit: Annotated[float, Field(gt=0, allow_inf_nan=False)] = Field(
+        description="Reward above which scores are compressed; a smaller one makes small rewards count more in training"
+    )
 
     @model_validator(mode="after")
     def _check_heads(self) -> Self:

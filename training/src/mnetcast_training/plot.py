@@ -138,7 +138,7 @@ def _draw(metrics: RunMetrics, settings: Settings) -> Figure:
             ("random", "greedy", "model"),
             _mean,
         )
-        comparable = _on_the_same_networks(metrics.evaluations)
+        comparable = _comparable(metrics.evaluations)
         _validation(
             timeline(
                 9,
@@ -252,19 +252,19 @@ def _bars(
     _legend(axes)
 
 
-def _on_the_same_networks(evaluations: Sequence[Evaluation]) -> list[Evaluation]:
-    """Select those that can be compared with the latest one.
+def _comparable(evaluations: Sequence[Evaluation]) -> list[Evaluation]:
+    """Select those on the same networks and with the same minimum advantage as the latest one.
 
     Returns:
         The evaluations, by the steps of the run.
 
     """
-    networks = [(network.seed, network.routers) for network in evaluations[-1].networks]
-    same = [
-        evaluation
-        for evaluation in evaluations
-        if [(network.seed, network.routers) for network in evaluation.networks] == networks
-    ]
+
+    def conditions(evaluation: Evaluation) -> tuple[float, list[tuple[int, int]]]:
+        return evaluation.min_advantage, [(network.seed, network.routers) for network in evaluation.networks]
+
+    latest = conditions(evaluations[-1])
+    same = [evaluation for evaluation in evaluations if conditions(evaluation) == latest]
     return sorted(same, key=lambda evaluation: evaluation.steps)
 
 

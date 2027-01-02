@@ -55,6 +55,7 @@ class Evaluation(BaseModel):
         steps: the actions that the run had trained on.
         updates: the updates of its network.
         networks: in the order of the seeds.
+        min_advantage: what the model had to expect from an action to take it.
 
     """
 
@@ -65,6 +66,7 @@ class Evaluation(BaseModel):
     steps: int
     updates: int
     networks: tuple[EvaluatedNetwork, ...]
+    min_advantage: float = 0.0
 
 
 class EvaluationStoppedError(Exception):
@@ -119,7 +121,10 @@ class Validator:
                     raise EvaluationStoppedError
 
             check_both()
-            return self._evaluate(seed, ModelPolicy(network, settings.learning.max_batch_elements), check_both)
+            policy = ModelPolicy(
+                network, settings.learning.max_batch_elements, min_advantage=settings.evaluation.min_advantage
+            )
+            return self._evaluate(seed, policy, check_both)
 
         return work_in_parallel(
             evaluate,
@@ -172,7 +177,14 @@ def evaluate_run(
     torch.set_num_threads(settings.run.cpu_threads)
     with TrainingEngine(settings) as engine:
         networks = Validator(settings, engine.sampler).evaluate(network, report=report)
-    evaluation = Evaluation(time=datetime.now(tz=UTC), run=run.name, steps=steps, updates=updates, networks=networks)
+    evaluation = Evaluation(
+        time=datetime.now(tz=UTC),
+        run=run.name,
+        steps=steps,
+        updates=updates,
+        networks=networks,
+        min_advantage=settings.evaluation.min_advantage,
+    )
     add_evaluation(run.evaluations, evaluation)
     return evaluation
 

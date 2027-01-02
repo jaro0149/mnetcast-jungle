@@ -142,10 +142,12 @@ The simulator ignores these variables.
 | `EVALUATION__STEPS_PER_EPISODE` | `20` | Actions of every policy on each of them |
 | `EVALUATION__GREEDY_TRIES` | `16` | Different actions that the greedy policy tries in every state |
 | `EVALUATION__EVERY_STEPS` | `10000` | Actions between the evaluations that a run does itself; `0` turns them off |
+| `EVALUATION__MIN_ADVANTAGE` | `0.03` | What the model must expect to gain over doing nothing, in units of the reward; otherwise it does nothing. `0` always takes the best score |
 | `EVALUATION__PATIENCE` | `0` | Evaluations in a row without a new best result after which a run ends early; `0` never ends it |
 | `MODEL__HIDDEN_SIZE` | `64` | Width of the embeddings |
 | `MODEL__LAYERS` | `3` | Number of graph layers |
 | `MODEL__ATTENTION_HEADS` | `4` | Attention heads per edge type; they share the width, which must be a multiple |
+| `MODEL__SCORE_UNIT` | `1.0` | Reward above which the scores are compressed (see [Learning](#learning)); a smaller one makes small rewards count more in training |
 | `LEARNING__BATCH_SIZE` | `32` | Samples per update |
 | `LEARNING__MAX_BATCH_ELEMENTS` | `1000000` | Most nodes, edges and actions that the network reads at once; lower it if the GPU runs out of memory |
 | `LEARNING__UPDATES_PER_STEP` | `0.25` | Updates of the network per action carried out in any session; `0.25` is one update every four actions |
@@ -458,8 +460,8 @@ for _ in range(10):
 3. **Two networks.** The trained network chooses that best action, and the *target network* rates it. One network alone would choose the action
    that it overrates most. The target network follows the trained one slowly, by `LEARNING__TARGET_RATE` per update.
 4. **Compress.** Most actions change the reward by about 0.01, but a few by more than 100, and those few would decide nearly every update. The
-   network therefore learns scores on a compressed scale, `sign(x) * log(1 + |x|)`: 0.01 stays 0.01, and 100 becomes 4.6. The order of actions
-   stays the same. The rating in step 3 is converted back before it is added to what was earned. It is also limited to the
+   network therefore learns scores on a compressed scale, `sign(x) * log(1 + |x| / unit)`, with `MODEL__SCORE_UNIT` as the unit. With 1, 0.01 stays 0.01, and 100
+   becomes 4.6. With 0.01 they become 0.7 and 9.2, so small differences count more. The order of actions stays the same. The rating in step 3 is converted back before it is added to what was earned. It is also limited to the
    penalties that are left in that state, because no action can earn more than a perfect network. Without this limit, a few scores grew without end.
 5. **Update.** Errors above `LEARNING__HUBER_DELTA` count only linearly, and the gradient is cut to `LEARNING__MAX_GRADIENT_NORM`.
 
@@ -535,8 +537,9 @@ uv run training evaluate <run>      # another one
 uv run training evaluate --best     # its best network so far instead of the latest one
 ```
 
-Every policy gets an episode of `EVALUATION__STEPS_PER_EPISODE` steps from the same initial state of each network. The model always takes the
-action with the best score, and never a random one. The table has a row per size group:
+Every policy gets an episode of `EVALUATION__STEPS_PER_EPISODE` steps from the same initial state of each network. The model takes the
+action with the best score, and never a random one. If it expects to gain less than `EVALUATION__MIN_ADVANTAGE` over doing nothing, it does nothing: such small
+differences are mostly errors of the model, and every useless action costs something. The table has a row per size group:
 
 | Column | Meaning |
 |---|---|
@@ -546,7 +549,7 @@ action with the best score, and never a random one. The table has a row per size
 `greedy` tries `EVALUATION__GREEDY_TRIES` actions in the simulator before every step, while the model tries none, so it is a strong opponent.
 
 The validation networks depend on the current `SCENARIOS__*` settings and not on the run, so different runs are compared on the same ones. If a run was
-trained with other limits, such as `SCENARIOS__MAX_ROUTERS=128`, set them here too. Results are added to `evaluations.jsonl` of the run, and
+trained with other limits, such as `SCENARIOS__MAX_ROUTERS=128`, set them here too. Compare only results with the same `EVALUATION__MIN_ADVANTAGE`. Results are added to `evaluations.jsonl` of the run, and
 `training-plot` draws them. The episodes are not stored, so that they cannot be trained on.
 
 **While it trains,** a run evaluates itself every `EVALUATION__EVERY_STEPS` steps and at its end, on the networks of its own settings.

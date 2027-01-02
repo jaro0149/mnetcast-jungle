@@ -36,7 +36,7 @@ def _state(routers: int, which: list[int] | None = None) -> ModelInput:
 @pytest.mark.parametrize("max_batch_elements", [10**9, 1])
 def test_without_exploration_every_state_gets_its_best_action(max_batch_elements: int) -> None:
     """Answer in the order of the states, with the simulator's indices."""
-    network = ActionValueNetwork(ModelSettings(hidden_size=16, layers=1, attention_heads=2))
+    network = ActionValueNetwork(ModelSettings(hidden_size=16, layers=1, attention_heads=2, score_unit=1.0))
     states = [_state(routers) for routers in (12, 20, 15)]
     agent = ExploringAgent(network, np.random.default_rng(1), max_batch_elements)
 
@@ -50,7 +50,7 @@ def test_without_exploration_every_state_gets_its_best_action(max_batch_elements
 
 def test_exploration_draws_the_type_first() -> None:
     """Choose each allowed type equally often, no matter how many actions it has, and only allowed actions."""
-    network = ActionValueNetwork(ModelSettings(hidden_size=16, layers=1, attention_heads=2))
+    network = ActionValueNetwork(ModelSettings(hidden_size=16, layers=1, attention_heads=2, score_unit=1.0))
     state = _state(12)
     allowed: dict[int, int] = dict(zip(values(state.actions.index), values(state.actions.type), strict=True))
     agent = ExploringAgent(network, np.random.default_rng(1), 1)
@@ -64,7 +64,7 @@ def test_exploration_draws_the_type_first() -> None:
 
 def test_the_rate_is_the_share_of_random_actions() -> None:
     """Mix both kinds without mixing up the states."""
-    network = ActionValueNetwork(ModelSettings(hidden_size=16, layers=1, attention_heads=2))
+    network = ActionValueNetwork(ModelSettings(hidden_size=16, layers=1, attention_heads=2, score_unit=1.0))
     states = [_state(12, [0, 5, 6, 7, 8]), _state(12, [1])]
     agent = ExploringAgent(network, np.random.default_rng(1), 10**9)
     best, _ = agent.choose(states, 0.0)
@@ -78,6 +78,6 @@ def test_the_rate_is_the_share_of_random_actions() -> None:
 
 def test_nobody_asks() -> None:
     """Return nothing for no states."""
-    network = ActionValueNetwork(ModelSettings(hidden_size=16, layers=1, attention_heads=2))
+    network = ActionValueNetwork(ModelSettings(hidden_size=16, layers=1, attention_heads=2, score_unit=1.0))
 
     assert ExploringAgent(network, np.random.default_rng(1), 1).choose([], 0.0) == []

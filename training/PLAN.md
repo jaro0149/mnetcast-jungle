@@ -720,3 +720,13 @@ None.
   - **Trial** on the GPU: Ctrl+C during an evaluation suspended the run in 0.9 s, and the resumed run began with that evaluation.
   - **The median is a weak measure early on:** in the trial of 4,000 steps, a network that was better than `NoOp` on only 2 % of the networks stayed the best, because
     it also lost little. So a patience must not take effect before exploration has fallen.
+- **2027-01-02** Looked into networks above 64 routers, on which the model did not beat `NoOp`. Measured with the latest run on new validation networks (seeds from 1000), not the usual 100.
+  - **It did not stop:** `NoOp` in 2 % of its steps against 81 % of greedy's. After two actions, 1–9 % of its actions helped; the typical one cost 0.0024, while it expected +0.015.
+  - **It misses useful actions:** the best of its 16 favorites, tried in the simulator, gave a median of +0.02; greedy's 16 random ones gave +0.19. Useful `SetMofrr` actions gain about
+    0.03 there and 0.26 on small networks. Useful actions of other types are ranked about as well as by guessing, on small networks too.
+  - **Too few large networks is not the main cause:** 27 % of the training networks had 64 or more routers.
+  - **`EVALUATION__MIN_ADVANTAGE` (0.03):** the model does nothing unless it expects to gain more. On 50 new networks of 64–128 routers it was worse than `NoOp` on 20 % instead of 84 %, on 50
+    smaller ones on 32 % instead of 58 %. On the usual 100: median +0.34 instead of +0.20, 65 % better and 16 % worse than `NoOp`. It prevents harm but finds no new gains.
+  - **`MODEL__SCORE_UNIT` (stays 1):** five networks learned from scratch on stored data, 5,000 updates each, units 1 (two seeds), 0.1 and 0.01 (two seeds). With the threshold of 0.03, a unit of 0.01
+    was worse than `NoOp` on 25–40 % of 40 large networks against 62 % with 1, but the median stayed 0 and on small networks it was not better. Seeds differed about as much as units.
+  - **Next idea, not tested:** learn from the gains of many tried actions per state (`try_action`), because useful actions of most types are only 1–3 % of the stored ones on large networks.

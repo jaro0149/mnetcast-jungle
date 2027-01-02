@@ -60,7 +60,7 @@ class _Run:
             update={
                 "evaluation": settings.evaluation.model_copy(update={"every_steps": every_steps, "patience": patience}),
                 "simulator": settings.simulator.model_copy(update={"parallel_sessions": SESSIONS}),
-                "model": ModelSettings(hidden_size=16, layers=1, attention_heads=2),
+                "model": ModelSettings(hidden_size=16, layers=1, attention_heads=2, score_unit=1.0),
                 "learning": settings.learning.model_copy(update={"batch_size": 2, "updates_per_step": 0.5}),
                 "run": settings.run.model_copy(
                     update={

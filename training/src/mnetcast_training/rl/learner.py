@@ -30,8 +30,8 @@ evaluates it. For example, with rewards `2`, `1`, and `-1`, a discount of
 `2 + 0.95 * 1 + 0.95**2 * -1 = 2.0475`; the target is
 `2.0475 + 0.95**3 * 5 = 6.334375`. These are illustrative values.
 
-The network learns this number on a compressed scale, `sign(x) * log(1 + |x|)`,
-here `1.99`. Most actions earn about 0.01 but a few earn hundreds, and without
+The network learns this number on a compressed scale, `sign(x) * log(1 + |x| / unit)`,
+here `1.99` with a unit of 1. Most actions earn about 0.01 but a few earn hundreds, and without
 it those few would decide nearly every update. Small numbers hardly change and
 the order of actions stays the same. Before a later value is added to a gain,
 it is converted back, and limited to what can still be gained: a network
@@ -150,8 +150,8 @@ class DqnLearner:
         self._follow()
         return UpdateResult(
             loss=float(torch.stack(losses).sum()),
-            mean_score=float(_expand(torch.cat(scores)).mean()),
-            mean_target=float(_expand(targets).mean()),
+            mean_score=float(self._network.expand(torch.cat(scores)).mean()),
+            mean_target=float(self._network.expand(targets).mean()),
             gradient_norm=float(norm),
         )
 
@@ -215,15 +215,7 @@ def expected_scores(
     gains = torch.tensor([sample.gain for sample in samples], dtype=torch.float32, device=device)
     discounts = torch.tensor([sample.discount for sample in samples], dtype=torch.float32, device=device)
     limits = torch.tensor([sample.limit for sample in samples], dtype=torch.float32, device=device)
-    return _compress(gains + discounts * torch.minimum(_expand(torch.cat(later)), limits))
-
-
-def _compress(values: Tensor) -> Tensor:
-    return values.sign() * values.abs().log1p()
-
-
-def _expand(scores: Tensor) -> Tensor:
-    return scores.sign() * scores.abs().expm1()
+    return network.compress(gains + discounts * torch.minimum(network.expand(torch.cat(later)), limits))
 
 
 class UpdateSchedule:

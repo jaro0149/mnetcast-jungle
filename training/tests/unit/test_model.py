@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 from itertools import starmap
 from typing import TYPE_CHECKING
 
@@ -22,7 +23,7 @@ if TYPE_CHECKING:
 
     from mnetcast_training.graph import EdgeType
 
-SETTINGS = ModelSettings(hidden_size=16, layers=2, attention_heads=2)
+SETTINGS = ModelSettings(hidden_size=16, layers=2, attention_heads=2, score_unit=1.0)
 TOLERANCE = 1e-4
 
 
@@ -213,6 +214,36 @@ def test_the_first_of_equal_actions_is_chosen(model: ActionValueNetwork) -> None
     state = _inputs(random_network(12), torch.tensor([0, 0, 0]))
 
     assert values(model.best_rows(*ModelInput.joined([state, state]))) == [0, 3]
+
+
+@pytest.mark.parametrize("unit", [1.0, 0.01])
+def test_scores_stand_for_rewards(unit: float) -> None:
+    """Convert both ways, and spread the small rewards more if the unit is small."""
+    network = ActionValueNetwork(SETTINGS.model_copy(update={"score_unit": unit}))
+    rewards = torch.tensor([-300.0, -0.02, 0.0, unit, 0.03, 5.0], dtype=torch.float64)
+
+    scores = network.compress(rewards)
+
+    torch.testing.assert_close(network.expand(scores), rewards)
+    assert values(scores)[3] == pytest.approx(math.log(2))
+
+
+def test_doing_nothing_wins_if_too_little_is_expected(model: ActionValueNetwork) -> None:
+    """Decide for every state on its own, in units of the reward."""
+    batch = ModelInput.joined(_different_networks())
+    best = model.best_rows(*batch)
+    idle = model.best_rows(*batch, min_advantage=1e9)
+    assert {ACTION_TYPES[number] for number in values(batch.actions.type[idle])} == {"NoOp"}
+    assert values(batch.actions.state[idle]) == values(batch.actions.state[best])
+
+    worth = model.expand(model(*batch))
+    advantages: list[float] = values(worth[best] - worth[idle])
+    between = sum(sorted(advantages)[:2]) / 2
+    chosen: list[int] = values(model.best_rows(*batch, min_advantage=between))
+
+    expected = zip(advantages, values(best), values(idle), strict=True)
+    assert chosen == [acting if advantage > between else waiting for advantage, acting, waiting in expected]
+    assert set(chosen) & set(values(best)) - set(values(idle))
 
 
 def test_a_state_without_actions_is_refused(model: ActionValueNetwork) -> None:

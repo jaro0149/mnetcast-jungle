@@ -23,6 +23,10 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+# Architecture settings that models had before these could be set.
+_EARLIER_ARCHITECTURE = {"score_unit": 1.0}
+
+
 class ModelFileError(Exception):
     """Stored weights do not fit this version of the code."""
 
@@ -58,6 +62,18 @@ def check_features(stored: dict[str, list[str]]) -> None:
         raise ModelFileError(message)
 
 
+def architecture_of(stored: dict[str, Any]) -> dict[str, Any]:
+    """Complete the settings of a stored architecture, which an older version of the code may have written.
+
+    Without this, they would take the current values, and the weights would be read wrongly.
+
+    Returns:
+        All settings of the architecture.
+
+    """
+    return _EARLIER_ARCHITECTURE | stored
+
+
 def save_model(path: Path, network: ActionValueNetwork, settings: ModelSettings) -> None:
     """Write a network without what only further training needs.
 
@@ -80,6 +96,6 @@ def load_model(path: Path) -> ActionValueNetwork:
     """
     document: dict[str, Any] = torch.load(path, map_location="cpu", weights_only=True)
     check_features(document["features"])
-    network = ActionValueNetwork(ModelSettings.model_validate(document["architecture"]))
+    network = ActionValueNetwork(ModelSettings.model_validate(architecture_of(document["architecture"])))
     network.load_state_dict(document["weights"])
     return network

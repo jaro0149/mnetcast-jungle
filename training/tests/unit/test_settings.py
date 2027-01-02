@@ -72,7 +72,7 @@ def test_environment_wins_over_env_file_and_defaults(monkeypatch: pytest.MonkeyP
 
     settings = load_settings()
 
-    assert settings.model == ModelSettings(hidden_size=128, layers=5, attention_heads=4)
+    assert settings.model == ModelSettings(hidden_size=128, layers=5, attention_heads=4, score_unit=1.0)
 
 
 @pytest.mark.parametrize(

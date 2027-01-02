@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Self
 
 import torch
 
-from mnetcast_training.model import save_model
+from mnetcast_training.model import architecture_of, save_model
 from mnetcast_training.settings import Settings
 from mnetcast_training.utils.files import write_atomically
 
@@ -158,8 +158,10 @@ class RunDirectory:
         if document["format"] != _FORMAT:
             message = f"{path} has format {document['format']}, but this code reads format {_FORMAT}"
             raise RunError(message)
-        # A setting that is newer than the checkpoint takes its current value.
-        return Settings.model_validate(json.loads(document["settings"])), document["state"]
+        settings = json.loads(document["settings"])
+        settings["model"] = architecture_of(settings["model"])
+        # Any other setting that is newer than the checkpoint takes its current value.
+        return Settings.model_validate(settings), document["state"]
 
     def _checkpoints(self) -> list[Path]:
         return sorted((self._path / _CHECKPOINTS).glob(_PATTERN))

@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 # What the score of each type of action depends on, by the names of the action table: the nodes that the action touches,
 # and its numbers. NoOp is missing, because the other scores are relative to it.
 _NODES = {"stream": "stream"} | dict.fromkeys(("router", "rendezvous_point", "upstream", "neighbor"), "router")
+_NO_OP = ACTION_TYPES.index("NoOp")
 _NUMBERS = {"argument": len(ARGUMENT_FEATURES), "distance": len(DISTANCE_FEATURES)}
 _HEAD_INPUTS = {
     "UseSourceTree": ("stream", "distance"),
@@ -37,6 +38,9 @@ _HEAD_INPUTS = {
 class ActionValueNetwork(nn.Module):
     """Scores actions in a state: the Q-values of reinforcement learning, in units of the reward.
 
+    The scores are compressed, ``sign(x) * log(1 + |x| / unit)``, with the unit of the settings; `expand` converts them
+    back. Rewards far below the unit stay in proportion, and much larger ones come closer together.
+
     A score is the value of doing nothing in the state plus the advantage of the action over that. So the score of an
     action does not depend on which others are scored with it, and training needs to score only the action taken.
 
@@ -48,6 +52,7 @@ class ActionValueNetwork(nn.Module):
         """Create a network that has learned nothing yet."""
         super().__init__()
         size = settings.hidden_size
+        self._unit = settings.score_unit
         self._encoder = GraphEncoder(settings)
         self._summary = nn.Sequential(nn.Linear(len(GLOBAL_FEATURES) + size * len(NODE_FEATURES), size), nn.GELU())
         self._value = _head(size, size)
@@ -88,12 +93,32 @@ class ActionValueNetwork(nn.Module):
             scores = scores.index_add(0, rows, advantage[:, 0])
         return scores
 
-    def best_rows(self, graph: HeteroData, allowed: ActionTable) -> Tensor:
+    def compress(self, values: Tensor) -> Tensor:
+        """Convert values in units of the reward to the scale of the scores.
+
+        Returns:
+            The scores, in the same order.
+
+        """
+        return values.sign() * (values.abs() / self._unit).log1p()
+
+    def expand(self, scores: Tensor) -> Tensor:
+        """Convert scores to units of the reward.
+
+        Returns:
+            The values, in the same order.
+
+        """
+        return scores.sign() * scores.abs().expm1() * self._unit
+
+    def best_rows(self, graph: HeteroData, allowed: ActionTable, *, min_advantage: float = 0.0) -> Tensor:
         """Choose the action with the highest score in every state, and the first of equal ones.
 
         Args:
             graph: the state, or several joined.
             allowed: the actions to choose from.
+            min_advantage: what the best action must be worth more than ``NoOp``, in units of the reward; otherwise
+                ``NoOp`` is chosen, if it is allowed.
 
         Returns:
             Per state, the row of the action in the table; ``allowed.index`` has the simulator's index of it.
@@ -111,6 +136,11 @@ class ActionValueNetwork(nn.Module):
         if bool((first == rows).any()):
             message = "A state has no action to choose from, or a score in it is not a number"
             raise ValueError(message)
+        if min_advantage > 0:
+            idle = torch.nonzero(allowed.type == _NO_OP)[:, 0]
+            state = allowed.state[idle]
+            too_little = self.expand(highest[state]) - self.expand(scores[idle]) <= min_advantage
+            first[state[too_little]] = idle[too_little]
         return first
 
 

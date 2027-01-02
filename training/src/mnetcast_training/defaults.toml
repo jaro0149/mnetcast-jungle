@@ -70,18 +70,20 @@ steps_per_episode = 20
 greedy_tries = 16
 
 # How a run is compared with the baselines, on networks that training never uses: by "training evaluate", and by the run itself
-# every so many steps. With a patience, the run ends after that many evaluations in a row that were not better than the best.
+# every so many steps. The model acts only if it expects to gain more than the minimum advantage. With a patience, the run ends after that many evaluations in a row that were not better than the best.
 [evaluation]
 networks = 100
 steps_per_episode = 20
 greedy_tries = 16
 every_steps = 10000
+min_advantage = 0.03
 patience = 0
 
 [model]
 hidden_size = 64
 layers = 3
 attention_heads = 4
+score_unit = 1.0
 
 [learning]
 batch_size = 32

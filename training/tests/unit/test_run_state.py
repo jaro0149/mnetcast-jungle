@@ -31,7 +31,7 @@ def _settings(**run: float) -> Settings:
     settings = load_settings()
     return settings.model_copy(
         update={
-            "model": ModelSettings(hidden_size=16, layers=1, attention_heads=2),
+            "model": ModelSettings(hidden_size=16, layers=1, attention_heads=2, score_unit=1.0),
             "learning": settings.learning.model_copy(update={"batch_size": 4, "updates_per_step": 0.25}),
             "run": settings.run.model_copy(update={"warmup_steps": 2, **run}),
         }
@@ -113,6 +113,11 @@ def test_the_model_can_be_used_without_the_run(tmp_path: Path) -> None:
     assert all(torch.equal(tensor, weights[name]) for name, tensor in network.state_dict().items())
 
     document = torch.load(path, weights_only=True)
+    del document["architecture"]["score_unit"]
+    torch.save(document, path)
+    one = torch.ones(1)
+    assert torch.equal(load_model(path).expand(one), one.expm1())  # Models had this unit before it could be set.
+
     document["features"]["router"].reverse()
     torch.save(document, path)
     with pytest.raises(ModelFileError, match="router"):

@@ -74,7 +74,8 @@ def _comparison(evaluation: Evaluation, settings: Settings) -> Table:
         )
     table.caption = (
         f"Improvement per episode of {settings.evaluation.steps_per_episode} steps: mean (median). "
-        "vs: networks on which the model was better / worse"
+        "vs: networks on which the model was better / worse. "
+        f"The model acted only if it expected to gain more than {evaluation.min_advantage:g}"
     )
     return table
 
